@@ -469,8 +469,8 @@ fn new_without_a_terminal_says_so_and_ends_2() {
     );
 }
 
-/// The words that were once on the machine's status line for 4 s after every attach (the owner's ruling, 30 Oct:
-/// never shown).
+/// The words that were once on the machine's status line for 4 s after every attach, which an attach no longer
+/// shows.
 const OLD_BACK_WORDS: &str = "back to the taw list";
 
 /// The machine's own tmux shows no message on the attached client's status line: the session's own status line

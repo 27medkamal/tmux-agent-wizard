@@ -2064,7 +2064,9 @@ fn agent_event_hooks(heard: &Path) -> taw::config::Hooks {
 
 /// A watcher on `pane`, in a thread, whose `tmux` is `bin` on the test server's socket, with the
 /// hooks of [`agent_event_hooks`]. Returns it and the writer that feeds it output, once it has read
-/// the pane.
+/// the pane. Its toasts go to `$TAW_NOTIFY_CMD` at once, with no delay for a `done`: the caller sets
+/// the variable to a recorder of its own first ([`Toasts`]), and keeps it set until the watcher has
+/// returned.
 fn watch_through(
     server: &Server,
     pane: &str,
@@ -2076,6 +2078,7 @@ fn watch_through(
     std::io::PipeWriter,
 ) {
     let mut cfg = recording_config();
+    cfg.ui.toast.done_delay_seconds = 0.0;
     cfg.hooks = agent_event_hooks(heard);
     count_reads();
     let (reader, writer) = std::io::pipe().unwrap();
@@ -2110,6 +2113,34 @@ fn watch_through(
     (watcher, writer)
 }
 
+/// The toasts of a watcher started by [`watch_through`]: `$TAW_NOTIFY_CMD` names a recorder in `dir`
+/// while this lives, and is put back as it was when it goes. Whoever holds it holds [`SERIAL`]: the
+/// variable is the whole process's.
+struct Toasts {
+    recorded: PathBuf,
+    _notifier: common::EnvVar,
+}
+
+impl Toasts {
+    fn record_in(dir: &Path) -> Toasts {
+        let (recorder, recorded) = notification_recorder(dir);
+        let notifier = common::EnvVar::set("TAW_NOTIFY_CMD", &recorder);
+        Toasts {
+            recorded,
+            _notifier: notifier,
+        }
+    }
+
+    /// The `<title>|<body>` of every toast delivered.
+    fn delivered(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.recorded)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 /// What the hooks of [`agent_event_hooks`] heard of the agent events, sorted, once `agent.done` is among them
 /// and two more reads have come and the watcher's reads have settled (`thread` is the watcher's): what is
 /// announced after the `done` is in it too.
@@ -2140,11 +2171,15 @@ fn heard_after_the_done(
 
 /// A Claude the watcher reads from its screen finishes its turn behind the user's back, and the user
 /// switches to its pane between the watcher's read and its write of the `done`, when `select` says so.
-/// Returns what the write left on the pane (`@agent_state @agent_seen`) and what the hooks heard.
-fn a_decided_done_written_as_the_pane_comes_into_view(select: bool) -> (String, Vec<String>) {
+/// Returns what the write left on the pane (`@agent_state @agent_seen`), what the hooks heard, and the
+/// toasts delivered.
+fn a_decided_done_written_as_the_pane_comes_into_view(
+    select: bool,
+) -> (String, Vec<String>, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = test_paths(tmp.path());
     paths.ensure().unwrap();
+    let toasts = Toasts::record_in(tmp.path());
     let server = Server::start(Some(fake_agent()));
     let pane = server.pane();
     let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
@@ -2178,16 +2213,16 @@ fn a_decided_done_written_as_the_pane_comes_into_view(select: bool) -> (String, 
         "run_with_reader did not return on EOF"
     );
     watcher.join().unwrap().unwrap();
-    (after, heard)
+    (after, heard, toasts.delivered())
 }
 
 /// [`a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read`] for an agent the
 /// watcher reads from its screen: in view at the write, `idle` and seen 1 go in instead of the `done`,
-/// and the hooks hear the `agent.done` once and nothing after it.
+/// the hooks hear the `agent.done` once and nothing after it, and no toast is shown: the user is looking.
 #[test]
 fn a_decided_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read() {
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
-    let (after, heard) = a_decided_done_written_as_the_pane_comes_into_view(true);
+    let (after, heard, toasts) = a_decided_done_written_as_the_pane_comes_into_view(true);
     assert_eq!(
         after, "idle 1",
         "what the watcher's write left on a pane in view"
@@ -2197,13 +2232,15 @@ fn a_decided_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read
         ["agent.done done/working", "agent.working working/idle"],
         "what the hooks heard"
     );
+    assert!(toasts.is_empty(), "a toast for a pane in view: {toasts:?}");
 }
 
-/// The same, out of view at the write: the `done` and its seen 0, as before.
+/// The same, out of view at the write: the `done` and its seen 0, as before, and the toast of the
+/// finish nobody saw.
 #[test]
 fn a_decided_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
-    let (after, heard) = a_decided_done_written_as_the_pane_comes_into_view(false);
+    let (after, heard, toasts) = a_decided_done_written_as_the_pane_comes_into_view(false);
     assert_eq!(
         after, "done 0",
         "what the watcher's write left on a pane out of view"
@@ -2213,18 +2250,24 @@ fn a_decided_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
         ["agent.done done/working", "agent.working working/idle"],
         "what the hooks heard"
     );
+    assert_eq!(toasts.len(), 1, "one finish, one toast: {toasts:?}");
+    assert!(
+        toasts[0].starts_with("claude done \u{b7} one:0|"),
+        "{toasts:?}"
+    );
 }
 
 /// A Claude exits mid-turn behind the user's back, and the user switches to its pane between the
 /// watcher's read and its write of the `done` the agent leaves with, when `select` says so. Returns
-/// what the write left on the pane (`@agent_state @agent_seen`), the status it leaves with, and what
-/// the hooks heard.
+/// what the write left on the pane (`@agent_state @agent_seen`), the status it leaves with, what the
+/// hooks heard, and the toasts delivered.
 fn an_exits_done_written_as_the_pane_comes_into_view(
     select: bool,
-) -> (String, String, Vec<String>) {
+) -> (String, String, Vec<String>, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = test_paths(tmp.path());
     paths.ensure().unwrap();
+    let toasts = Toasts::record_in(tmp.path());
     let claude = tmp.path().join("claude");
     std::fs::copy(Tmux::with_socket_name("unused").bin, &claude).unwrap();
     crate::common::make_executable(&claude);
@@ -2291,16 +2334,17 @@ fn an_exits_done_written_as_the_pane_comes_into_view(
         "run_with_reader did not return on EOF"
     );
     watcher.join().unwrap().unwrap();
-    (after, left, heard)
+    (after, left, heard, toasts.delivered())
 }
 
 /// [`a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read`] for the `done` an
 /// agent leaves with: in view at the write, `idle` and seen 1 go in instead, the status it leaves with
-/// is written all the same, and the hooks hear the `agent.done` once and nothing after it.
+/// is written all the same, the hooks hear the `agent.done` once and nothing after it, and no toast is
+/// shown: the user is looking.
 #[test]
 fn an_exits_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read() {
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
-    let (after, left, heard) = an_exits_done_written_as_the_pane_comes_into_view(true);
+    let (after, left, heard, toasts) = an_exits_done_written_as_the_pane_comes_into_view(true);
     assert_eq!(
         after, "idle 1",
         "what the watcher's write left on a pane in view"
@@ -2310,13 +2354,15 @@ fn an_exits_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read(
         "the status it left with: {left:?}"
     );
     assert_eq!(heard, ["agent.done done/working"], "what the hooks heard");
+    assert!(toasts.is_empty(), "a toast for a pane in view: {toasts:?}");
 }
 
-/// The same, out of view at the write: the `done` and its seen 0, as before.
+/// The same, out of view at the write: the `done` and its seen 0, as before, and the toast of the
+/// finish nobody saw.
 #[test]
 fn an_exits_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
-    let (after, left, heard) = an_exits_done_written_as_the_pane_comes_into_view(false);
+    let (after, left, heard, toasts) = an_exits_done_written_as_the_pane_comes_into_view(false);
     assert_eq!(
         after, "done 0",
         "what the watcher's write left on a pane out of view"
@@ -2326,6 +2372,11 @@ fn an_exits_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
         "the status it left with: {left:?}"
     );
     assert_eq!(heard, ["agent.done done/working"], "what the hooks heard");
+    assert_eq!(toasts.len(), 1, "one finish, one toast: {toasts:?}");
+    assert!(
+        toasts[0].starts_with("claude done \u{b7} one:0|"),
+        "{toasts:?}"
+    );
 }
 
 /// tmux's in-view check, which the watcher's `done` writes ask at the write, says what

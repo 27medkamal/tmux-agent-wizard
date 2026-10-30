@@ -265,18 +265,42 @@ pub fn write_state_with_kind(
 }
 
 /// `taw seen` on a pane whose state moves when it is looked at (`done` back to `idle`): the state,
-/// with its rule and source, and `@agent_seen = 1`, in one invocation. Written apart, a reader
-/// between the two found the pane seen and still `done`, and the watcher took the `idle` it then
-/// decided for a change of its own and announced it.
+/// with its rule and source, and `@agent_seen = 1`, in one invocation, and only while the pane still
+/// holds `over`, the state `taw seen` read. Written apart, a reader between the two found the pane
+/// seen and still `done`, and the watcher took the `idle` it then decided for a change of its own
+/// and announced it. The check is tmux's (`if-shell -F`), a step of the same invocation: an agent
+/// that reported since the read (a new prompt, and `working`) is not written back to `idle`. The
+/// mark is written either way, after the check: `taw seen` on the state that report left marks the
+/// pane seen and moves nothing, so the mark alone is what it would have written.
 pub fn write_seen_state(
     t: &Tmux,
     pane: &str,
+    over: AgentState,
     state: AgentState,
     rule: Option<&str>,
     source: &str,
     now: u64,
 ) -> anyhow::Result<()> {
-    write_decided_state(t, pane, state, rule, source, now, Some(true))
+    let mut writes = Commands::default();
+    writes.add_state(
+        pane,
+        &StateWrite {
+            kind: None,
+            state,
+            rule,
+            source,
+            now,
+            since: Since::Always,
+            seen: None,
+        },
+    );
+    let still = format!("#{{==:#{{@agent_state}},{over}}}");
+    let mut commands = Commands::default();
+    commands.add(&["if-shell", "-F", "-t", pane, &still, &writes.line()]);
+    commands.set(pane, "@agent_seen", seen_value(true));
+    commands
+        .run(t)
+        .map(|_| ())
         .with_context(|| format!("writing the seen state for pane '{pane}'"))
 }
 

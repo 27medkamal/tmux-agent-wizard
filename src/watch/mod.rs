@@ -974,30 +974,39 @@ pub fn release_identity(
 /// tmux hook on every focus change, and a library function that quietly resolves its own
 /// config cannot be told to use a different one (nor tested against one).
 pub fn mark_seen(t: &Tmux, cfg: &Config, paths: &Paths, pane: &str) -> anyhow::Result<()> {
-    mark_seen_then(t, cfg, paths, pane, &mut || {})
+    mark_seen_then(t, cfg, paths, pane, &mut || {}, &mut || {})
 }
 
-/// [`mark_seen`], with `after_write` run after each write it makes to the pane's record and before
-/// whatever comes next: where a test has the pane's watcher read, to show that no read between the
-/// writes finds a pane half marked (seen, and still `done`), which the watcher would take for a
-/// change of its own and announce.
+/// [`mark_seen`], with `after_read` run after it has read the pane's record and before it writes,
+/// and `after_write` run after each write it makes to the record and before whatever comes next:
+/// where a test lands an agent's report between the read and the write, to show that the write
+/// does not undo it, or has the pane's watcher read, to show that no read between the writes finds
+/// a pane half marked (seen, and still `done`), which the watcher would take for a change of its
+/// own and announce.
 #[doc(hidden)]
 pub fn mark_seen_then(
     t: &Tmux,
     cfg: &Config,
     paths: &Paths,
     pane: &str,
+    after_read: &mut dyn FnMut(),
     after_write: &mut dyn FnMut(),
 ) -> anyhow::Result<()> {
     let record = store::read(t, pane)
         .with_context(|| format!("reading the agent record of pane '{pane}'"))?;
+    after_read();
     let Some(seen) = state::marked_seen(&record) else {
         debug!("`taw seen` on pane '{pane}': no agent there, nothing to mark");
         return Ok(());
     };
     // The mark and the state it releases go in one write: a read between two found the pane seen
     // and still `done`, which the watcher took for a change of its own and announced.
-    let Some(to) = seen.state.filter(|to| record.state != Some(*to)) else {
+    // The state goes only over the one that was read: an agent that reported since (the user typed
+    // a prompt, and it said `working`) is not written back to `idle` (see `store::write_seen_state`).
+    let (Some(over), Some(to)) = (
+        record.state,
+        seen.state.filter(|to| record.state != Some(*to)),
+    ) else {
         store::set_seen(t, pane, true)?;
         after_write();
         return Ok(());
@@ -1005,6 +1014,7 @@ pub fn mark_seen_then(
     store::write_seen_state(
         t,
         pane,
+        over,
         to,
         record.rule.as_deref(),
         record.source.as_deref().unwrap_or(MANIFEST_SOURCE),

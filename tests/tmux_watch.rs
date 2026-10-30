@@ -1606,9 +1606,14 @@ fn an_agent_whose_integration_reports_its_state_fires_the_agent_hooks_and_the_no
     // it runs: no read finds the pane half marked, seen and still `done`, which it would take for a
     // change of its own and announce.
     let (writer, thread) = (rig.writer.as_mut().unwrap(), rig.thread);
-    watch::mark_seen_then(&rig.server.0, &rig.cfg, &rig.paths, &rig.pane, &mut || {
-        read_twice_more(writer, thread)
-    })
+    watch::mark_seen_then(
+        &rig.server.0,
+        &rig.cfg,
+        &rig.paths,
+        &rig.pane,
+        &mut || {},
+        &mut || read_twice_more(writer, thread),
+    )
     .unwrap();
     assert_eq!(rig.option("@agent_state"), "idle");
     rig.expect_heard(&heard);
@@ -1696,6 +1701,53 @@ fn a_look_that_lands_as_the_watcher_writes_done_is_not_undone_by_the_mark_the_do
         "the look the user took as the watcher wrote done (state, seen)"
     );
     rig.expect_heard(&heard);
+    rig.finish();
+}
+
+/// The user looks at a `done` pane and types a new prompt at once: the agent reports `working` after
+/// `taw seen` read the pane and before it wrote. `taw seen` wrote the `idle` it decided from its read
+/// over the report, and the turn the agent was in read as finished. It writes the `idle` only while
+/// the pane still holds the `done` it read; the report stands, and the watcher announces the turn.
+#[test]
+fn a_report_that_lands_while_taw_seen_marks_a_done_pane_is_not_written_back_to_idle() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let mut rig = Reporting::start(false);
+
+    rig.report("working");
+    let mut heard = vec![
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+    ];
+    rig.expect_heard(&heard);
+    rig.report("idle");
+    heard.extend([
+        "agent.done done/working",
+        "pane.agent_status_changed done/working",
+        "notification done",
+    ]);
+    rig.expect_heard(&heard);
+    assert_eq!(rig.option("@agent_state"), "done");
+
+    watch::mark_seen_then(
+        &rig.server.0,
+        &rig.cfg,
+        &rig.paths,
+        &rig.pane,
+        &mut || rig.report("working"),
+        &mut || {},
+    )
+    .unwrap();
+    assert_eq!(
+        rig.option("@agent_state"),
+        "working",
+        "the report that landed between taw seen's read and its write"
+    );
+    heard.extend([
+        "agent.working working/done",
+        "pane.agent_status_changed working/done",
+    ]);
+    rig.expect_heard(&heard);
+    assert_eq!(rig.option("@agent_state"), "working");
     rig.finish();
 }
 

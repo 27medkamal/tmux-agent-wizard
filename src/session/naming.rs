@@ -78,6 +78,19 @@ pub fn base_name(tilde_path: &str, mode: NameMode) -> String {
     }
 }
 
+/// The folder a session's `session_path` names, as a folder and not as a string: a leading `~`
+/// expanded against `home` (tmux keeps `new-session -c ~/x` as `~/x`, unexpanded), then symlinks,
+/// `.`/`..` and a slash at the end resolved where the folder exists. Where it does not, the
+/// expanded path as it is, so two spellings that are the same string still compare equal. Every
+/// place that asks whether a session runs in a folder compares what this gives.
+pub fn folder_of(session_path: &Path, home: &Path) -> PathBuf {
+    let expanded = match session_path.to_str() {
+        Some(text) => expand_tilde(text, home),
+        None => session_path.to_path_buf(),
+    };
+    std::fs::canonicalize(&expanded).unwrap_or(expanded)
+}
+
 /// One already-running session: its tmux name and its directory, in tilde form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Existing {

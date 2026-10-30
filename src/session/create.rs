@@ -73,7 +73,7 @@ pub fn open_or_create(t: &Tmux, cfg: &Config, path: &str, home: &Path) -> anyhow
 
     let mut sessions = running_sessions(t)?;
     let tilde_path = naming::tilde(&abs_path, home);
-    let existing = existing_from_sessions(&sessions, home);
+    let existing = existing_from_sessions(&sessions, home, &abs_path, &tilde_path);
     let proposed = naming::session_name_for(&tilde_path, cfg.sessions.name, &existing);
 
     // `[sessions] pre_create_hook`/`post_create_hook` are kept as written by config.rs; a
@@ -101,7 +101,7 @@ pub fn open_or_create(t: &Tmux, cfg: &Config, path: &str, home: &Path) -> anyhow
     let running = if hook_chose {
         sessions.iter().find(|s| s.session_name == name)
     } else {
-        find_running(&sessions, &dir)
+        find_running(&sessions, &dir, home)
     };
     if let Some(found) = running {
         return Ok(Outcome {
@@ -896,30 +896,42 @@ fn hook_dir(line: &str, home: &Path) -> anyhow::Result<PathBuf> {
         .with_context(|| format!("canonicalizing {}", expanded.display()))
 }
 
-/// The already-running session whose directory is `abs_path`: canonicalises both sides
-/// (`std::fs::canonicalize`) so a symlink, or a redundant `.`/`..` segment, does not stop a
-/// real match, falling back to comparing the paths exactly as given when either side no
-/// longer exists to canonicalise (most commonly, a session left pointing at a directory
-/// that was since removed).
-pub fn find_running<'a>(sessions: &'a [SessionInfo], abs_path: &Path) -> Option<&'a SessionInfo> {
-    let target_canon = std::fs::canonicalize(abs_path).ok();
-    sessions.iter().find(|s| {
-        let session_path = Path::new(&s.session_path);
-        match (&target_canon, std::fs::canonicalize(session_path).ok()) {
-            (Some(target), Some(candidate)) => *target == candidate,
-            _ => abs_path.to_string_lossy().as_ref() == s.session_path.as_str(),
-        }
-    })
+/// The already-running session whose directory is `abs_path`, whatever it is called: both sides
+/// are compared as folders ([`naming::folder_of`]), so a symlink, a redundant `.`/`..` segment, a
+/// slash at the end or a session path tmux keeps as `~/x` does not stop a real match. A side that
+/// no longer exists to resolve (most commonly, a session left pointing at a directory that was
+/// since removed) is compared as it is spelled, with `~` expanded.
+pub fn find_running<'a>(
+    sessions: &'a [SessionInfo],
+    abs_path: &Path,
+    home: &Path,
+) -> Option<&'a SessionInfo> {
+    let target = naming::folder_of(abs_path, home);
+    sessions
+        .iter()
+        .find(|s| naming::folder_of(Path::new(&s.session_path), home) == target)
 }
 
-/// `sessions` as [`naming::Existing`] (each path in tilde form against `home`) — what
-/// [`naming::session_name_for`] checks a proposed name against.
-fn existing_from_sessions(sessions: &[SessionInfo], home: &Path) -> Vec<naming::Existing> {
+/// `sessions` as [`naming::Existing`] (each path in tilde form against `home`), which is what
+/// [`naming::session_name_for`] checks a proposed name against. A session that runs in
+/// `abs_path` itself, however its path is spelled ([`naming::folder_of`]), is given `tilde_path`
+/// exactly: it is the same folder, so its name is no clash with the name proposed for it.
+fn existing_from_sessions(
+    sessions: &[SessionInfo],
+    home: &Path,
+    abs_path: &Path,
+    tilde_path: &str,
+) -> Vec<naming::Existing> {
+    let here = naming::folder_of(abs_path, home);
     sessions
         .iter()
         .map(|s| naming::Existing {
             name: s.session_name.clone(),
-            path: naming::tilde(Path::new(&s.session_path), home),
+            path: if naming::folder_of(Path::new(&s.session_path), home) == here {
+                tilde_path.to_string()
+            } else {
+                naming::tilde(Path::new(&s.session_path), home)
+            },
         })
         .collect()
 }
@@ -962,15 +974,28 @@ mod tests {
         let noisy = tmp.path().join(".").join("proj");
         let sessions = vec![session("proj", &real.display().to_string())];
 
-        let found = find_running(&sessions, &noisy).expect("should match by canonical path");
+        let found = find_running(&sessions, &noisy, Path::new("/no/home"))
+            .expect("should match by canonical path");
         assert_eq!(found.session_name, "proj");
+    }
+
+    /// tmux keeps `new-session -c ~/x` as `~/x`: the session runs in the home's `x`, and is found
+    /// there, as the name proposal already counted it (the same path is no clash).
+    #[test]
+    fn find_running_matches_a_session_path_tmux_keeps_with_a_tilde() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("x")).unwrap();
+        let sessions = vec![session("x", "~/x")];
+        let found = find_running(&sessions, &home.path().join("x"), home.path());
+        assert_eq!(found.map(|s| s.session_name.as_str()), Some("x"));
+        assert!(find_running(&sessions, &home.path().join("x"), Path::new("/no/home")).is_none());
     }
 
     #[test]
     fn find_running_none_when_no_session_matches() {
         let tmp = tempfile::tempdir().unwrap();
         let sessions = vec![session("other", "/definitely/not/it")];
-        assert!(find_running(&sessions, tmp.path()).is_none());
+        assert!(find_running(&sessions, tmp.path(), Path::new("/no/home")).is_none());
     }
 
     #[test]
@@ -978,8 +1003,22 @@ mod tests {
         // Neither side exists on disk, so canonicalize fails for both — the exact-string
         // fallback is what has to catch this, not a filesystem lookup.
         let sessions = vec![session("gone", "/no/such/directory")];
-        assert!(find_running(&sessions, Path::new("/no/such/directory")).is_some());
-        assert!(find_running(&sessions, Path::new("/no/such/other")).is_none());
+        assert!(
+            find_running(
+                &sessions,
+                Path::new("/no/such/directory"),
+                Path::new("/no/home")
+            )
+            .is_some()
+        );
+        assert!(
+            find_running(
+                &sessions,
+                Path::new("/no/such/other"),
+                Path::new("/no/home")
+            )
+            .is_none()
+        );
     }
 
     // ---- hook_command ----
@@ -2316,12 +2355,30 @@ wait
 
     // ---- name proposal (naming::session_name_for via existing_from_sessions) ----
 
+    /// A session in the folder itself, reached through a symlinked parent, is no clash for the name
+    /// proposed for that folder: the pre-create hook is told `api`, not a longer name.
+    #[test]
+    fn a_session_in_the_same_folder_by_another_path_is_no_clash() {
+        let home = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(home.path()).unwrap();
+        std::fs::create_dir_all(home.join("real/api")).unwrap();
+        std::os::unix::fs::symlink(home.join("real"), home.join("via")).unwrap();
+        let via = home.join("via/api").display().to_string();
+        let sessions = vec![session("api", &via)];
+        let existing =
+            existing_from_sessions(&sessions, &home, &home.join("real/api"), "~/real/api");
+        let proposed =
+            naming::session_name_for("~/real/api", crate::config::NameMode::Directory, &existing);
+        assert_eq!((proposed.name.as_str(), proposed.collision), ("api", None));
+    }
+
     #[test]
     fn existing_from_sessions_feeds_the_collision_suffix_logic() {
         let home = Path::new("/Users/x");
         let sessions = vec![session("api", "/Users/x/work/api")];
 
-        let existing = existing_from_sessions(&sessions, home);
+        let existing =
+            existing_from_sessions(&sessions, home, Path::new("/Users/x/oss/api"), "~/oss/api");
         assert_eq!(
             existing,
             vec![naming::Existing {

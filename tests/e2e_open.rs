@@ -1618,3 +1618,87 @@ fn with_no_tmux_server_running_an_open_starts_one() {
     assert_eq!(envelope["result"]["session"], "first-of-the-day");
     assert_eq!(w.sessions(), vec!["first-of-the-day"]);
 }
+
+/// A folder that already has a session is gone to, whatever the session is called and however
+/// the folder was spelled when it was made: through a symlinked parent, with a slash at the end,
+/// as `~`, in another letter case on a disk that ignores it, or renamed by hand. Each form is
+/// opened with `taw open --json --no-switch`, which has to name that session, say it made
+/// nothing, and leave one session in the folder.
+#[test]
+fn a_folder_with_a_session_under_another_spelling_goes_to_that_session() {
+    let w = World::new();
+    let real = w.dir("real");
+    std::os::unix::fs::symlink(&real, w.root.join("via")).unwrap();
+    let home = w.server.home_dir().to_path_buf();
+    let home = std::fs::canonicalize(&home).unwrap();
+    std::fs::create_dir_all(home.join("tilde-api")).unwrap();
+    std::fs::create_dir_all(real.join("CaseApi")).unwrap();
+    let case_blind = real.join("caseapi").is_dir();
+    // (form, the folder `-c` is given, the name the session has, the folder taw opens)
+    let mut forms: Vec<(&str, String, &str, PathBuf)> = vec![
+        (
+            "symlinked parent, opened by its real path",
+            w.root.join("via/linked-api").display().to_string(),
+            "linked-api",
+            real.join("linked-api"),
+        ),
+        (
+            "real path, opened through the symlinked parent",
+            real.join("back-api").display().to_string(),
+            "back-api",
+            w.root.join("via/back-api"),
+        ),
+        (
+            "a slash at the end",
+            format!("{}/", real.join("slash-api").display()),
+            "slash-api",
+            real.join("slash-api"),
+        ),
+        (
+            "renamed by hand",
+            real.join("renamed-api").display().to_string(),
+            "my own name",
+            real.join("renamed-api"),
+        ),
+        (
+            "~ for the home folder",
+            "~/tilde-api".to_string(),
+            "tilde-api",
+            home.join("tilde-api"),
+        ),
+    ];
+    if case_blind {
+        forms.push((
+            "another letter case",
+            real.join("caseapi").display().to_string(),
+            "caseapi",
+            real.join("CaseApi"),
+        ));
+    }
+    for (_, made_in, _, _) in &forms {
+        if !made_in.starts_with('~') {
+            std::fs::create_dir_all(made_in.trim_end_matches('/')).unwrap();
+        }
+    }
+    let mut wrong = Vec::new();
+    for (form, made_in, name, open) in &forms {
+        w.server
+            .tmux_ok(&["new-session", "-d", "-s", name, "-c", made_in]);
+        let ran = w.run_with(
+            &w.root,
+            &["open", "--json", "--no-switch", "--", s(open)],
+            true,
+            &[("HOME", s(&home))],
+        );
+        let envelope: Value = serde_json::from_str(&ran.stdout).unwrap_or(Value::Null);
+        let session = envelope["result"]["session"].as_str().unwrap_or("");
+        let created = envelope["result"]["created"].as_bool();
+        if ran.code != 0 || session != *name || created != Some(false) {
+            wrong.push(format!(
+                "{form} (made in {made_in}, path {}): {ran:?}",
+                w.server.display(&format!("={name}"), "#{session_path}")
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}\nsessions: {:?}", w.sessions());
+}

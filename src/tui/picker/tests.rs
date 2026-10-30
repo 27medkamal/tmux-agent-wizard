@@ -272,6 +272,41 @@ fn the_outcome_proposes_a_name_and_reports_a_collision() {
     assert!(outcome.exists);
 }
 
+/// A session tmux keeps at `~/code/web` (made with `new-session -c ~/code/web`, which tmux does not
+/// expand), and one renamed by hand in a folder reached through a symlink: each folder is running, so
+/// Enter goes to that session and proposes no name, the same as `taw open` does.
+#[test]
+fn a_session_path_spelled_with_a_tilde_or_a_symlink_marks_its_folder_running() {
+    let home = home_with_tree();
+    let cfg = config(false, &[]);
+    std::os::unix::fs::symlink(home.path().join("oss"), home.path().join("via")).unwrap();
+    let snap = Snapshot {
+        spaces: vec![
+            SpaceRow {
+                session_id: "$1".to_string(),
+                session_name: "web".to_string(),
+                session_path: PathBuf::from("~/code/web"),
+                ..SpaceRow::default()
+            },
+            SpaceRow {
+                session_id: "$2".to_string(),
+                session_name: "my own name".to_string(),
+                session_path: home.path().join("via/api"),
+                ..SpaceRow::default()
+            },
+        ],
+        ..Snapshot::default()
+    };
+    for (typed, running) in [("~/code/web", "web"), ("~/oss/api", "my own name")] {
+        let mut picker = ProjectPicker::new(&cfg, home.path());
+        type_str(&mut picker, typed);
+        picker.refresh(&snap, &cfg, home.path(), &[]);
+        let outcome = picker.outcome.clone().expect("an outcome");
+        assert_eq!(outcome.running.as_deref(), Some(running), "{typed}");
+        assert_eq!(outcome.name, None, "{typed}");
+    }
+}
+
 /// A session of studio, a machine of the list, at `path`.
 fn studio_session(name: &str, path: PathBuf) -> SpaceRow {
     SpaceRow {

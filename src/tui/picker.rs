@@ -96,8 +96,8 @@ struct Running {
     name: String,
     /// Tilde form, which is what [`session_name_for`] compares.
     tilde: String,
-    /// Canonicalised where the filesystem allows it, so `/tmp` and `/private/tmp`, or a
-    /// symlinked checkout and its target, are one directory.
+    /// The folder as a folder ([`crate::session::naming::folder_of`]): `/tmp` and `/private/tmp`,
+    /// a symlinked checkout and its target, or a path tmux keeps as `~/x`, are one directory.
     at: PathBuf,
 }
 
@@ -749,7 +749,7 @@ fn running_sessions(snap: &Snapshot, home: &Path) -> Vec<Running> {
         .map(|space| Running {
             name: space.session_name.clone(),
             tilde: tilde(&space.session_path, home),
-            at: canonical(&space.session_path),
+            at: crate::session::naming::folder_of(&space.session_path, home),
         })
         .collect()
 }

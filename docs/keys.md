@@ -42,10 +42,10 @@ One mnemonic key per action, no mode to enter first.
 | `a-e` | jump to one of the rows of the session you are in | shown beside the first five rows of every session, under the header's `*` (a session's rows start two columns in, so the first column holds the session numbers alone): yellow beside those of the session the cursor is in, however it got there (a number, `j`/`k`, `J`/`K`, `Tab`, a click), which are the ones a letter jumps to, and dim beside every other session's, so you know a row's letter before you press its session's number; `f` onwards are keys, so a sixth row has no letter. None in a flat list, at the sessions depth, or with `[ui] labels = false`. While `/` is open every row keeps its letter, dim, and a letter is text for the query: type the session's number, which lights its letters, then the letter (`4a`, or `4A`), and the cursor is on that row. A filter only hides rows, so no row's number or letter changes while you type. A letter the session has no row for says so (`no row d in this session`). A letter your `[keys]` gives to an action stays that action's, and its row goes without |
 | `Tab` / `Shift-Tab` | next up: who to deal with next | walks what needs you (blocked, or finished and not yet looked at) while an agent in view does, else every agent, idle and working alike. One row a press, in the order drawn, wrapping; with one agent in the walk it stays on it. At the sessions depth a header stands for its session's agents. See "Next up" |
 | `Enter` | go | a pane runs `switch-client`, `select-window` and `select-pane`; a session header runs `switch-client` and nothing else, so tmux lands you where you left it; your own row just closes the popup, with no tmux command; a closed worktree creates its session |
-| `Enter` on a machine's row | go in | in the app, the terminal is lent to that machine's own tmux through ssh, at that pane (a session header: at the session); in the popup it is the doorway into the app. See "Remote machines" |
+| `Enter` on a machine's row | go in | on a machine's header: into that machine's session attached last (its first session when none says so, as for another machine's), or, with no session there, what its `no tmux session here` row does; in the app, the terminal is lent to that machine's own tmux through ssh, at that pane (a session header: at the session); in the popup it is the doorway into the app. See "Remote machines" |
 | the popup key (`prefix + A`) inside a machine's tmux | back to the list | that machine's own key, as its plugin binds it: the app's list returns with the cursor on the pane you were in |
 | `Q` / `Ctrl-C` in the app | quit the app | `Esc` and `q` go back instead |
-| `j` `k` `↑` `↓` | move one row | |
+| `j` `k` `↑` `↓` | move one row | a machine's header is a stop like any row |
 | `J` `K` | next / previous session | jumps header to header |
 | `/` | filter | fzf-style query over the whole tree (see below); with `[ui] projects_in_filter = true` it also lists the directories `n` would offer, just under the sessions (see "Projects in the filter") |
 | `h` `l` | show less / more: sessions, agents, every pane | steps `[ui] depth`; the cursor stays on your row, or its session while it is folded |
@@ -113,6 +113,12 @@ A search finds only what is on the screen: a name or title drawn cut short still
 full. At the sessions depth a header is found by the words it draws and no others: its
 session's name, its branch and git flags, and the title of the agent that needs you; the agents it
 folds are not on it, so `/blocked` finds no header there (go one depth down to search by state).
+With other machines listed, a machine's header is found by the machine's name and by the words it
+says beside it (`not answering`, `ssh could not log in: run ssh-add`, and their short form), each
+word as one run of its letters and in full even where the header draws it cut; those words bring
+none of the machine's rows, while its name finds every row under it. The row
+`no tmux session here: Enter starts one` is found by its number, by its words as one run, and by
+its machine's name. A header's counts, its dot and its rule are not matched.
 `Tab` stops at a header the search found by its words as it does with no search, and at one found
 by the title it draws as at that agent alone; Enter switches to the session as ever. A row a configured `rows` template draws is found by the template's words and by none
 of the default row's it leaves out, as you type them and not by letters scattered through them. The time beside the state

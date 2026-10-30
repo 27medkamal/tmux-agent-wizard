@@ -566,9 +566,9 @@ impl<'a> App<'a> {
     /// which row you are on, and the leaf you collapsed from is still the one `l` owes you.
     fn restore_cursor(&mut self, keep: Option<RowId>) {
         let at = match keep.and_then(|id| self.position_of(&id)) {
-            Some(at) => self.off_header(at, 1),
+            Some(at) => at,
             // The row is gone: the cursor stays where it was, as near as the list now reaches.
-            None => self.nearest_row(self.sel.min(self.rows.rows.len().saturating_sub(1))),
+            None => self.sel.min(self.rows.rows.len().saturating_sub(1)),
         };
         // Only a real move follows the cursor: a plain 500 ms refresh must not drag a
         // wheel-scrolled viewport back to the highlight.
@@ -675,7 +675,6 @@ impl<'a> App<'a> {
     /// again after `h`, `l` or `f` reshapes the list. A depth or layout change sets
     /// [`App::sel`] itself instead, so it cannot move the anchor.
     fn select(&mut self, index: usize) {
-        let index = self.off_header(index, 1);
         self.sel = index;
         self.follow_sel = true;
         self.anchor = self
@@ -706,40 +705,8 @@ impl<'a> App<'a> {
         if self.rows.rows.is_empty() {
             return;
         }
-        let at = step(self.sel, self.rows.rows.len(), delta);
-        // A header is a line, not a stop: the move goes on past it in its own direction.
-        self.select(self.off_header(at, delta.signum()));
-    }
-
-    /// Whether row `index` is a machine's header, which the cursor never rests on.
-    fn is_header(&self, index: usize) -> bool {
-        matches!(self.rows.rows.get(index), Some(Row::Machine(_)))
-    }
-
-    /// `index`, or the nearest row that is not a header: the first below it, and when the list ends on
-    /// headers the last one above them. It does not wrap: the cursor was put here because the list got
-    /// shorter, so the row above is the nearest, not the top of the list. Where every row is a header
-    /// there is nowhere better: `index` itself.
-    fn nearest_row(&self, index: usize) -> usize {
-        let len = self.rows.rows.len();
-        (index..len)
-            .chain((0..index.min(len)).rev())
-            .find(|&at| !self.is_header(at))
-            .unwrap_or(index)
-    }
-
-    /// `index`, or the first row from it that is not a header, going `dir` (backwards when
-    /// negative) and wrapping. Where every row is a header there is nowhere better: `index` itself.
-    fn off_header(&self, index: usize, dir: isize) -> usize {
-        let len = self.rows.rows.len();
-        let mut at = index;
-        for _ in 0..len {
-            if !self.is_header(at) {
-                return at;
-            }
-            at = step(at, len, if dir < 0 { -1 } else { 1 });
-        }
-        index
+        // A machine's header is a stop like any row.
+        self.select(step(self.sel, self.rows.rows.len(), delta));
     }
 
     /// Where the cursor belongs now: the best match while filtering, your own row
@@ -789,9 +756,16 @@ impl<'a> App<'a> {
         })
     }
 
-    /// Where the cursor belongs with nothing typed: [`App::home_row`], else the first row.
+    /// Where the cursor belongs with nothing typed: [`App::home_row`], else the first row that is no
+    /// machine's header (the first session of the list, not the line over it).
     fn cursor_to_own_row(&mut self) {
-        let at = self.home_row().unwrap_or(0);
+        let at = self.home_row().unwrap_or_else(|| {
+            self.rows
+                .rows
+                .iter()
+                .position(|row| !matches!(row, Row::Machine(_)))
+                .unwrap_or(0)
+        });
         self.select(at.min(self.rows.rows.len().saturating_sub(1)));
     }
 
@@ -1091,11 +1065,41 @@ impl<'a> App<'a> {
         self.snap.spaces.get(space)
     }
 
+    /// The row the preview is of: the cursor's, or on a machine's header the row Enter goes into
+    /// ([`App::header_target`]).
+    pub fn previewed(&self) -> Option<Row> {
+        match self.current()? {
+            Row::Machine(machine) => self.header_target(*machine),
+            row => Some(row.clone()),
+        }
+    }
+
+    /// The row Enter on `machine`'s header goes into, and its preview shows: the machine's session
+    /// attached last (the greatest [`SpaceRow::last_attached`], the first in the list on a tie, so its
+    /// first session when none was ever attached, as for another machine's, whose state does not say),
+    /// else the row that starts a session there when it takes one, else none.
+    pub(crate) fn header_target(&self, machine: Option<usize>) -> Option<Row> {
+        let spaces = &self.snap.spaces;
+        if let Some(space) = (0..spaces.len())
+            .filter(|&space| spaces[space].machine == machine)
+            .rev()
+            .max_by_key(|&space| spaces[space].last_attached)
+        {
+            return Some(Row::Session(space));
+        }
+        let machine = machine?;
+        self.snap
+            .machines
+            .get(machine)?
+            .takes_a_new_session()
+            .then_some(Row::NoSession(machine))
+    }
+
     /// The pane the preview shows: the cursor row's own pane, or the cursor session's
     /// active pane. A closed worktree has no pane to show, and nor has a row of another machine
     /// until its panes are captured over its connection: its ids are not this machine's tmux's.
     pub fn preview_pane(&self) -> Option<String> {
-        match self.current()? {
+        match &self.previewed()? {
             Row::Pane(pane) => self
                 .snap
                 .panes
@@ -1120,7 +1124,7 @@ impl<'a> App<'a> {
     /// active pane, when that row is a machine's. Its id is the list's (`studio:%16`); `None` for every
     /// row [`App::preview_pane`] answers for, and for a row with no pane.
     pub fn preview_remote_pane(&self) -> Option<RemotePane> {
-        let (pane, machine) = match self.current()? {
+        let (pane, machine) = match &self.previewed()? {
             Row::Pane(pane) => {
                 let pane = self.snap.panes.get(*pane)?;
                 (pane.pane_id.clone(), pane.machine?)
@@ -2031,7 +2035,7 @@ impl<'a> App<'a> {
         }
         // Not `select`: a depth change must not move the anchor.
         let clamped = self.sel.min(self.rows.rows.len().saturating_sub(1));
-        self.sel = self.off_header(at.unwrap_or(clamped), 1);
+        self.sel = at.unwrap_or(clamped);
         self.follow_sel = true;
         self.follow_row();
     }
@@ -2127,10 +2131,6 @@ impl<'a> App<'a> {
         match ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let index = self.hits.tree.at(x, y)?;
-                // A machine's header is a line: a click on it does nothing.
-                if self.is_header(index) {
-                    return None;
-                }
                 self.select(index);
                 let now = Instant::now();
                 let double = self.last_click.is_some_and(|(at, row)| {
@@ -2153,10 +2153,6 @@ impl<'a> App<'a> {
                     // A directory of the filter's has no menu, and the click does nothing
                     // at all: it does not even move the cursor there.
                     if matches!(self.rows.rows.get(index), Some(Row::Project(_))) {
-                        return None;
-                    }
-                    // Nor has a machine's header.
-                    if self.is_header(index) {
                         return None;
                     }
                     self.select(index);

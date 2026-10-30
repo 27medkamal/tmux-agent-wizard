@@ -24,7 +24,7 @@ use crate::session::worktree::WorktreeRecord;
 use crate::tmux::ids;
 use crate::tui::agent_view::AgentView;
 use crate::tui::app::JUMP_LETTERS;
-use crate::tui::data::{PaneRow, Snapshot, git_status_text, strip_title_glyph};
+use crate::tui::data::{MachineHeader, PaneRow, Snapshot, git_status_text, strip_title_glyph};
 
 /// One line of the popup's tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,12 +41,15 @@ pub enum Row {
     /// after every other row ([`append_projects`]) and belong to no session.
     Project(usize),
     /// The line over one machine's sessions, drawn only while [`Snapshot::machines`] is not empty:
-    /// `None` is this machine's own, `Some(i)` an index into [`Snapshot::machines`]. A header is a
-    /// line and no place for the cursor: nothing selects it and no label names it.
+    /// `None` is this machine's own, `Some(i)` an index into [`Snapshot::machines`]. The cursor stops on
+    /// it as on any row, and Enter goes into the machine's session used last; no label names it, and
+    /// neither `Tab` nor a number reaches it. The filter finds it by its machine's name and by the words
+    /// it can draw beside the name ([`machine_words`]).
     Machine(Option<usize>),
     /// The one row under the header of a connected machine that has no tmux session: an index into
-    /// [`Snapshot::machines`]. The cursor rests on it and Enter starts a session there; it has no label, and
-    /// neither `Tab` nor a number reaches it.
+    /// [`Snapshot::machines`]. The cursor rests on it and Enter starts a session there; `Tab` does not reach
+    /// it. The filter finds it by its number, by its words and by its machine's name, which it carries as
+    /// the session rows do.
     NoSession(usize),
 }
 
@@ -398,9 +401,9 @@ pub fn append_projects<'a>(
 ///
 /// A header is there while its machine has a row drawn, or has no session at all and nothing is
 /// being filtered (a machine just connected, or dropped before it said anything): a filter shows a
-/// header only over machines that have a match (or whose row that starts a session the query names
-/// exactly by its number), and a view that took every session of a machine leaves no header over
-/// nothing.
+/// header only when it matches itself (its name or its words) or over a machine that has a match,
+/// and a view that took every session of a machine leaves no header over nothing. A header's words
+/// bring none of its rows: they say how the machine is, not what is in it.
 fn build_tree(
     snap: &Snapshot,
     worktrees: &[WorktreeRecord],
@@ -432,23 +435,38 @@ fn build_tree(
             );
         }
         // A machine that is connected, has said its state, and has no session: the row that starts
-        // one. While filtering it stays only when the query is exactly its number, scored above
-        // every other, as a session's number does: what is drawn can be typed.
+        // one. While filtering it stays when the query is its number (scored above every other, as a
+        // session's number is), or finds its words or its machine's name.
         let no_session = group
             .filter(|&machine| {
                 mine.is_empty()
-                    && snap.machines.get(machine).is_some_and(|header| {
-                        header.live && header.stated && !header.this_server && !header.no_keeper
-                    })
+                    && snap
+                        .machines
+                        .get(machine)
+                        .is_some_and(MachineHeader::takes_a_new_session)
             })
             .map(Row::NoSession)
-            .and_then(|row| match scorer.as_ref() {
+            .and_then(|row| match scorer.as_mut() {
                 None => Some((row, None)),
-                Some(scorer) => scorer.named(&row).map(|named| (row, Some(named))),
+                Some(scorer) => scorer
+                    .row(snap, worktrees, &row, show_git, false)
+                    .map(|matched| (row, Some(matched))),
             });
-        if !block.rows.is_empty() || (mine.is_empty() && !filtering) || no_session.is_some() {
+        let header = score_row(
+            scorer,
+            snap,
+            worktrees,
+            &Row::Machine(group),
+            show_git,
+            false,
+        );
+        if !block.rows.is_empty()
+            || (mine.is_empty() && !filtering)
+            || no_session.is_some()
+            || header.is_some()
+        {
             out.rows.push(Row::Machine(group));
-            out.scores.push(None);
+            out.scores.push(header);
             if let Some((row, score)) = no_session {
                 out.rows.push(row);
                 out.scores.push(score);
@@ -985,8 +1003,19 @@ fn row_words(
         }
         // A directory's text is its path, which only the popup's list of them knows.
         Row::Project(_) => Default::default(),
-        // A header is no row to find: the sessions under it carry its machine's name.
-        Row::Machine(_) | Row::NoSession(_) => Default::default(),
+        // A machine's header: its name, which the line draws first ([`machine_words`] has the words after it).
+        Row::Machine(machine) => (
+            crate::tui::machines::header_name(snap, *machine),
+            String::new(),
+        ),
+        // The row that starts a session carries its machine's name, as a session row does, and draws none
+        // of it: its sentence is its title ([`Scorer::row`]).
+        Row::NoSession(machine) => (
+            machine_name(snap, Some(*machine))
+                .unwrap_or_default()
+                .to_string(),
+            String::new(),
+        ),
         Row::ClosedWorktree { space, record } => (
             join([
                 space_name(snap, *space),
@@ -999,6 +1028,25 @@ fn row_words(
             header_git(snap, *space, show_git),
         ),
     }
+}
+
+/// What a machine's header can draw, as the filter finds it: the name, the words it says of the
+/// machine (empty while it draws counts) and their short form (empty for words that change). The
+/// line draws the words cut to fewer clauses, or the short form, where room is short; the filter
+/// searches both whole, each term only as one run of its characters ([`Scorer::by_terms`]). The
+/// counts, the dot and the rule are not words, and are never found.
+pub fn machine_words(snap: &Snapshot, machine: Option<usize>) -> (String, String, String) {
+    use crate::tui::machines::{HeaderTail, header_name, header_tail};
+    let words = match header_tail(snap, machine) {
+        HeaderTail::Words(words) => words,
+        HeaderTail::Counts(_) => String::new(),
+    };
+    let short = machine
+        .and_then(|at| snap.machines.get(at))
+        .filter(|_| !words.is_empty())
+        .map(|header| header.short.clone())
+        .unwrap_or_default();
+    (header_name(snap, machine), words, short)
 }
 
 /// The words a row has when its configured template draws it ([`Scorer::row`]), as [`row_words`]
@@ -1329,7 +1377,7 @@ struct Scorer<'a> {
     /// The plain text a row's configured template draws ([`build_drawn`]), `None` for no templates.
     drawn: Option<&'a Drawn<'a>>,
     indices: Vec<u32>,
-    /// The query, trimmed: what a row's address is compared with ([`Scorer::named`]).
+    /// The query, trimmed: what a row's address is compared with ([`Scorer::labelled_row`]).
     text: String,
     labels: Labels,
 }
@@ -1440,6 +1488,28 @@ impl<'a> Scorer<'a> {
             .map_or((String::new(), false), |label| {
                 (label.address.clone(), label.numbered)
             });
+        match row {
+            // A header: its name as a session's own name is matched, then its words and their short
+            // form, each only as one run, as a title is.
+            Row::Machine(machine) => {
+                let (name, words, short) = machine_words(snap, *machine);
+                return self.labelled_row("", false, &name, &words, "", &short);
+            }
+            // The row that starts a session: its machine's name, then its sentence only as one run, as a
+            // title is (letters scattered through a sentence that long would answer almost any query).
+            Row::NoSession(_) => {
+                let (own, _) = row_words(snap, worktrees, row, show_git);
+                return self.labelled_row(
+                    &address,
+                    numbered,
+                    &own,
+                    "",
+                    "",
+                    crate::machine::words::NO_SESSION_ROW,
+                );
+            }
+            _ => {}
+        }
         let drawn = self.drawn.and_then(|drawn| drawn(row));
         // A row a template applies to shows what the template shows (which may be nothing) and
         // none of its default words: the words left are the ones drawn on lines above it
@@ -1513,14 +1583,6 @@ impl<'a> Scorer<'a> {
             }
             _ => own,
         }
-    }
-
-    /// [`NAMED`] when the query is exactly `row`'s address and that has a number in it, in any
-    /// case, else `None`: how a row with no words of its own is found ([`Row::NoSession`]).
-    fn named(&self, row: &Row) -> Option<Match> {
-        let label = self.labels.get(row)?;
-        (label.numbered && label.address.to_lowercase() == self.text.to_lowercase())
-            .then(|| (NAMED, (0..label.address.chars().count()).collect()))
     }
 
     /// A row's match from its label's `address` (empty for a row that wears none), whether

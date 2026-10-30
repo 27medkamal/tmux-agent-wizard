@@ -2202,10 +2202,10 @@ mod tests {
         );
     }
 
-    /// The cursor never rests on such a header: the first row it rests on is this machine's, and moving down
-    /// past the last of this machine's rows goes on to the first again, not to a header.
+    /// The cursor opens on this machine's first row, not on a header, and stops on each such header as
+    /// it moves, as on any row: Enter there goes into the machine's session used last.
     #[test]
-    fn the_cursor_never_rests_on_a_header_that_says_not_connected() {
+    fn the_cursor_opens_off_a_header_that_says_not_connected_and_stops_on_it() {
         use crate::tui::tree::Row;
         let dir = tempfile::tempdir().unwrap();
         let paths = scratch_paths(dir.path());
@@ -2230,13 +2230,14 @@ mod tests {
             !matches!(app.current(), Some(Row::Machine(_))),
             "the first row the cursor rests on"
         );
-        for _ in 0..app.rows.rows.len() * 2 {
-            app.move_by(1);
-            assert!(!matches!(app.current(), Some(Row::Machine(_))));
-        }
-        for _ in 0..app.rows.rows.len() * 2 {
-            app.move_by(-1);
-            assert!(!matches!(app.current(), Some(Row::Machine(_))));
+        // A header is a stop like any row: each is reached going down, and going up.
+        for step in [1, -1] {
+            let mut reached = 0;
+            for _ in 0..app.rows.rows.len() {
+                app.move_by(step);
+                reached += usize::from(matches!(app.current(), Some(Row::Machine(Some(_)))));
+            }
+            assert_eq!(reached, headers, "every header is a stop, step {step}");
         }
     }
 

@@ -242,7 +242,7 @@ impl App<'_> {
     }
 
     /// [`App::refusal_at`] for `what`: in the popup going into a live machine's row is the one action that is not
-    /// refused (it is the doorway, [`App::doorway_for_row`]); in the app every action on a live machine's row
+    /// refused (it is the doorway, [`App::doorway_for`]); in the app every action on a live machine's row
     /// produces the action this Mac's row produces, with the machine's ids, which the screen sends to the machine.
     /// A machine that is away refuses every action.
     pub(super) fn refusal_for(&self, index: usize, what: RowAction) -> Option<String> {
@@ -253,7 +253,11 @@ impl App<'_> {
 
     /// The header of the machine row `index` belongs to, `None` for a row of this machine's.
     pub(super) fn machine_at(&self, index: usize) -> Option<&MachineHeader> {
-        let row = self.rows.rows.get(index)?;
+        self.machine_of(self.rows.rows.get(index)?)
+    }
+
+    /// [`Self::machine_at`] for `row`, wherever it is.
+    pub(super) fn machine_of(&self, row: &Row) -> Option<&MachineHeader> {
         let machine = tree::space_of(&self.snap, row)
             .and_then(|space| self.snap.spaces.get(space))?
             .machine?;
@@ -294,33 +298,36 @@ impl App<'_> {
         if self.settling() {
             return None;
         }
-        // A header is a line, not a row: the cursor is on one only when nothing else is listed (a
-        // machine that has sent no sessions yet), and that is "nothing here" as an empty list is.
-        if self
-            .current()
-            .is_none_or(|row| matches!(row, Row::Machine(_)))
-        {
+        // A machine's header goes where Enter on the row it stands for goes ([`App::header_target`]): its
+        // session used last, or its row that starts one. A header with neither (a machine that has sent no
+        // sessions yet, or is not connected and lists none) is "nothing here", as an empty list is.
+        let target = match self.current().cloned() {
+            Some(Row::Machine(machine)) => self.header_target(machine),
+            row => row,
+        };
+        let Some(target) = target else {
             self.toast(match self.keymap.short_key(KeyAction::NewSession) {
                 Some(key) => format!("nothing here; {key} creates a session"),
                 None => "nothing here".to_string(),
             });
             return None;
-        }
-        if Some(self.sel) == self.own_row() {
+        };
+        let at = self.rows.rows.iter().position(|row| *row == target);
+        if at.is_some() && at == self.own_row() {
             self.quit = true;
             return None;
         }
-        self.go_to_row(self.sel)
+        self.go_to(target)
     }
 
-    /// The plain Go for the row at `at`.
-    fn go_to_row(&mut self, at: usize) -> Option<Action> {
+    /// The plain Go for `row`.
+    fn go_to(&mut self, row: Row) -> Option<Action> {
         // The popup does not go into a machine itself: its Enter on a machine's row ends the popup and hands the
         // client to the app.
-        if !self.is_app() && self.machine_at(at).is_some() {
-            return self.doorway_for_row(at);
+        if !self.is_app() && self.machine_of(&row).is_some() {
+            return self.doorway_for(&row);
         }
-        match self.rows.rows.get(at).cloned()? {
+        match row {
             Row::Pane(pane) => {
                 let p = self.snap.panes.get(pane)?;
                 Some(Action::Jump {
@@ -342,7 +349,7 @@ impl App<'_> {
             Row::Project(project) => Some(Action::OpenProject {
                 path: self.projects.get(project)?.path.clone(),
             }),
-            // A machine's header is a line, not a stop: the cursor is never on one.
+            // A machine's header: [`Self::go`] goes into the row it stands for instead.
             Row::Machine(_) => None,
             // A connected machine with no session: Enter starts one there. The popup's way is the doorway into
             // the app on `studio:new`; the app's own is the same action, which its screen routes to the attach.
@@ -355,13 +362,13 @@ impl App<'_> {
 
     /// The popup's Enter on a live machine's row: the doorway into the app, on that machine's own id (`%16` for
     /// a pane, `$3` for a session). A closed worktree is not one: it is acted on from the app, and says so.
-    fn doorway_for_row(&mut self, at: usize) -> Option<Action> {
-        let id = match self.rows.rows.get(at)? {
+    fn doorway_for(&mut self, row: &Row) -> Option<Action> {
+        let id = match row {
             Row::Pane(pane) => self.snap.panes.get(*pane)?.pane_id.clone(),
             Row::Session(space) => self.snap.spaces.get(*space)?.session_id.clone(),
             // Answers the Enter just pressed, so it does not say "Enter goes there"; x, r and w keep `read_only`.
             Row::ClosedWorktree { .. } => {
-                let header = self.machine_at(at)?;
+                let header = self.machine_of(row)?;
                 let said = if header.live {
                     words::acted_on_from_the_app(&header.name)
                 } else {

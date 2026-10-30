@@ -557,6 +557,7 @@ fn render_tree(f: &mut Frame, area: Rect, app: &mut App, rows: Vec<Vec<Line<'sta
                 app,
                 *machine,
                 Some(inner.width),
+                app.rows.scores.get(index).and_then(|m| m.as_ref()),
             )),
             _ => None,
         };
@@ -898,10 +899,13 @@ fn tree_lines(app: &App) -> Vec<Vec<Line<'static>>> {
                             letter,
                         )]
                     }
+                    // Measured unlit: [`render_tree`] draws it again to the panel's width, with its light.
                     Row::Machine(machine) => {
-                        vec![machine_header::machine_line(app, *machine, None)]
+                        vec![machine_header::machine_line(app, *machine, None, None)]
                     }
-                    Row::NoSession(_) => vec![no_session_line(app, number.clone())],
+                    Row::NoSession(machine) => {
+                        vec![no_session_line(app, number.clone(), *machine, matched)]
+                    }
                     // Never reached: the directories are after `above`.
                     Row::Project(_) => Vec::new(),
                 }
@@ -975,15 +979,32 @@ fn greyed_line(line: Line<'static>, plain: Option<Line<'static>>, dim: Color) ->
 
 /// The row under a connected machine's header that has no tmux session: its number where a session
 /// header's is, drawn as that one is, then its words, dim, under the header's name.
-fn no_session_line(app: &App, number: Option<Number>) -> Line<'static> {
-    Line::from(vec![
-        number_span(number, &app.theme),
-        Span::raw("  "),
-        Span::styled(
-            crate::machine::words::NO_SESSION_ROW,
-            Style::default().fg(app.theme.dim),
-        ),
-    ])
+fn no_session_line(
+    app: &App,
+    number: Option<Number>,
+    machine: usize,
+    matched: Option<&Match>,
+) -> Line<'static> {
+    // `matched` counts the characters of the machine's name the row carries and does not draw, then a
+    // space, then its sentence ([`drawn_match`]): only the sentence is lit.
+    let carried = tree::own_words(
+        &app.snap,
+        &app.worktrees,
+        &Row::NoSession(machine),
+        app.cfg.ui.show_git,
+    );
+    let from = tree::title_column(&carried);
+    let hits: Vec<usize> = matched
+        .map(|(_, at)| at.iter().filter_map(|&at| at.checked_sub(from)).collect())
+        .unwrap_or_default();
+    let mut spans = vec![number_span(number, &app.theme), Span::raw("  ")];
+    spans.extend(highlight_at(
+        crate::machine::words::NO_SESSION_ROW,
+        &hits,
+        Style::default().fg(app.theme.dim),
+        &app.theme,
+    ));
+    Line::from(spans)
 }
 
 /// The line over the directories: `open a directory`, dim. Not a row of the list, only the
@@ -1938,6 +1959,7 @@ fn drawn_match(app: &App, row: &Row, matched: Option<Match>) -> Option<Match> {
             .panes
             .get(*pane)
             .and_then(|pane| tree::drawn_title(&app.snap, pane, app.cfg.ui.titles)),
+        Row::NoSession(_) => Some(crate::machine::words::NO_SESSION_ROW.to_string()),
         _ => None,
     };
     lit_chars(&own, title.as_deref(), matched)
@@ -2137,7 +2159,7 @@ fn render_preview(f: &mut Frame, area: Rect, app: &mut App) {
 /// The machine the cursor's row is on, `None` for a row of this machine's and for a row that is
 /// no session's.
 fn preview_machine<'a>(app: &'a App) -> Option<&'a data::MachineHeader> {
-    let space = tree::space_of(&app.snap, app.current()?)?;
+    let space = tree::space_of(&app.snap, &app.previewed()?)?;
     let machine = app.snap.spaces.get(space)?.machine?;
     app.snap.machines.get(machine)
 }
@@ -2146,14 +2168,15 @@ fn preview_machine<'a>(app: &'a App) -> Option<&'a data::MachineHeader> {
 /// worktree, which has no session yet, the checkout Enter would open. A path under your
 /// home folder reads with `~`, as the project picker writes it.
 fn preview_path(app: &App) -> Option<String> {
-    match app.current()? {
+    let row = app.previewed()?;
+    match &row {
         Row::ClosedWorktree { record, .. } => app
             .worktrees
             .get(*record)
             .map(|r| naming::tilde(&r.path, &app.home)),
         Row::Project(at) => app.projects.get(*at).map(|project| project.path.clone()),
-        _ => app
-            .selected_space()
+        _ => tree::space_of(&app.snap, &row)
+            .and_then(|space| app.snap.spaces.get(space))
             .map(|space| naming::tilde(&space.session_path, &app.home)),
     }
 }

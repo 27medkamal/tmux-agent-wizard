@@ -817,75 +817,65 @@ fn the_age_in_a_machines_words_is_read_against_the_time_the_merge_is_given() {
 }
 
 #[test]
-fn the_cursor_goes_over_a_header_and_never_stops_on_one() {
+fn the_cursor_opens_off_a_header_and_j_stops_on_every_row_headers_included() {
     let cfg = depth_all();
     let mut app = app_over(&cfg, spec_world());
     assert!(
         !matches!(app.current(), Some(Row::Machine(_))),
         "the opening row is not a header"
     );
-    // Every row is reachable by `j` from the top, and none of the stops is a header.
     let mut seen = Vec::new();
     for _ in 0..app.rows.rows.len() {
         seen.push(app.sel);
-        assert!(!matches!(app.current(), Some(Row::Machine(_))));
         press(&mut app, 'j');
     }
-    for (at, row) in app.rows.rows.iter().enumerate() {
-        assert_eq!(
-            seen.contains(&at),
-            !matches!(row, Row::Machine(_)),
-            "row {at}"
-        );
+    assert!(
+        app.rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Machine(_)))
+    );
+    for at in 0..app.rows.rows.len() {
+        assert!(seen.contains(&at), "row {at}: {:?}", app.rows.rows[at]);
     }
 }
 
 #[test]
-fn j_from_the_last_row_of_this_machine_lands_on_garden_and_k_comes_back() {
+fn j_from_the_last_row_of_this_machine_stops_on_studios_header_then_garden_and_k_comes_back() {
     let cfg = depth_all();
     let mut app = app_over(&cfg, spec_world());
-    let studio_header = app
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::Machine(Some(0))))
-        .unwrap();
+    let studio_header = header_row(&app, 0);
     app.sel = studio_header - 1;
     let last_local = app.sel;
     press(&mut app, 'j');
+    assert_eq!(app.sel, studio_header);
+    press(&mut app, 'j');
     assert_eq!(on_session(&app), "garden");
-    assert_eq!(app.sel, studio_header + 1);
+    press(&mut app, 'k');
+    assert_eq!(app.sel, studio_header);
     press(&mut app, 'k');
     assert_eq!(app.sel, last_local);
 }
 
 #[test]
-fn a_click_on_a_header_does_nothing() {
+fn a_click_on_a_header_puts_the_cursor_on_it() {
     let cfg = depth_all();
     let mut app = app_over(&cfg, spec_world());
     let buf = draw(&mut app);
-    let y = find(&buf, "studio");
-    // A positive wait: a click on the row below is a click that moves the cursor.
-    let before = app.sel;
-    for button in [MouseButton::Left, MouseButton::Right] {
-        let event = MouseEvent {
-            kind: MouseEventKind::Down(button),
-            column: 5,
-            row: y,
-            modifiers: KeyModifiers::NONE,
-        };
-        assert!(app.on_mouse(event).is_none());
-        assert_eq!(app.sel, before);
-        assert!(!app.overlay.is_open(), "no menu opens on a header");
-    }
-    let below = MouseEvent {
+    let y = find(&buf, "\u{25cf} studio");
+    let header = header_row(&app, 0);
+    assert_ne!(
+        app.sel, header,
+        "the positive half: the cursor starts elsewhere"
+    );
+    let event = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 5,
-        row: y + 1,
+        row: y,
         modifiers: KeyModifiers::NONE,
     };
-    app.on_mouse(below);
-    assert_ne!(app.sel, before, "a click on a session row moves the cursor");
+    assert!(app.on_mouse(event).is_none());
+    assert_eq!(app.sel, header);
 }
 
 #[test]
@@ -1185,7 +1175,7 @@ fn header_row(app: &App, machine: usize) -> usize {
 }
 
 #[test]
-fn a_refresh_that_clamps_the_cursor_onto_a_header_moves_it_off() {
+fn a_refresh_that_takes_the_cursors_row_away_clamps_it_to_the_last_row_a_header_too() {
     let cfg = depth_all();
     let mut app = app_over(&cfg, spec_world());
     app.sel = app.rows.rows.len() - 1;
@@ -1196,17 +1186,7 @@ fn a_refresh_that_clamps_the_cursor_onto_a_header_moves_it_off() {
     also.live = false;
     app.set_snapshot(merge(snapshot(), &[gone, also], NOW));
     assert!(matches!(app.rows.rows.last(), Some(Row::Machine(_))));
-    assert!(!on_a_header(&app), "{:?}", app.current());
-    // The list got shorter, so the nearest row is the last one above the headers, not the top of the
-    // list (which is where a wrap past the end would put it).
-    let last_row = app
-        .rows
-        .rows
-        .iter()
-        .rposition(|row| !matches!(row, Row::Machine(_)))
-        .expect("this machine's rows");
-    assert!(last_row > 1, "{last_row}");
-    assert_eq!(app.sel, last_row);
+    assert_eq!(app.sel, app.rows.rows.len() - 1);
     // The positive half: a refresh that keeps the row leaves the cursor on it.
     let mut app = app_over(&cfg, spec_world());
     app.sel = row_of(&app, "photos");
@@ -1215,14 +1195,19 @@ fn a_refresh_that_clamps_the_cursor_onto_a_header_moves_it_off() {
 }
 
 #[test]
-fn h_l_and_f_never_leave_the_cursor_on_a_header() {
+fn h_l_and_f_keep_the_cursor_on_a_header() {
     let cfg = depth_all();
     for key in ['h', 'l', 'f', 'f', 'l', 'h'] {
         let mut app = app_over(&cfg, spec_world());
-        // A cursor put on studio's header, as the row the depth change would keep.
         app.sel = header_row(&app, 0);
+        app.move_by(0);
         press(&mut app, key);
-        assert!(!on_a_header(&app), "{key}: {:?}", app.current());
+        // The flat list draws no header: the cursor goes to a row of it, as from any row.
+        if app.flat_now() {
+            assert!(app.current().is_some(), "{key}");
+        } else {
+            assert_eq!(app.current(), Some(&Row::Machine(Some(0))), "{key}");
+        }
     }
 }
 
@@ -1253,10 +1238,10 @@ fn tab_and_shift_tab_walk_the_sessions_and_the_agents_without_stopping_on_a_head
 }
 
 #[test]
-fn the_filters_best_match_never_puts_the_cursor_on_a_header() {
+fn the_filters_best_match_with_nothing_matched_is_the_first_row_and_a_name_finds_its_row() {
     let cfg = depth_all();
     // No session of this machine: the first row is studio's header, and with nothing matched the
-    // cursor goes to row 0.
+    // cursor goes to row 0, a stop like any row.
     let mut app = app_over(
         &cfg,
         merge(
@@ -1267,7 +1252,7 @@ fn the_filters_best_match_never_puts_the_cursor_on_a_header() {
     );
     assert!(matches!(app.rows.rows.first(), Some(Row::Machine(_))));
     app.cursor_to_best_match();
-    assert!(!on_a_header(&app), "{:?}", app.current());
+    assert_eq!(app.sel, 0);
     // The positive half: typing a name puts it on that row.
     app.filter = Some(Input::new("photos"));
     app.rebuild();
@@ -3516,4 +3501,309 @@ fn a_sessionless_machine_that_drops_connects_or_comes_back_moves_no_number() {
             ),
         }
     }
+}
+
+// ------------------------------------------- the filter finds a machine's lines, the cursor stops on its name
+
+fn searching() -> Config {
+    let mut cfg = depth_all();
+    cfg.keys.preset = crate::config::KeysPreset::Search;
+    cfg
+}
+
+fn typed<'a>(cfg: &'a Config, snap: Snapshot, query: &str) -> App<'a> {
+    let mut app = app_over(cfg, snap);
+    for c in query.chars() {
+        press(&mut app, c);
+    }
+    app
+}
+
+fn header_at(app: &App, machine: Option<usize>) -> Option<usize> {
+    app.rows
+        .rows
+        .iter()
+        .position(|row| *row == Row::Machine(machine))
+}
+
+/// The characters of line `y` drawn in the light of a match: yellow and bold, from column `from` on.
+fn lit_from(app: &App, buf: &Buffer, y: u16, from: u16) -> String {
+    (from..buf.area().width)
+        .filter(|&x| {
+            let cell = &buf[(x, y)];
+            cell.fg == app.theme.yellow && cell.modifier.contains(ratatui::style::Modifier::BOLD)
+        })
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect()
+}
+
+#[test]
+fn a_machines_header_is_found_by_its_name() {
+    let cfg = searching();
+    let app = typed(&cfg, with_a_spare_between(), "spare");
+    let at = header_at(&app, Some(1)).unwrap_or_else(|| panic!("{:?}", app.rows.rows));
+    assert!(
+        app.rows.scores[at].is_some(),
+        "spare's header is matched itself"
+    );
+    let app = typed(&cfg, with_a_spare_between(), "studio");
+    let at = header_at(&app, Some(0)).unwrap_or_else(|| panic!("{:?}", app.rows.rows));
+    assert!(
+        app.rows.scores[at].is_some(),
+        "studio's header is matched itself"
+    );
+}
+
+#[test]
+fn a_machines_header_is_found_by_its_words_whole_or_short_only_as_a_run_and_brings_no_rows() {
+    let cfg = searching();
+    let found = |snap: Snapshot, query: &str| {
+        let app = typed(&cfg, snap, query);
+        let rows =
+            app.rows.rows.iter().any(
+                |row| matches!(row, Row::Session(s) if app.snap.spaces[*s].machine == Some(1)),
+            );
+        (header_at(&app, Some(1)).is_some(), rows)
+    };
+    // pi is away: its words are `not answering, last seen 2m ago, trying again in 30s`.
+    assert_eq!(
+        found(five_and_two("idle", false), "trying again"),
+        (true, false)
+    );
+    assert_eq!(found(five_and_two("idle", false), "rygn"), (false, false));
+    let mut snap = five_and_two("idle", false);
+    snap.machines[1].short = "password needed".into();
+    assert_eq!(found(snap, "password needed"), (true, false));
+}
+
+#[test]
+fn a_headers_counts_are_not_found() {
+    let cfg = searching();
+    let snap = five_and_two("idle", true);
+    let HeaderTail::Counts(counts) = header_tail(&snap, Some(0)) else {
+        panic!("studio's header draws counts");
+    };
+    let (state, count) = counts[0];
+    let icon = crate::tui::data::state_icon(Some(state), cfg.ui.status_indicators);
+    let app = typed(&cfg, snap, &format!("{icon}{count}"));
+    assert!(
+        header_at(&app, Some(0)).is_none_or(|at| app.rows.scores[at].is_none()),
+        "{:?}",
+        app.rows.rows
+    );
+}
+
+#[test]
+fn the_empty_row_is_found_by_its_words_as_a_run_and_by_its_machines_name() {
+    let cfg = searching();
+    for (query, found) in [
+        ("starts one", true),
+        ("Enter starts", true),
+        ("spare", true),
+        ("tmxstr", false),
+    ] {
+        let app = typed(&cfg, with_a_spare_between(), query);
+        assert_eq!(
+            app.rows.rows.contains(&Row::NoSession(1)),
+            found,
+            "{query:?}: {:?}",
+            app.rows.rows
+        );
+    }
+}
+
+#[test]
+fn the_matched_characters_of_a_header_and_of_the_empty_row_are_lit_where_they_are_drawn() {
+    let cfg = searching();
+    let mut app = typed(&cfg, with_a_spare_between(), "starts one");
+    let buf = draw(&mut app);
+    let y = find(&buf, words::NO_SESSION_ROW);
+    let from = line(&buf, y).chars().position(|c| c == 'n').unwrap() as u16;
+    assert_eq!(lit_from(&app, &buf, y, from), "startsone");
+    let mut app = typed(&cfg, with_a_spare_between(), "spare");
+    let buf = draw(&mut app);
+    assert_eq!(
+        lit_from(&app, &buf, find(&buf, "\u{25cf} spare"), 0),
+        "spare"
+    );
+    // The empty row does not draw the name it carries: nothing on it is lit.
+    let y = find(&buf, words::NO_SESSION_ROW);
+    let from = line(&buf, y).chars().position(|c| c == 'n').unwrap() as u16;
+    assert_eq!(lit_from(&app, &buf, y, from), "");
+    let mut app = typed(&cfg, five_and_two("idle", false), "answering");
+    let buf = draw(&mut app);
+    assert_eq!(
+        lit_from(&app, &buf, find(&buf, "\u{25cf} pi"), 0),
+        "answering"
+    );
+    // A match in a clause the line cuts away lights nothing.
+    let mut app = typed(&cfg, five_and_two("idle", false), "trying");
+    let buf = draw(&mut app);
+    let y = find(&buf, "\u{25cf} pi");
+    let drawn = if line(&buf, y).contains("trying") {
+        "trying"
+    } else {
+        ""
+    };
+    assert_eq!(lit_from(&app, &buf, y, 0), drawn);
+}
+
+#[test]
+fn j_k_and_the_arrows_stop_on_a_machines_header_in_the_popup_and_the_app() {
+    let cfg = depth_all();
+    for app_mode in [false, true] {
+        for (down, up) in [
+            (KeyCode::Char('j'), KeyCode::Char('k')),
+            (KeyCode::Down, KeyCode::Up),
+        ] {
+            let mut app = app_over(&cfg, five_and_two("idle", true));
+            if app_mode {
+                app.enter_app_mode(None, None);
+            }
+            let header = header_at(&app, Some(0)).expect("studio's header");
+            app.sel = header - 1;
+            app.on_key(KeyEvent::new(down, KeyModifiers::NONE));
+            assert_eq!(app.sel, header, "down, app {app_mode}");
+            app.sel = header + 1;
+            app.on_key(KeyEvent::new(up, KeyModifiers::NONE));
+            assert_eq!(app.sel, header, "up, app {app_mode}");
+        }
+    }
+}
+
+#[test]
+fn enter_on_a_header_goes_into_the_machines_session_used_last_or_starts_one() {
+    use crate::tui::actions::Action;
+    let cfg = depth_all();
+    let enter = |app: &mut App| app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let mut snap = five_and_two("idle", true);
+    let last = snap
+        .spaces
+        .iter()
+        .rposition(|s| s.machine.is_none())
+        .unwrap();
+    snap.spaces[last].last_attached = 1_700_000_300;
+    let mine = snap.spaces[last].session_id.clone();
+    let first = snap
+        .spaces
+        .iter()
+        .position(|s| s.machine == Some(0))
+        .unwrap();
+    let far = snap.spaces[first].session_id.clone();
+    for app_mode in [false, true] {
+        let mut app = app_over(&cfg, snap.clone());
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        app.sel = header_at(&app, None).unwrap();
+        assert_eq!(
+            enter(&mut app),
+            Some(Action::SwitchWorkspace {
+                session: mine.clone()
+            }),
+            "this machine, app {app_mode}"
+        );
+        app.sel = header_at(&app, Some(0)).unwrap();
+        let into_studio = if app_mode {
+            Action::SwitchWorkspace {
+                session: far.clone(),
+            }
+        } else {
+            Action::Doorway {
+                machine: "studio".into(),
+                id: far.split_once(':').unwrap().1.into(),
+            }
+        };
+        assert_eq!(enter(&mut app), Some(into_studio), "studio, app {app_mode}");
+        let mut app = app_over(&cfg, with_a_spare_between());
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        app.sel = header_at(&app, Some(1)).unwrap();
+        assert_eq!(
+            enter(&mut app),
+            Some(Action::Doorway {
+                machine: "spare".into(),
+                id: words::NEW_ID.into()
+            }),
+            "spare, app {app_mode}"
+        );
+    }
+}
+
+#[test]
+fn n_and_x_on_a_header_do_what_they_do_on_its_rows_and_on_the_empty_row() {
+    let cfg = depth_all();
+    let after = |app_mode: bool, snap: Snapshot, row: Row, key: char| {
+        let mut app = app_over(&cfg, snap);
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        app.sel = app
+            .rows
+            .rows
+            .iter()
+            .position(|r| *r == row)
+            .expect("the row");
+        let action = app.on_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        (
+            format!("{action:?}"),
+            toast_of(&app),
+            std::mem::discriminant(&app.overlay),
+        )
+    };
+    let fresh = std::mem::discriminant(&app_over(&cfg, snapshot()).overlay);
+    for app_mode in [false, true] {
+        let snap = five_and_two("idle", true);
+        let studio_row = Row::Session(
+            snap.spaces
+                .iter()
+                .position(|s| s.machine == Some(0))
+                .unwrap(),
+        );
+        let on_row = after(app_mode, snap.clone(), studio_row, 'n');
+        assert!(
+            on_row.1.is_some() || on_row.2 != fresh,
+            "n on studio's row does something"
+        );
+        assert_eq!(
+            after(app_mode, snap.clone(), Row::Machine(Some(0)), 'n'),
+            on_row
+        );
+        let on_mine = after(app_mode, snap.clone(), Row::Session(0), 'n');
+        assert_ne!(on_mine.2, fresh, "n on this machine's row opens the picker");
+        assert_eq!(after(app_mode, snap, Row::Machine(None), 'n'), on_mine);
+        let empty = after(app_mode, with_a_spare_between(), Row::NoSession(1), 'x');
+        assert_eq!(
+            after(app_mode, with_a_spare_between(), Row::Machine(Some(1)), 'x'),
+            empty
+        );
+    }
+}
+
+#[test]
+fn the_preview_on_a_header_is_the_one_of_the_session_enter_goes_into() {
+    let cfg = depth_all();
+    let mut snap = five_and_two("idle", true);
+    let last = snap
+        .spaces
+        .iter()
+        .rposition(|s| s.machine.is_none())
+        .unwrap();
+    snap.spaces[last].last_attached = 1_700_000_300;
+    let first = snap
+        .spaces
+        .iter()
+        .position(|s| s.machine == Some(0))
+        .unwrap();
+    let mut app = app_over(&cfg, snap.clone());
+    app.sel = header_at(&app, None).unwrap();
+    assert_eq!(app.preview_pane(), snap.spaces[last].active_pane_id);
+    assert!(app.preview_pane().is_some());
+    app.sel = header_at(&app, Some(0)).unwrap();
+    assert_eq!(
+        app.preview_remote_pane().map(|p| p.pane),
+        snap.spaces[first].active_pane_id
+    );
+    assert!(app.preview_remote_pane().is_some());
 }

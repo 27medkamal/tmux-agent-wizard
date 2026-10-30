@@ -37,6 +37,10 @@ struct Parts {
     /// at clauses.
     short: String,
     counts: Vec<(String, Color)>,
+    /// The characters of `name`, `words` and `short` the filter matched ([`light`]).
+    name_hits: Vec<usize>,
+    words_hits: Vec<usize>,
+    short_hits: Vec<usize>,
 }
 
 /// The dot of `machine`'s header and its colour.
@@ -133,7 +137,32 @@ fn parts_of(app: &App, machine: Option<usize>) -> Parts {
         words,
         short,
         counts,
+        name_hits: Vec::new(),
+        words_hits: Vec::new(),
+        short_hits: Vec::new(),
     }
+}
+
+/// The characters of the name, the words and their short form that `matched` lights. Its positions are the
+/// matcher's ([`tree::machine_words`]: the name, a space, the words, a space, the short form), moved here to
+/// characters.
+fn light(parts: &mut Parts, matched: Option<&Match>) {
+    let Some((_, positions)) = matched else {
+        return;
+    };
+    let pick = |text: &str, from: usize| -> Vec<usize> {
+        let units = super::units(text);
+        positions
+            .iter()
+            .filter_map(|&at| units.get(at.checked_sub(from)?))
+            .flat_map(|chars| chars.clone())
+            .collect()
+    };
+    let words_from = tree::title_start(&parts.name);
+    let short_from = words_from + tree::title_start(&parts.words);
+    parts.name_hits = pick(&parts.name, 0);
+    parts.words_hits = pick(&parts.words, words_from);
+    parts.short_hits = pick(&parts.short, short_from);
 }
 
 /// `machine`'s header, `width` columns wide when given, else the line the panel is measured by:
@@ -150,10 +179,20 @@ fn parts_of(app: &App, machine: Option<usize>) -> Parts {
 /// this order: the rule at the end, then the rule altogether, then the counts, then those words from
 /// their end, and last the name, which is never cut below [`NAME_MIN`] columns (the panel cuts what
 /// is still too wide).
-pub(super) fn machine_line(app: &App, machine: Option<usize>, width: Option<u16>) -> Line<'static> {
+///
+/// The characters `matched` found are lit where the line draws them: a match in words the line cuts
+/// away, or in the form of the words it does not draw, lights nothing.
+pub(super) fn machine_line(
+    app: &App,
+    machine: Option<usize>,
+    width: Option<u16>,
+    matched: Option<&Match>,
+) -> Line<'static> {
     let mut parts = parts_of(app, machine);
+    light(&mut parts, matched);
     if width.is_none() {
         parts.words = parts.short.clone();
+        parts.words_hits = parts.short_hits.clone();
     }
     compose(&app.theme, &parts, width.map(usize::from))
 }
@@ -192,15 +231,41 @@ fn compose(theme: &Theme, parts: &Parts, width: Option<usize>) -> Line<'static> 
             2 + words.width()
         }
     };
+    // The hits of `whole` that `drawn` (a cut of it, or all of it) still draws.
+    let lit = |drawn: &str, whole: &str, hits: &[usize]| -> Vec<usize> {
+        let kept = drawn
+            .chars()
+            .zip(whole.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        hits.iter().copied().filter(|&at| at < kept).collect()
+    };
     // The dot, its space, the name and the words: what every line has.
     let body = |name: &str, words: &str| -> Vec<Span<'static>> {
         let mut spans = vec![
             Span::styled(parts.dot, Style::default().fg(parts.dot_colour)),
             Span::styled(" ", plain),
-            Span::styled(name.to_string(), name_style),
         ];
+        spans.extend(highlight_at(
+            name,
+            &lit(name, &parts.name, &parts.name_hits),
+            name_style,
+            theme,
+        ));
         if !words.is_empty() {
-            spans.push(Span::styled(format!("  {words}"), words_style));
+            // Drawn from the short form when it is not the words themselves (cut or whole).
+            let (whole, hits) = if !parts.short.is_empty() && words != parts.words {
+                (&parts.short, &parts.short_hits)
+            } else {
+                (&parts.words, &parts.words_hits)
+            };
+            spans.push(Span::styled("  ", words_style));
+            spans.extend(highlight_at(
+                words,
+                &lit(words, whole, hits),
+                words_style,
+                theme,
+            ));
         }
         spans
     };
@@ -357,7 +422,7 @@ mod tests {
 
     /// The header of `machine` drawn in `width` columns.
     fn drawn(app: &App, machine: Option<usize>, width: u16) -> Line<'static> {
-        machine_line(app, machine, Some(width))
+        machine_line(app, machine, Some(width), None)
     }
 
     #[test]
@@ -898,7 +963,7 @@ mod tests {
             "build-box has a header in the list"
         );
         // Positive first: the words are long, and the rows leave the list room to be told apart.
-        let pi_line = text(&machine_line(&a, Some(1), Some(150)));
+        let pi_line = text(&machine_line(&a, Some(1), Some(150), None));
         assert!(pi_line.contains(PI_WORDS), "{pi_line:?}");
         let none = {
             with_words(&mut a, 1, "");
@@ -922,7 +987,7 @@ mod tests {
         let none = list_width(&a);
         assert!(none < TREE_MAX, "the rows are short: {none}");
         with_words(&mut a, 1, PI_WORDS);
-        let long = text(&machine_line(&a, Some(1), Some(150)));
+        let long = text(&machine_line(&a, Some(1), Some(150), None));
         assert!(
             long.contains(PI_WORDS),
             "positive: the words are drawn: {long:?}"
@@ -943,7 +1008,7 @@ mod tests {
     fn with_no_width_the_rule_is_at_its_shortest() {
         let cfg = cfg();
         let a = app(&cfg);
-        let line = text(&machine_line(&a, Some(0), None));
+        let line = text(&machine_line(&a, Some(0), None, None));
         assert!(
             line.starts_with(&format!("{} \u{25cf} studio {} ", rule(2), rule(2))),
             "{line:?}"

@@ -26,6 +26,7 @@ pub fn space(n: u32, path: &str, branch: &str, counts: Counts) -> SpaceRow {
     let (modified, untracked, ahead, behind) = counts;
     SpaceRow {
         session_id: format!("${n}"),
+        last_attached: 0,
         session_name: path.rsplit('/').next().unwrap_or(path).to_string(),
         session_path: PathBuf::from(path),
         windows: 4,

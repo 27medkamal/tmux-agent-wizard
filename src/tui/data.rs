@@ -75,6 +75,9 @@ pub struct AgentRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpaceRow {
     pub session_id: String,
+    /// `SessionInfo::session_last_attached`: when a client last attached to it, Unix seconds, 0 for never.
+    /// Another machine's sessions read 0: the state a machine sends does not say it.
+    pub last_attached: u64,
     pub session_name: String,
     pub session_path: PathBuf,
     /// `SessionInfo::session_windows`: how many windows (tabs) this session has.
@@ -148,6 +151,14 @@ pub struct MachineHeader {
     /// A state has come from it: with `live` and no session in it, the machine has no tmux session (or no
     /// tmux server), which its list says with a row ([`crate::tui::tree::Row::NoSession`]).
     pub stated: bool,
+}
+
+impl MachineHeader {
+    /// Connected, said its state and is not this machine's own server: with no session in it, its list is
+    /// the row that starts one ([`crate::tui::tree::Row::NoSession`]).
+    pub fn takes_a_new_session(&self) -> bool {
+        self.live && self.stated && !self.this_server && !self.no_keeper
+    }
 }
 
 /// Everything one frame draws from.
@@ -426,6 +437,7 @@ pub fn build_from(
             let path = PathBuf::from(&s.session_path);
             SpaceRow {
                 session_id: s.session_id.clone(),
+                last_attached: s.session_last_attached,
                 session_name: s.session_name.clone(),
                 windows: s.session_windows,
                 group_size: s.session_group_size,

@@ -1469,6 +1469,86 @@ fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_check
     );
 }
 
+/// `taw seen` on a `done` pane writes `idle` only while the pane still holds the `done` it read, and
+/// marks the pane seen either way: on a pane an agent's report has made `working` since, the state
+/// stays and the mark lands; on the `done` it read, `idle` and the mark.
+#[test]
+fn taw_seens_mark_lands_when_its_state_write_is_skipped() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    s.0.set_pane_option(&pane, "@agent_kind", "opencode")
+        .unwrap();
+    for (holds, want) in [
+        (AgentState::Working, AgentState::Working),
+        (AgentState::Done, AgentState::Idle),
+    ] {
+        s.0.set_pane_option(&pane, "@agent_state", holds.as_str())
+            .unwrap();
+        store::set_seen(&s.0, &pane, false).unwrap();
+        store::write_seen_state(
+            &s.0,
+            &pane,
+            AgentState::Done,
+            AgentState::Idle,
+            None,
+            "manifest",
+            7,
+        )
+        .unwrap();
+        let record = store::read(&s.0, &pane).unwrap();
+        assert_eq!(record.state, Some(want), "over a pane holding {holds}");
+        assert!(record.seen, "the mark, over a pane holding {holds}");
+    }
+}
+
+/// The seen mark an agent's exit leaves goes with the state, under the report stamp's check: it lands
+/// while the pane holds the stamp the watcher read, and is not written when a report moved it since.
+#[test]
+fn write_exit_writes_its_mark_only_while_the_pane_holds_the_report_stamp_it_read() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    s.0.set_pane_option(&pane, "@agent_kind", "claude").unwrap();
+    s.0.set_pane_option(&pane, "@agent_state", "working")
+        .unwrap();
+    let exit = |stamp: &str| {
+        store::write_exit(
+            &s.0,
+            &pane,
+            Some((AgentState::Done, 9)),
+            AgentState::Done,
+            Some("process_exited"),
+            "manifest",
+            6,
+            stamp,
+            Some(false),
+        )
+        .unwrap()
+    };
+
+    // The stamp the read saw is held: the state and the mark land.
+    s.0.set_pane_option(&pane, store::REPORT_STAMP_OPTION, "17")
+        .unwrap();
+    store::set_seen(&s.0, &pane, true).unwrap();
+    assert!(exit("17"));
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Done));
+    assert!(!record.seen, "the mark goes with the state");
+
+    // A report moved it since: neither is written.
+    s.0.set_pane_option(&pane, "@agent_state", "working")
+        .unwrap();
+    store::set_seen(&s.0, &pane, true).unwrap();
+    s.0.set_pane_option(&pane, store::REPORT_STAMP_OPTION, "18")
+        .unwrap();
+    assert!(!exit("17"));
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Working));
+    assert!(
+        record.seen,
+        "the mark of the exit not written is not written either"
+    );
+}
+
 /// The pid of a pane's watcher comes back from the same invocation that writes the report, and only
 /// when the pane records one that is a number.
 #[test]

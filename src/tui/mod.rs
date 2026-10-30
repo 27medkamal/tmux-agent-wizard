@@ -1370,12 +1370,22 @@ mod tests {
     /// How many times `hold_for_enter` asked `stop` before it returned for what happens on `fd`, and what it
     /// printed. `stop_at` is the call at which `stop` says yes (0: never).
     fn held(fd: libc::c_int, stop_at: usize) -> (usize, String, std::time::Duration) {
+        held_within(fd, stop_at, Duration::MAX)
+    }
+
+    /// [`held`], where `stop` also says yes once `bound` has passed: a test whose wait must end
+    /// within it fails then, and not after `stop_at` beats.
+    fn held_within(
+        fd: libc::c_int,
+        stop_at: usize,
+        bound: Duration,
+    ) -> (usize, String, std::time::Duration) {
         let mut out = Vec::new();
         let mut asked = 0;
         let began = Instant::now();
         hold_for_enter(fd, &mut out, "the line", &mut || {
             asked += 1;
-            asked == stop_at
+            asked == stop_at || began.elapsed() > bound
         });
         (asked, String::from_utf8(out).unwrap(), began.elapsed())
     }
@@ -1423,9 +1433,11 @@ mod tests {
         // How soon the hang-up shows on the slave is the kernel's: on a busy machine it has come after
         // two beats. Not spinning is no more than one ask a beat, so the asks stay within the beats the
         // wait took, plus the first; a loop that spins asks as fast as it can, and `stop` says yes at
-        // `CAP`, far past what a wait that ends inside its bound could ask, so it ends.
+        // `CAP`, far past what a wait that ends inside its bound could ask, so it ends. A hang-up that
+        // never shows ends at `BOUND`, when `stop` says yes too, and fails the last assert then.
         const CAP: usize = 1000;
-        let (asked, _, took) = held(slave, CAP);
+        const BOUND: Duration = Duration::from_secs(5);
+        let (asked, _, took) = held_within(slave, CAP, BOUND);
         let beats = took.as_millis().div_ceil(HOLD_LOOK.as_millis()) as usize;
         assert!(
             asked <= beats + 1,
@@ -1435,7 +1447,11 @@ mod tests {
             asked < CAP,
             "the hang-up did not end the wait: asked {asked} times"
         );
-        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(
+            took < BOUND,
+            "the hang-up never ended the wait: `stop` ended it at the bound, after {took:?} and \
+             {asked} asks"
+        );
         close(slave);
     }
 

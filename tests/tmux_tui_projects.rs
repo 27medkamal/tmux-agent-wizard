@@ -11,8 +11,11 @@
 //! Every test runs on its own `-L` socket and tears it down on drop; the user's real tmux
 //! server is never addressed.
 
+mod clients;
+
 mod common;
 
+use clients::Client;
 use common::shell_env::ShellHome;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -127,6 +130,13 @@ fn exec(t: &Tmux, cfg: &Config, action: &Action) -> Outcome {
         None,
     )
     .expect("exec reports failure as a toast, never as an error")
+}
+
+/// The session of the one client attached to `t`.
+fn client_session(t: &Tmux) -> String {
+    let clients = t.list_clients().unwrap();
+    assert_eq!(clients.len(), 1, "one attached client: {clients:?}");
+    clients[0].session_name.clone()
 }
 
 fn session_names(t: &Tmux) -> Vec<String> {
@@ -265,22 +275,27 @@ fn n_on_a_folder_kept_through_a_link<'a>(
 }
 
 /// `n` in the popup on a folder whose session tmux keeps under another spelling goes to that session: no
-/// second one is made.
+/// second one is made, and the popup's client is moved there.
 #[test]
 fn n_in_the_popup_on_a_folder_whose_session_is_kept_through_a_link_goes_to_it() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = None;
     let (s, mut app, _) = n_on_a_folder_kept_through_a_link(&tmp, &mut cfg);
+    // A real client on the test server, as the popup has one, so the switch can move it.
+    let _client = Client::attach(&s.0, "main");
+    assert_eq!(client_session(&s.0), "main", "the client starts elsewhere");
 
     let open = app.on_key(key(KeyCode::Enter)).expect("Enter opens it");
     let outcome = exec(&s.0, cfg.as_ref().unwrap(), &open);
 
     assert_eq!(session_names(&s.0), ["main", "scratch"], "{outcome:?}");
-    assert_ne!(
-        outcome.toast.as_deref().map(|t| t.contains("duplicate")),
-        Some(true),
-        "{outcome:?}"
+    // No toast at all, so no `duplicate` one either.
+    assert_eq!(outcome.toast, None, "{outcome:?}");
+    assert!(
+        outcome.exit,
+        "the popup closes once the client has moved: {outcome:?}"
     );
+    assert_eq!(client_session(&s.0), "scratch", "{outcome:?}");
 }
 
 /// The same `n` in taw app lands in that session (the app's own way in, [`actions::land`]), and makes none.

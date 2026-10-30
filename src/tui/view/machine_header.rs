@@ -1015,4 +1015,59 @@ mod tests {
         );
         assert!(line.ends_with(&format!(" {}", rule(2))), "{line:?}");
     }
+
+    /// The characters of `line` drawn in the light of a match: yellow and bold.
+    fn lit(line: &Line, theme: &Theme) -> String {
+        line.spans
+            .iter()
+            .filter(|s| {
+                s.style.fg == Some(theme.yellow) && s.style.add_modifier.contains(Modifier::BOLD)
+            })
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    /// A match in the form of words a header draws lights those characters, and in the words it draws whole
+    /// lights theirs, whichever of the two is drawn: the hits of each part are read against the part drawn.
+    #[test]
+    fn a_match_in_the_words_or_in_their_short_form_lights_the_one_drawn() {
+        let cfg = cfg();
+        let mut a = app(&cfg);
+        a.snap.machines[1].short = "password needed".to_string();
+        // The matcher's positions: the name, a space, the words, a space, the short form.
+        let words_from = "pi".chars().count() + 1;
+        let short_from = words_from + PI_WORDS.chars().count() + 1;
+        let positions: Vec<usize> = (words_from..words_from + 3)
+            .chain(short_from..short_from + 8)
+            .collect();
+        let matched = (0, positions);
+        let light = |width: u16| {
+            let line = machine_line(&a, Some(1), Some(width), Some(&matched));
+            (text(&line), lit(&line, &a.theme))
+        };
+        let (wide, hits) = light(150);
+        assert!(wide.contains(PI_WORDS), "{wide:?}");
+        assert_eq!(hits, "not", "{wide:?}");
+        let (narrow, hits) = light(40);
+        assert!(
+            narrow.contains("password needed") && !narrow.contains("not answering"),
+            "{narrow:?}"
+        );
+        assert_eq!(hits, "password", "{narrow:?}");
+    }
+
+    /// A match in the words that the cut of a header hides lights nothing, and the `\u{2026}` that stands for them
+    /// is no matched character: only the characters before the cut are lit.
+    #[test]
+    fn a_match_at_the_cut_of_words_lights_the_characters_before_it_and_not_the_ellipsis() {
+        let cfg = cfg();
+        let a = app(&cfg);
+        let words_from = "pi".chars().count() + 1;
+        // `not answering` is the first clause: its first and its eighth character (the `w`) are matched.
+        let matched = (0, vec![words_from, words_from + 7]);
+        let line = machine_line(&a, Some(1), Some(14), Some(&matched));
+        let shown = text(&line);
+        assert!(shown.contains("not ans\u{2026}"), "{shown:?}");
+        assert_eq!(lit(&line, &a.theme), "n", "{shown:?}");
+    }
 }

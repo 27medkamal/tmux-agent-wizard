@@ -1074,6 +1074,17 @@ mod tests {
     }
 
     #[test]
+    fn cleaning_a_state_keeps_a_sessions_last_attach_and_cleans_its_text() {
+        let line = r#"{"type":"state","spaces":[{"session_id":"$1","session_name":"a\u001b[31mb","attached":true,"last_attached":1700000300}]}"#;
+        let Ok(Down::State(state)) = parse_down(line).map(Down::cleaned) else {
+            panic!("a state line parses");
+        };
+        assert_eq!(state.spaces[0].last_attached, 1_700_000_300);
+        assert!(state.spaces[0].attached);
+        assert!(!state.spaces[0].session_name.contains('\u{1b}'));
+    }
+
+    #[test]
     fn a_state_without_resolved_folders_parses_to_none_and_an_unknown_field_is_ignored() {
         let old =
             r#"{"type":"state","spaces":[{"session_path":"/a"}],"worktrees":[{"path":"/b"}]}"#;

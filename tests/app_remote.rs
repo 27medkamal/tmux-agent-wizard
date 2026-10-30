@@ -1639,7 +1639,9 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
 
     // This Mac's own rows are listed above studio's header: the cursor walks down until it stops on that
     // header, and one `j` from there is the row under it.
-    let on_header = |row: &str| row.contains("studio") && !row.contains(words::NO_SESSION_ROW);
+    let on_header = |row: &str| {
+        row.contains("studio") && row.contains('\u{2501}') && !row.contains(words::NO_SESSION_ROW)
+    };
     for _ in 0..12 {
         let row = selected_row(&rig.term);
         if on_header(&row) {
@@ -1674,7 +1676,12 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
 fn enter_on_studios_header_goes_into_the_session_used_last_there() {
     let _own = Owned::new();
     let rig = rig();
-    rig.far.server.tmux_ok(&["new-session", "-d", "-s", "yard"]);
+    // yard has a folder of its own, so the header's preview says when it stands for yard.
+    let yard_dir = format!("/private/tmp/claude-501/yp{}", std::process::id());
+    std::fs::create_dir_all(&yard_dir).expect("yard's folder");
+    rig.far
+        .server
+        .tmux_ok(&["new-session", "-d", "-s", "yard", "-c", &yard_dir]);
     let yard = rig
         .far
         .server
@@ -1723,7 +1730,11 @@ fn enter_on_studios_header_goes_into_the_session_used_last_there() {
     press(&rig.term, &["k"]);
     expect(&rig, "the cursor on studio's header", || {
         let row = selected_row(&rig.term);
-        row.contains("studio") && !row.contains("garden")
+        row.contains("studio") && row.contains('\u{2501}') && !row.contains("garden")
+    });
+    // The state line with yard's attach time has arrived once the header's preview names yard's folder.
+    expect_screen(&rig, "the header's preview naming yard", |screen| {
+        screen.contains(&yard_dir)
     });
     press(&rig.term, &["Enter"]);
 
@@ -1737,6 +1748,7 @@ fn enter_on_studios_header_goes_into_the_session_used_last_there() {
         "the session used last on studio\n{}",
         seen(&rig)
     );
+    let _ = std::fs::remove_dir(&yard_dir);
 }
 
 /// `--go studio:new` does the same before the first frame: the app starts on that attach.

@@ -820,6 +820,45 @@ fn the_previous_session_is_the_one_the_popups_own_client_came_from() {
     );
 }
 
+/// A session a real client attached to carries the time tmux says it was attached at (`#{session_last_attached}`),
+/// and one nobody attached to carries none: the row's `last_attached` is what a machine's header goes by to pick the
+/// session used last.
+#[test]
+fn a_sessions_row_carries_the_time_a_client_last_attached_to_it() {
+    let s = Server::start();
+    let t = &s.0;
+    t.run_ok(&["new-session", "-d", "-s", "visited", "/bin/sh"])
+        .unwrap();
+    t.run_ok(&["new-session", "-d", "-s", "never-visited", "/bin/sh"])
+        .unwrap();
+    let _client = Client::attach(t, "visited");
+    // The time tmux itself reports, waited for: the client is in the list before the session's time is set.
+    let mut told = 0u64;
+    for _ in 0..400 {
+        told = t
+            .display("visited", "#{session_last_attached}")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if told > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(told > 0, "tmux never set the attach time of `visited`");
+    let snap = snapshot(t, &Config::default());
+    let at = |name: &str| {
+        snap.spaces
+            .iter()
+            .find(|space| space.session_name == name)
+            .unwrap_or_else(|| panic!("no row for {name}"))
+            .last_attached
+    };
+    assert_eq!(at("visited"), told);
+    assert_eq!(at("never-visited"), 0);
+}
+
 /// No git that these tests run reaches the repository that git's variables of whoever runs them point
 /// at (git runs the command of a `rebase -x` with `GIT_DIR` set): the tests of this file that make a repository, run again
 /// with each of the variables pointing into a decoy, pass and leave it byte for byte as it was

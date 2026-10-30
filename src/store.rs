@@ -255,6 +255,7 @@ pub fn write_state_with_kind(
             source,
             now,
             since: Since::Always,
+            seen: None,
         },
     );
     commands
@@ -275,6 +276,22 @@ pub fn write_seen_state(
     source: &str,
     now: u64,
 ) -> anyhow::Result<()> {
+    write_decided_state(t, pane, state, rule, source, now, Some(true))
+        .with_context(|| format!("writing the seen state for pane '{pane}'"))
+}
+
+/// [`write_state`] for a state the watcher decided, with the seen mark the change leaves
+/// (`@agent_seen`, when it leaves one) in the same invocation: written apart, a `taw seen` that
+/// landed between them was undone by the mark written after it.
+pub fn write_decided_state(
+    t: &Tmux,
+    pane: &str,
+    state: AgentState,
+    rule: Option<&str>,
+    source: &str,
+    now: u64,
+    seen: Option<bool>,
+) -> anyhow::Result<()> {
     let mut commands = Commands::default();
     commands.add_state(
         pane,
@@ -285,13 +302,18 @@ pub fn write_seen_state(
             source,
             now,
             since: Since::Always,
+            seen,
         },
     );
-    commands.set(pane, "@agent_seen", "1");
     commands
         .run(t)
         .map(|_| ())
-        .with_context(|| format!("writing the seen state for pane '{pane}'"))
+        .with_context(|| format!("writing agent state for pane '{pane}'"))
+}
+
+/// What `@agent_seen` holds for `seen`.
+fn seen_value(seen: bool) -> &'static str {
+    if seen { "1" } else { "0" }
 }
 
 /// Writes `to` over the state `over` that an agent's own report left on the pane, and only while
@@ -299,17 +321,29 @@ pub fn write_seen_state(
 /// source and kind left as they are. The check is tmux's (`if-shell -F`), a step of the same
 /// invocation, because a report that came since this watcher read the pane must not be undone by
 /// a write made from what it read: the agent has no screen to correct it from.
+///
+/// `seen`, the mark the change leaves when it leaves one, is a step of the same `if-shell`: written
+/// apart, a `taw seen` between the two was undone by it. When the pane no longer holds `over` the
+/// mark is not written either: it belonged to the change that was not written, and the report that
+/// landed since is a change of its own, whose read writes the mark it leaves.
 pub fn write_state_over(
     t: &Tmux,
     pane: &str,
     over: AgentState,
     to: AgentState,
     now: u64,
+    seen: Option<bool>,
 ) -> anyhow::Result<()> {
     let still = format!("#{{==:#{{@agent_state}},{over}}}");
-    let writes = format!(
+    let mut writes = format!(
         "set-option -p -t {pane} @agent_state {to} ; set-option -p -t {pane} @agent_state_since {now}"
     );
+    if let Some(seen) = seen {
+        writes.push_str(&format!(
+            " ; set-option -p -t {pane} @agent_seen {}",
+            seen_value(seen)
+        ));
+    }
     t.run_ok(&["if-shell", "-F", "-t", pane, &still, &writes])
         .with_context(|| format!("writing {to} over the reported {over} for pane '{pane}'"))
 }
@@ -865,6 +899,7 @@ fn report_commands(pane: &str, report: &Report<'_>, stamp: &str) -> Commands {
             source: report.source,
             now: report.now,
             since: Since::WhenTheStateMoves,
+            seen: None,
         },
     );
     commands.add_session(pane, &report.session);
@@ -1239,7 +1274,9 @@ pub fn drop_identity(t: &Tmux, pane: &str, also: &str, seen: &str) -> anyhow::Re
 /// stamp `seen` ([`REPORT_STAMP_OPTION`]), as the watcher's read saw it. A report that landed since is an
 /// agent that claimed the pane after that read: the watcher's `manifest` written over it would take the
 /// pane back from its hook, and the next read would take its record off with the agent that left. Says
-/// whether the state was written.
+/// whether the state was written. `seen`, the mark the change leaves when it leaves one
+/// (`@agent_seen`), goes with the state, under the same check: a report that landed since is a change of
+/// its own, whose read writes the mark it leaves.
 #[allow(clippy::too_many_arguments)]
 pub fn write_exit(
     t: &Tmux,
@@ -1250,6 +1287,7 @@ pub fn write_exit(
     source: &str,
     now: u64,
     seen: &str,
+    mark: Option<bool>,
 ) -> anyhow::Result<bool> {
     let mut commands = Commands::default();
     if let Some((status, at)) = left {
@@ -1264,6 +1302,7 @@ pub fn write_exit(
             source,
             now,
             since: Since::Always,
+            seen: mark,
         },
     );
     run_unless_reported_since(t, pane, seen, None, &commands)
@@ -1289,6 +1328,9 @@ struct StateWrite<'a> {
     source: &'a str,
     now: u64,
     since: Since,
+    /// `@agent_seen`, written last with the rest when given: the mark a change leaves goes with the
+    /// state it belongs to, so `taw seen` never lands between them.
+    seen: Option<bool>,
 }
 
 /// Several tmux commands sent as the arguments of one invocation. tmux runs all of them before it
@@ -1360,6 +1402,7 @@ impl Commands {
             source,
             now,
             since,
+            seen,
         } = *write;
         if since == Since::WhenTheStateMoves {
             let moves = format!("#{{!=:#{{@agent_state}},{}}}", state.as_str());
@@ -1380,6 +1423,9 @@ impl Commands {
             None => self.unset(pane, "@agent_rule"),
         }
         self.set(pane, "@agent_source", source);
+        if let Some(seen) = seen {
+            self.set(pane, "@agent_seen", seen_value(seen));
+        }
     }
 
     /// The stamp of a report of `state`: of work, always, and of a wait (`blocked`) when the pane
@@ -1847,7 +1893,7 @@ fn clear_commands(pane: &str, also: &[&str], tokens: &[String], left_at: Option<
 /// completed, `0` from the start of a turn and on `done` (see
 /// `watch::state::seen_written`).
 pub fn set_seen(t: &Tmux, pane: &str, seen: bool) -> anyhow::Result<()> {
-    t.set_pane_option(pane, "@agent_seen", if seen { "1" } else { "0" })
+    t.set_pane_option(pane, "@agent_seen", seen_value(seen))
 }
 
 /// Replaces every control character in a free-text option value with a space.

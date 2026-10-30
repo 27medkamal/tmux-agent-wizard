@@ -1357,11 +1357,22 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
     )
     .unwrap();
 
-    // The pane holds `idle`: the `done` goes over it, with the hook the source and the kind kept.
-    store::write_state_over(&s.0, &pane, AgentState::Idle, AgentState::Done, 200).unwrap();
+    // The pane holds `idle`: the `done` goes over it, with the hook the source and the kind kept,
+    // and the seen mark the change leaves with it.
+    store::set_seen(&s.0, &pane, true).unwrap();
+    store::write_state_over(
+        &s.0,
+        &pane,
+        AgentState::Idle,
+        AgentState::Done,
+        200,
+        Some(false),
+    )
+    .unwrap();
     let record = store::read(&s.0, &pane).unwrap();
     assert_eq!(record.state, Some(AgentState::Done));
     assert_eq!(record.state_since, Some(200));
+    assert!(!record.seen, "the mark goes with the state");
     assert_eq!(record.source.as_deref(), Some("hook:integration:opencode"));
     assert_eq!(record.kind.as_deref(), Some("opencode"));
 
@@ -1382,10 +1393,23 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
         &unordered(),
     )
     .unwrap();
-    store::write_state_over(&s.0, &pane, AgentState::Idle, AgentState::Done, 400).unwrap();
+    store::set_seen(&s.0, &pane, true).unwrap();
+    store::write_state_over(
+        &s.0,
+        &pane,
+        AgentState::Idle,
+        AgentState::Done,
+        400,
+        Some(false),
+    )
+    .unwrap();
     let record = store::read(&s.0, &pane).unwrap();
     assert_eq!(record.state, Some(AgentState::Working));
     assert_eq!(record.state_since, Some(300));
+    assert!(
+        record.seen,
+        "the mark of the change not written is not written either"
+    );
 }
 
 /// The pid of a pane's watcher comes back from the same invocation that writes the report, and only

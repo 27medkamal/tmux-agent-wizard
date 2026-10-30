@@ -1964,8 +1964,14 @@ impl Watcher<'_> {
     }
 
     /// Makes the writes `update` lists: the clear, then where the agent runs, then the state
-    /// (with since, rule and source) or the rule alone, then who is in the pane, then whether
-    /// it was seen; and then the profile mark's end, when the read found one.
+    /// (with since, rule and source, and whether it was seen, in the same invocation) or the rule
+    /// alone, then who is in the pane, then whether it was seen when no state was written with it;
+    /// and then the profile mark's end, when the read found one.
+    ///
+    /// The seen mark goes with the state it belongs to: written after the rule, identity, kind and
+    /// name, a `taw seen` that landed between the state and the mark (the user switching to the pane
+    /// as the watcher wrote `done`) was undone by it, and the next read took the `idle` `taw seen` had
+    /// left for a change of its own, or wrote `done` back over the user's look.
     fn write(&mut self, update: &state::Update, observation: &Observation) -> anyhow::Result<()> {
         let o = &observation.observed;
         if update.clear {
@@ -2005,6 +2011,7 @@ impl Watcher<'_> {
                     MANIFEST_SOURCE,
                     unix_seconds(),
                     &observation.report_stamp,
+                    update.seen,
                 )? {
                     info!(
                         "pane {}: an agent reported in it since it was read; what the last one left \
@@ -2013,18 +2020,19 @@ impl Watcher<'_> {
                     );
                 }
             } else {
-                store::write_state(
+                store::write_decided_state(
                     self.t,
                     self.pane,
                     *to,
                     rule.as_deref(),
                     MANIFEST_SOURCE,
                     unix_seconds(),
+                    update.seen,
                 )?;
             }
         }
         if let Some((over, to)) = update.complete {
-            store::write_state_over(self.t, self.pane, over, to, unix_seconds())?;
+            store::write_state_over(self.t, self.pane, over, to, unix_seconds(), update.seen)?;
             debug!(
                 "pane {}: {to} written over the reported {over}, its hook still the source",
                 self.pane
@@ -2088,7 +2096,12 @@ impl Watcher<'_> {
                 o.prev.name.as_deref().unwrap_or_default()
             );
         }
-        if let Some(seen) = update.seen {
+        // A mark with no state to go with it (a report the watcher only took in, or herdr's reset):
+        // written alone, as it always was.
+        if let Some(seen) = update
+            .seen
+            .filter(|_| update.state.is_none() && update.complete.is_none())
+        {
             store::set_seen(self.t, self.pane, seen)?;
         }
         match &update.acquiring {

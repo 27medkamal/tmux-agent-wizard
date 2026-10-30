@@ -1163,6 +1163,59 @@ exec '{tmux}' "$@"
     (shim, failed)
 }
 
+/// The `tmux` a [`Reporting`] rig's watcher runs.
+enum WatcherTmux {
+    Real,
+    /// [`failing_the_first_done_write`].
+    FailingTheFirstDoneWrite,
+    /// [`seeing_after_the_first_done_write`].
+    SeeingAfterTheFirstDoneWrite,
+}
+
+/// A `tmux` that runs the real one, and after the first call that writes `done` over an agent's report
+/// (`write_state_over`, an `if-shell` that sets `@agent_state done`) runs `taw seen` on `pane`, the real
+/// one on the real `tmux`, before it returns: a look that lands between that write and whatever the
+/// watcher writes next. Returns it and the file it writes `taw seen`'s exit status to once it has.
+fn seeing_after_the_first_done_write(
+    server: &Server,
+    dir: &Path,
+    pane: &str,
+    socket: &str,
+    paths: &Paths,
+) -> (PathBuf, PathBuf) {
+    let shim = dir.join("tmux-seeing-after-one-write");
+    let began = dir.join("the-look-began");
+    let ran = dir.join("the-look-ran");
+    std::fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"@agent_state done"*)
+    if [ ! -e '{began}' ]; then
+      : > '{began}'
+      '{tmux}' "$@" || exit $?
+      TAW_TMUX_BIN='{tmux}' TAW_TMUX_SOCKET_NAME='{socket}' TAW_CONFIG_DIR='{config}' \
+        TAW_STATE_DIR='{state}' '{taw}' seen '{pane}' > /dev/null 2>&1
+      echo $? > '{ran}'
+      exit 0
+    fi;;
+esac
+exec '{tmux}' "$@"
+"#,
+            began = began.display(),
+            ran = ran.display(),
+            tmux = server.0.bin.display(),
+            config = paths.config_dir.display(),
+            state = paths.state_dir.display(),
+            taw = env!("CARGO_BIN_EXE_taw"),
+        ),
+    )
+    .unwrap();
+    crate::common::make_executable(&shim);
+    (shim, ran)
+}
+
 /// Counts the reads each watcher thread of this process has made, from the `decision` line the
 /// watcher logs at debug level for each. What a test waits on when a watcher has to have looked at
 /// the pane before the pane changes: a report that beat the watcher's first read is the state it
@@ -1265,17 +1318,32 @@ impl Reporting {
 
     /// [`Reporting::start`] for a watcher on `timing`.
     fn start_with(in_front: bool, timing: Timing) -> Reporting {
-        Reporting::start_using(in_front, timing, false)
+        Reporting::start_using(in_front, timing, WatcherTmux::Real)
     }
 
     /// [`Reporting::start`] for a watcher whose `tmux` fails the first write of a `done` over an
     /// agent's report, as a busy server's can, and runs everything else as it is (see
     /// [`failing_the_first_done_write`]).
     fn start_failing_the_first_done_write(in_front: bool) -> Reporting {
-        Reporting::start_using(in_front, test_timing(), true)
+        Reporting::start_using(
+            in_front,
+            test_timing(),
+            WatcherTmux::FailingTheFirstDoneWrite,
+        )
     }
 
-    fn start_using(in_front: bool, timing: Timing, failing: bool) -> Reporting {
+    /// [`Reporting::start`] for a watcher whose `tmux` runs `taw seen` on the pane right after the
+    /// first call that writes `done` over an agent's report, before the watcher's next call: the user
+    /// switching to the pane as the watcher writes it (see [`seeing_after_the_first_done_write`]).
+    fn start_seeing_after_the_first_done_write(in_front: bool) -> Reporting {
+        Reporting::start_using(
+            in_front,
+            test_timing(),
+            WatcherTmux::SeeingAfterTheFirstDoneWrite,
+        )
+    }
+
+    fn start_using(in_front: bool, timing: Timing, shim: WatcherTmux) -> Reporting {
         let tmp = tempfile::tempdir().unwrap();
         let paths = test_paths(tmp.path());
         paths.ensure().unwrap();
@@ -1312,17 +1380,25 @@ impl Reporting {
         let (reader, writer) = std::io::pipe().unwrap();
         // The watcher's own `tmux`, which is the real one unless this rig fails a write for it. The
         // reports come from `taw` processes, which run the real one either way.
-        let (watcher_tmux, failed) = if failing {
-            let (shim, failed) = failing_the_first_done_write(&server, tmp.path());
-            (
+        let shim =
+            match shim {
+                WatcherTmux::Real => None,
+                WatcherTmux::FailingTheFirstDoneWrite => {
+                    Some(failing_the_first_done_write(&server, tmp.path()))
+                }
+                WatcherTmux::SeeingAfterTheFirstDoneWrite => Some(
+                    seeing_after_the_first_done_write(&server, tmp.path(), &pane, &socket, &paths),
+                ),
+            };
+        let (watcher_tmux, failed) = match shim {
+            Some((shim, failed)) => (
                 Tmux {
                     bin: shim,
                     socket: server.0.socket.clone(),
                 },
                 Some(failed),
-            )
-        } else {
-            (server.0.clone(), None)
+            ),
+            None => (server.0.clone(), None),
         };
         let watcher = {
             let t = watcher_tmux;
@@ -1571,6 +1647,55 @@ fn an_agent_whose_integration_reports_its_state_fires_the_agent_hooks_and_the_no
         "the hooks of this test never ran, so their silence above proves nothing: {:?}",
         rig.heard()
     );
+    rig.finish();
+}
+
+/// The user switches to a pane as its watcher writes the `done` of a finish it saw behind their back:
+/// `taw seen` lands right after the watcher's write. The seen mark the `done` leaves went in a later
+/// call, after the rule, identity, kind and name writes, so it undid the look, and the next read, with
+/// the pane still behind the user's back by the watcher's reckoning, wrote `done` back over the `idle`
+/// `taw seen` had left (and with the pane in front it announced that `idle` as a change of its own).
+/// The mark goes in the same invocation as the `done`, and the look stands.
+#[test]
+fn a_look_that_lands_as_the_watcher_writes_done_is_not_undone_by_the_mark_the_done_leaves() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let mut rig = Reporting::start_seeing_after_the_first_done_write(false);
+
+    rig.report("working");
+    let mut heard = vec![
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+    ];
+    rig.expect_heard(&heard);
+    assert_eq!(rig.option("@agent_seen"), "0", "a turn starts unseen");
+
+    // It finishes behind the user's back, and the user looks as the watcher writes the `done`: the
+    // finish is announced, and its toast, which is delivered only while the pane is still `done`, is
+    // not.
+    rig.report("idle");
+    heard.extend([
+        "agent.done done/working",
+        "pane.agent_status_changed done/working",
+    ]);
+    rig.expect_heard(&heard);
+    let ran = rig.failed.clone().unwrap();
+    assert!(
+        poll_until(SETTLE, || std::fs::read_to_string(&ran)
+            .is_ok_and(|status| status.trim() == "0")),
+        "taw seen never ran after the watcher's write of done, or failed: {:?}",
+        std::fs::read_to_string(&ran)
+    );
+
+    // Reads after the look find it: the pane is `idle` and seen, nothing more was announced, and no
+    // `done` was written back over it.
+    let (writer, thread) = (rig.writer.as_mut().unwrap(), rig.thread);
+    read_twice_more(writer, thread);
+    assert_eq!(
+        (rig.option("@agent_state"), rig.option("@agent_seen")),
+        ("idle".to_string(), "1".to_string()),
+        "the look the user took as the watcher wrote done (state, seen)"
+    );
+    rig.expect_heard(&heard);
     rig.finish();
 }
 

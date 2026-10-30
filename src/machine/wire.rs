@@ -229,10 +229,11 @@ pub struct WireWorktree {
 
 /// `path` with its symlinks followed, as text, when that works and says something else than `path`
 /// does: what the feed sends beside a folder so the app can match it with another folder of the
-/// machine without a filesystem to resolve them on.
-pub fn resolved_if_different(path: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(path).ok()?;
-    (real != path).then(|| real.display().to_string())
+/// machine without a filesystem to resolve them on. A session path tmux keeps as `~/x` is the
+/// folder under `home` ([`crate::session::naming::folder_of`]), so it matches its worktree's.
+pub fn resolved_if_different(path: &Path, home: &Path) -> Option<String> {
+    let real = crate::session::naming::folder_of(path, home);
+    (real.is_absolute() && real.exists() && real != path).then(|| real.display().to_string())
 }
 
 impl From<&git::Info> for WireGit {
@@ -262,7 +263,7 @@ impl From<&SpaceRow> for WireSpace {
             state: row.state.map(|state| state.as_str().to_string()),
             agent_count: row.agent_count,
             git: row.git.as_ref().map(WireGit::from),
-            real_path: resolved_if_different(&row.session_path),
+            real_path: resolved_if_different(&row.session_path, &crate::paths::home_dir()),
         }
     }
 }
@@ -326,8 +327,8 @@ impl From<&WorktreeRecord> for WireWorktree {
             repo_root: record.repo_root.display().to_string(),
             source_workspace_id: record.source_workspace_id.clone(),
             created_unix_ms: record.created_unix_ms,
-            real_path: resolved_if_different(&record.path),
-            real_repo_root: resolved_if_different(&record.repo_root),
+            real_path: resolved_if_different(&record.path, &crate::paths::home_dir()),
+            real_repo_root: resolved_if_different(&record.repo_root, &crate::paths::home_dir()),
         }
     }
 }
@@ -1139,6 +1140,22 @@ mod tests {
             Some(real.join("proj").display().to_string())
         );
         assert_eq!(wire.real_repo_root, None);
+    }
+
+    #[test]
+    fn a_session_path_kept_with_a_tilde_sends_the_folder_it_names_under_the_home() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("x")).unwrap();
+        let real = std::fs::canonicalize(home.path().join("x")).unwrap();
+        assert_eq!(
+            resolved_if_different(Path::new("~/x"), home.path()),
+            Some(real.display().to_string())
+        );
+        assert_eq!(resolved_if_different(&real, home.path()), None);
+        assert_eq!(
+            resolved_if_different(Path::new("~/gone"), home.path()),
+            None
+        );
     }
 
     #[test]

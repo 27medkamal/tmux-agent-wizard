@@ -1469,6 +1469,116 @@ fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_check
     );
 }
 
+/// A user's terminal on the throwaway server `s`: a second tmux server, on a socket of its own, that runs
+/// `tmux attach` in its pane. Killed on drop.
+struct Terminal(Tmux, #[allow(dead_code)] ShellHome);
+
+impl Terminal {
+    fn attach(s: &Server) -> Terminal {
+        let Some(taw::tmux::Socket::Name(socket)) = &s.0.socket else {
+            panic!("the test server should use a named socket");
+        };
+        let terminal = Tmux::with_socket_name(&format!("{socket}-terminal"));
+        let home = ShellHome::new();
+        let bin = s.0.bin.display().to_string();
+        // Separate arguments: tmux runs the command itself rather than through a shell.
+        home.start_server(
+            &terminal,
+            &[
+                "-d",
+                "-s",
+                "terminal",
+                "-x",
+                "80",
+                "-y",
+                "24",
+                &bin,
+                "-L",
+                socket,
+                "attach-session",
+                "-t",
+                "one",
+            ],
+        );
+        let attached = Terminal(terminal, home);
+        assert!(
+            common::wait_for(
+                || s.0
+                    .display("one", "#{session_attached}")
+                    .is_ok_and(|attached| attached == "1"),
+                std::time::Duration::from_secs(15)
+            ),
+            "no client attached to the test server"
+        );
+        attached
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.0.run_ok(&["kill-server"]);
+    }
+}
+
+/// The same rule through the same two writes with a client attached to the pane's window, so tmux's
+/// in-view check takes its first branch: `idle` with the rule, the source and the seen 1, in place of
+/// the `done`, and the status the exit leaves with kept all the same. The branch the check does not
+/// take is only built, never parsed, so only an attached client puts this one through tmux's parser.
+#[test]
+fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_branch() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    let _terminal = Terminal::attach(&s);
+    let rule = "a \"quoted\" rule's $HOME ; #{x}";
+    store::set_seen(&s.0, &pane, false).unwrap();
+    store::write_decided_state(
+        &s.0,
+        &pane,
+        AgentState::Done,
+        Some(rule),
+        "manifest",
+        5,
+        Some(false),
+    )
+    .unwrap();
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Idle), "the pane is in view");
+    assert_eq!(record.rule.as_deref(), Some(rule));
+    assert_eq!(record.source.as_deref(), Some("manifest"));
+    assert!(record.seen, "the look is marked");
+
+    s.0.set_pane_option(&pane, "@agent_state", "working")
+        .unwrap();
+    store::set_seen(&s.0, &pane, false).unwrap();
+    s.0.set_pane_option(&pane, store::REPORT_STAMP_OPTION, "17")
+        .unwrap();
+    assert!(
+        store::write_exit(
+            &s.0,
+            &pane,
+            Some((AgentState::Done, 9)),
+            AgentState::Done,
+            Some(rule),
+            "manifest",
+            6,
+            "17",
+            Some(false),
+        )
+        .unwrap()
+    );
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Idle), "the pane is in view");
+    assert_eq!(record.rule.as_deref(), Some(rule));
+    assert_eq!(record.source.as_deref(), Some("manifest"));
+    assert!(record.seen, "the look is marked");
+    assert_eq!(
+        s.0.get_pane_option(&pane, store::FINAL_OPTION)
+            .unwrap()
+            .as_deref(),
+        Some("done 9")
+    );
+}
+
 /// `taw seen` on a `done` pane writes `idle` only while the pane still holds the `done` it read, and
 /// marks the pane seen either way: on a pane an agent's report has made `working` since, the state
 /// stays and the mark lands; on the `done` it read, `idle` and the mark.

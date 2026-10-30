@@ -2761,45 +2761,6 @@ mod rows_tests {
         assert!(feed.remote.awaiting.is_none());
     }
 
-    /// `n` made a session the list does not show yet, with the cursor where `n` was pressed, so the app waits to
-    /// go in; the person goes into it by hand meanwhile (Enter on its row as soon as it shows): the wait is dropped
-    /// and the toast comes down, so nothing goes in again after the return.
-    /// Mutation: `went_into` keeps the wait.
-    #[test]
-    fn going_into_the_awaited_session_by_hand_drops_the_wait_and_its_toast() {
-        let rig = Rig::new(None);
-        let (mut feed, mut app) = (rig.feed(), rig.app());
-        let _guard = rig.fake(
-            &OPENED.replace(r#""session":"garden""#, r#""session":"fresh""#),
-            0,
-            false,
-        );
-        select(&mut app, "studio:$4");
-        let action = Action::NewRemoteSession {
-            machine: "studio".into(),
-            term: "fresh".into(),
-            exact: false,
-        };
-        send(&mut feed, &mut app, &action);
-        let routes = answered(&mut feed, &mut app);
-        assert!(routes.is_empty(), "{routes:?}");
-        assert!(feed.remote.awaiting.is_some(), "the app waits for the row");
-        assert_eq!(
-            toast_of(&app),
-            Some(words::session_made(
-                "studio",
-                "fresh",
-                "/home/studio/code/garden",
-                true
-            ))
-        );
-
-        feed.remote.went_into(&mut app, "studio", Some("fresh"));
-
-        assert!(feed.remote.awaiting.is_none(), "the wait is dropped");
-        assert_eq!(toast_of(&app), None);
-    }
-
     /// A row that never shows leaves nothing selected after the wait and nothing hangs.
     /// Mutation: the wait never ends (`SESSION_WAIT` is not looked at).
     #[test]

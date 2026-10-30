@@ -372,6 +372,14 @@ impl Feed<'_> {
         if let Some(entering) = self.entering.as_mut() {
             entering.seen = seen;
         }
+        #[cfg(test)]
+        if seen {
+            SEEN_MARK.with(|mark| {
+                if let Some(path) = mark.borrow().as_ref() {
+                    let _ = std::fs::write(path, "");
+                }
+            });
+        }
     }
 
     /// The state the connections hold for the machine called `name` now.
@@ -458,6 +466,13 @@ pub(super) struct Entering {
     machine: String,
     session: Option<String>,
     seen: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A file [`Feed::see_entering`] makes on the test's thread when it marks the attach's session seen: a
+    /// stand-in that holds the attached state waits for it, so that no test depends on how soon the app looks.
+    static SEEN_MARK: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The machine's own id of the session `target` (`$N`, `%N` or `@N`, the machine's own id) is or is in.
@@ -1645,11 +1660,57 @@ mod tests {
         assert_eq!(toast_of(&app), Some(fresh_made()));
     }
 
+    /// `n` on studio's empty-machine row made `fresh`, which the list does not show yet, with the cursor where `n`
+    /// was pressed, so the app waits to go in. The new row replaces the empty one under the cursor, and the person
+    /// goes into it by hand (Enter on it, through the attach) before the app does: the wait and its toast are gone
+    /// when the app is back, and the row under the cursor again goes in nowhere.
+    /// Mutation: `went_into` keeps the wait.
+    #[test]
+    fn going_into_the_awaited_session_by_hand_drops_the_wait_and_its_toast() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let cfg = Config::default();
+        let paths = paths_in(dir.path());
+        let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over_studio(&cfg);
+        let studio = app
+            .snap
+            .machines
+            .iter()
+            .position(|header| header.name == "studio")
+            .expect("studio's header");
+        app.rows.rows.push(crate::tui::tree::Row::NoSession(studio));
+        let empty = app.rows.rows.len() - 1;
+        app.sel = empty;
+        assert_eq!(app.row_identity().as_deref(), Some("empty row of studio"));
+        send_n_making(&mut feed, &mut app, "fresh");
+        assert!(settled(&mut feed, &mut app).is_empty());
+        assert!(feed.remote.awaiting.is_some(), "the app waits for fresh");
+        assert_eq!(toast_of(&app), Some(fresh_made()));
+        let fresh = list_fresh(&mut app);
+        app.rows.rows.swap(empty, fresh);
+        app.rows.rows.pop();
+
+        let went = feed
+            .go_into_machine(&mut app, &mut Unlent, "studio", "$4", None, None)
+            .unwrap();
+
+        assert_eq!(went, Went::Attached);
+        assert!(feed.remote.awaiting.is_none(), "the wait is dropped");
+        assert_eq!(toast_of(&app), None);
+        app.sel = list_fresh(&mut app);
+        let routes = feed.remote.settle(&mut app);
+        assert!(routes.is_empty(), "{routes:?}");
+    }
+
     /// An attach that could not go in (the ssh ended 255 and the machine never listed the session as attached)
     /// says the landing's note in front of why. One that went in (the machine listed `garden` as attached while
     /// it ran) and then dropped says only that the connection ended, as a dropped attach does, and the answer to
     /// an `n` that made `garden` says nothing.
-    /// Mutation: `see_entering` never marks the session seen.
+    /// The stand-in holds the attached state until the app has seen it (the mark `see_entering` makes, 20 s at
+    /// most), so the test does not depend on how soon the app looks.
+    /// Mutation: the went-in rule leaves out the machine listing the session as attached.
     #[test]
     fn an_attach_that_went_in_and_dropped_later_says_only_the_drop() {
         let drop = words::attach_ended("studio", Some(255), None).unwrap();
@@ -1678,12 +1739,17 @@ mod tests {
                 let attached = dir.path().join("attached.json");
                 std::fs::write(&attached, serde_json::to_vec(&file).unwrap()).unwrap();
                 let to = paths.machine_file("studio").unwrap();
+                let mark = dir.path().join("seen-mark");
+                SEEN_MARK.with(|seen| *seen.borrow_mut() = Some(mark.clone()));
                 format!(
-                    "cp '{from}' '{to}.new' && mv '{to}.new' '{to}'\nsleep 1.5",
+                    "cp '{from}' '{to}.new' && mv '{to}.new' '{to}'\n\
+                     n=0\nwhile [ ! -e '{mark}' ] && [ $n -lt 1000 ]; do n=$((n+1)); sleep 0.02; done",
                     from = attached.display(),
-                    to = to.display()
+                    to = to.display(),
+                    mark = mark.display()
                 )
             } else {
+                SEEN_MARK.with(|seen| *seen.borrow_mut() = None);
                 String::new()
             };
             let (ssh, _) = stand_in_ssh_doing(dir.path(), &paths, "", 255, &during);
@@ -1705,6 +1771,10 @@ mod tests {
 
             assert_eq!(went, Went::Failed, "went in {went_in}");
             if went_in {
+                assert!(
+                    dir.path().join("seen-mark").exists(),
+                    "the app saw garden attached"
+                );
                 assert_eq!(toast_of(&app), Some(drop.clone()));
                 let routes = settled(&mut feed, &mut app);
                 assert_eq!(

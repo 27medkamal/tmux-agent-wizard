@@ -78,10 +78,63 @@ const DEFAULT_NOTIFICATION_KEY: &str = "O";
 /// name: `#{?…}` reads a session named `0` as false. Verified on tmux 3.6b.
 macro_rules! terminal_focus_format {
     () => {
-        "#{?#{&&:#{focus-events},#{session_id}},#{version}:#{L:#{?#{==:#{client_session},#{session_name}},#{?#{m:*focused*,#{client_flags}},1,0},}},}"
+        concat!(
+            "#{?",
+            $crate::notify::focus_reported_format!(),
+            ",#{version}:",
+            $crate::notify::focus_marks_format!(),
+            ",}"
+        )
     };
 }
 pub(crate) use terminal_focus_format;
+
+/// The marks of [`terminal_focus_format!`]: one per client attached to the pane's session, `1`
+/// while its terminal has focus and `0` once it has reported losing it.
+macro_rules! focus_marks_format {
+    () => {
+        "#{L:#{?#{==:#{client_session},#{session_name}},#{?#{m:*focused*,#{client_flags}},1,0},}}"
+    };
+}
+pub(crate) use focus_marks_format;
+
+/// Whether tmux has the terminals report their focus for the pane: `focus-events` on, and a
+/// pane that exists. [`terminal_focus_format!`] expands to nothing when it does not.
+macro_rules! focus_reported_format {
+    () => {
+        "#{&&:#{focus-events},#{session_id}}"
+    };
+}
+pub(crate) use focus_reported_format;
+
+/// [`terminal_focus`]'s version gate as a tmux format: true on a tmux that [`terminal_focus`]
+/// reads the marks of (3.6 or later, a `next-` build of one included), and false on any other,
+/// whose marks it reads as `None`. A regular expression with no comma, no `#` and no backslash, so
+/// it stands as it is in a format and in a command line.
+macro_rules! focus_version_format {
+    () => {
+        "#{m/r:^(next-)?([4-9]|[1-9][0-9]+)[.][0-9]|^(next-)?3[.]([6-9]|[1-9][0-9]),#{version}}"
+    };
+}
+
+/// [`in_view`] as a tmux format, true (`1`) when a user could be looking at the pane it is expanded
+/// for, for a write that tmux makes only then: the pane's window is the active one, its session
+/// has a client attached, and its terminal is not known to be in the background, which is
+/// [`terminal_focus`] read as tmux reads it (no report asked for, a tmux before 3.6, no marks, or a
+/// `1` among them). Built from the pieces of [`terminal_focus_format!`], so the two cannot say
+/// different things of the same pane.
+pub const IN_VIEW_FORMAT: &str = concat!(
+    "#{&&:#{window_active},#{&&:#{session_attached},",
+    "#{?#{&&:",
+    focus_reported_format!(),
+    ",",
+    focus_version_format!(),
+    "},#{||:#{==:",
+    focus_marks_format!(),
+    ",},#{m:*1*,",
+    focus_marks_format!(),
+    "}},1}}}"
+);
 
 /// herdr's `outer_terminal_focus`, from a `terminal_focus_format!` expansion: `Some(true)`
 /// when a terminal attached to the pane's session has focus, `Some(false)` when every one of

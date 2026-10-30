@@ -69,6 +69,11 @@ impl Server {
         self.0.display("one", "#{pane_id}").unwrap()
     }
 
+    /// The pane of the session's first window, whichever window is active.
+    fn pane_of_first_window(&self) -> String {
+        self.0.display("=one:0.0", "#{pane_id}").unwrap()
+    }
+
     /// One `@agent_*`/tmux pane option, `""` when unset — the shape every assertion here
     /// wants (tmux draws no distinction between unset and empty for our purposes).
     fn option(&self, pane: &str, name: &str) -> String {
@@ -1170,6 +1175,126 @@ enum WatcherTmux {
     FailingTheFirstDoneWrite,
     /// [`seeing_after_the_first_done_write`].
     SeeingAfterTheFirstDoneWrite,
+    /// [`selecting_before_the_first_done_write`], selecting the pane's window or not, and waiting
+    /// for its go file or not.
+    SelectingBeforeTheFirstDoneWrite {
+        select: bool,
+        gated: bool,
+    },
+}
+
+/// The files of a [`selecting_before_the_first_done_write`] stand-in, in `dir`: `began` once it has
+/// taken the first `done` write, `go` that it waits for before it runs that write when it is gated,
+/// and `after`, the pane's `@agent_state` and `@agent_seen` as the write left them.
+struct DoneWriteFiles {
+    began: PathBuf,
+    go: PathBuf,
+    after: PathBuf,
+}
+
+impl DoneWriteFiles {
+    fn in_dir(dir: &Path) -> DoneWriteFiles {
+        DoneWriteFiles {
+            began: dir.join("the-done-write-began"),
+            go: dir.join("the-done-write-may-go"),
+            after: dir.join("after-the-done-write"),
+        }
+    }
+
+    /// `@agent_state` and `@agent_seen` as the first `done` write left them, once it has run.
+    fn after(&self) -> String {
+        assert!(
+            poll_until(SETTLE, || self.after.exists()),
+            "the watcher never made its done write"
+        );
+        std::fs::read_to_string(&self.after)
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// [`DoneWriteFiles::after`], feeding the watcher output through `writer` while it waits, so it
+    /// reads the pane.
+    fn after_fed(&self, writer: &mut std::io::PipeWriter) -> String {
+        let deadline = Instant::now() + SETTLE;
+        while !self.after.exists() && Instant::now() < deadline {
+            let _ = writer.write_all(b".");
+            let _ = writer.flush();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.after()
+    }
+}
+
+/// A `tmux` that runs the real one, and on the first call that writes `done` (`write_state_over`,
+/// `write_decided_state` or `write_exit`: the call holds `@agent_state done`) first selects the pane's
+/// window when `select` says so, as a user switching to the pane right after the watcher read it out
+/// of view, and waits for the go file when `gated` says so; it then runs the write and records what
+/// it left (see [`DoneWriteFiles`]). The watcher's read before it is the real one.
+fn selecting_before_the_first_done_write(
+    server: &Server,
+    dir: &Path,
+    pane: &str,
+    select: bool,
+    gated: bool,
+) -> PathBuf {
+    let shim = dir.join("tmux-selecting-before-one-write");
+    let files = DoneWriteFiles::in_dir(dir);
+    let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
+        panic!("the test server should use a named socket");
+    };
+    let tmux = server.0.bin.display();
+    let select = if select {
+        format!("'{tmux}' -L '{socket}' select-window -t '{pane}' || exit 3")
+    } else {
+        String::new()
+    };
+    let wait = if gated {
+        format!(
+            "n=0; while [ ! -e '{go}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done",
+            go = files.go.display()
+        )
+    } else {
+        String::new()
+    };
+    std::fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"@agent_state done"*)
+    if [ ! -e '{began}' ]; then
+      : > '{began}'
+      {select}
+      {wait}
+      '{tmux}' "$@"; status=$?
+      '{tmux}' -L '{socket}' display-message -p -t '{pane}' '#{{@agent_state}} #{{@agent_seen}}' > '{after}.part'
+      mv '{after}.part' '{after}'
+      exit $status
+    fi;;
+esac
+exec '{tmux}' "$@"
+"#,
+            began = files.began.display(),
+            after = files.after.display(),
+        ),
+    )
+    .unwrap();
+    crate::common::make_executable(&shim);
+    shim
+}
+
+/// Opens a second window in the test server's session and shows it, so the pane in the first is out
+/// of view of the attached client.
+fn look_away(server: &Server) {
+    server.0.run_ok(&["new-window", "-t", "one"]).unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .display(&server.pane_of_first_window(), "#{window_active}")
+            .is_ok_and(|active| active == "0")),
+        "the second window never took the client"
+    );
 }
 
 /// A `tmux` that runs the real one, and after the first call that writes `done` over an agent's report
@@ -1343,6 +1468,20 @@ impl Reporting {
         )
     }
 
+    /// [`Reporting::start`] with the user's client attached and showing another window, for a watcher
+    /// whose `tmux` selects the pane's window right before its first `done` write when `select` says
+    /// so, and holds that write until the go file exists when `gated` says so (see
+    /// [`selecting_before_the_first_done_write`]).
+    fn start_selecting(select: bool, gated: bool) -> Reporting {
+        let rig = Reporting::start_using(
+            true,
+            test_timing(),
+            WatcherTmux::SelectingBeforeTheFirstDoneWrite { select, gated },
+        );
+        look_away(&rig.server);
+        rig
+    }
+
     fn start_using(in_front: bool, timing: Timing, shim: WatcherTmux) -> Reporting {
         let tmp = tempfile::tempdir().unwrap();
         let paths = test_paths(tmp.path());
@@ -1389,6 +1528,16 @@ impl Reporting {
                 WatcherTmux::SeeingAfterTheFirstDoneWrite => Some(
                     seeing_after_the_first_done_write(&server, tmp.path(), &pane, &socket, &paths),
                 ),
+                WatcherTmux::SelectingBeforeTheFirstDoneWrite { select, gated } => {
+                    let shim = selecting_before_the_first_done_write(
+                        &server,
+                        tmp.path(),
+                        &pane,
+                        select,
+                        gated,
+                    );
+                    Some((shim, DoneWriteFiles::in_dir(tmp.path()).after))
+                }
             };
         let (watcher_tmux, failed) = match shim {
             Some((shim, failed)) => (
@@ -1749,6 +1898,438 @@ fn a_report_that_lands_while_taw_seen_marks_a_done_pane_is_not_written_back_to_i
     rig.expect_heard(&heard);
     assert_eq!(rig.option("@agent_state"), "working");
     rig.finish();
+}
+
+/// A reported turn ends behind the user's back, and they switch to the pane between the watcher's
+/// read (out of view, so `done`) and its write, when `select` says so. Returns what the write left on
+/// the pane (`@agent_state @agent_seen`), and the rig with the hooks having heard what they heard.
+fn a_reported_done_written_as_the_pane_comes_into_view(select: bool) -> (String, Reporting) {
+    let mut rig = Reporting::start_selecting(select, false);
+    rig.report("working");
+    rig.expect_heard(&[
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+    ]);
+    rig.report("idle");
+    let after = DoneWriteFiles::in_dir(rig._tmp.path()).after();
+    (after, rig)
+}
+
+/// The user switches to a pane whose agent reported the end of its turn after the watcher read it
+/// out of view and before it wrote the `done`: tmux, asked at the write, finds the pane in view, and
+/// the `idle` the agent reported stays, marked seen. The hooks hear the `agent.done` the read decided,
+/// once, and nothing after it, as when `taw seen` releases a `done` the user comes to.
+#[test]
+fn a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, mut rig) = a_reported_done_written_as_the_pane_comes_into_view(true);
+    assert_eq!(
+        after, "idle 1",
+        "what the watcher's write left on a pane in view"
+    );
+    rig.expect_heard(&[
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+        "agent.done done/working",
+        "pane.agent_status_changed done/working",
+    ]);
+    assert_eq!(
+        (rig.option("@agent_state"), rig.option("@agent_seen")),
+        ("idle".to_string(), "1".to_string())
+    );
+    rig.finish();
+}
+
+/// [`a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read`], with the pane
+/// still out of view at the write: the `done` and its seen 0 go in, as they always did.
+#[test]
+fn a_reported_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, mut rig) = a_reported_done_written_as_the_pane_comes_into_view(false);
+    assert_eq!(
+        after, "done 0",
+        "what the watcher's write left on a pane out of view"
+    );
+    rig.expect_heard(&[
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+        "agent.done done/working",
+        "pane.agent_status_changed done/working",
+        "notification done",
+    ]);
+    rig.finish();
+}
+
+/// `taw seen`'s other branch: it reads the reported `idle`, where nothing moves, before the watcher
+/// writes the `done` it decided from a read out of view, and marks the pane seen after it. The `done`
+/// with that seen 1 was the idle group, and the next read in view released it and announced
+/// `agent.idle idle/done`. tmux, asked at the write, finds the pane in view (the user switched to it,
+/// which is what ran `taw seen`): the `idle` stays, and nothing more is announced.
+#[test]
+fn a_done_written_while_taw_seen_marks_a_reported_idle_does_not_stand_over_the_look() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let mut rig = Reporting::start_selecting(false, true);
+    let files = DoneWriteFiles::in_dir(rig._tmp.path());
+    rig.report("working");
+    rig.expect_heard(&[
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+    ]);
+    rig.report("idle");
+    assert!(
+        poll_until(SETTLE, || files.began.exists()),
+        "the watcher never began its done write"
+    );
+    let (server, pane) = (&rig.server, rig.pane.clone());
+    watch::mark_seen_then(
+        &server.0,
+        &rig.cfg,
+        &rig.paths,
+        &rig.pane,
+        &mut || {
+            server.0.run_ok(&["select-window", "-t", &pane]).unwrap();
+            std::fs::write(&files.go, "").unwrap();
+            assert!(
+                poll_until(SETTLE, || files.after.exists()),
+                "the watcher's done write never ran"
+            );
+        },
+        &mut || {},
+    )
+    .unwrap();
+    assert_eq!(files.after(), "idle 1", "what the watcher's write left");
+    rig.expect_heard(&[
+        "agent.working working/",
+        "pane.agent_status_changed working/",
+        "agent.done done/working",
+        "pane.agent_status_changed done/working",
+    ]);
+    assert_eq!(
+        (rig.option("@agent_state"), rig.option("@agent_seen")),
+        ("idle".to_string(), "1".to_string()),
+        "the look taw seen took as the watcher wrote done (state, seen)"
+    );
+    rig.finish();
+}
+
+/// The hooks of a watcher started by [`watch_through`]: each agent event, as `<event> <state>/<previous>`,
+/// written to `heard`.
+fn agent_event_hooks(heard: &Path) -> taw::config::Hooks {
+    let line = toml::Value::String(format!(
+        "echo \"$TAW_EVENT $TAW_STATE/$TAW_PREVIOUS_STATE\" >> {}",
+        heard.display()
+    ));
+    toml::from_str::<Config>(&format!(
+        "[hooks]\n\"agent.blocked\" = {line}\n\"agent.done\" = {line}\n\"agent.idle\" = {line}\n\"agent.working\" = {line}\n"
+    ))
+    .unwrap()
+    .hooks
+}
+
+/// A watcher on `pane`, in a thread, whose `tmux` is `bin` on the test server's socket, with the
+/// hooks of [`agent_event_hooks`]. Returns it and the writer that feeds it output, once it has read
+/// the pane.
+fn watch_through(
+    server: &Server,
+    pane: &str,
+    bin: PathBuf,
+    paths: &Paths,
+    heard: &Path,
+) -> (
+    std::thread::JoinHandle<anyhow::Result<()>>,
+    std::io::PipeWriter,
+) {
+    let mut cfg = recording_config();
+    cfg.hooks = agent_event_hooks(heard);
+    let (reader, writer) = std::io::pipe().unwrap();
+    let t = Tmux {
+        bin,
+        socket: server.0.socket.clone(),
+    };
+    let (paths, pane_id) = (paths.clone(), pane.to_string());
+    let watcher = std::thread::spawn(move || {
+        let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
+        watch::run_with_reader(
+            &t,
+            &cfg,
+            &paths,
+            &taw_bin,
+            &pane_id,
+            test_timing(),
+            Box::new(reader),
+        )
+    });
+    assert!(
+        poll_until(SETTLE, || !server
+            .option(pane, "@agent_watch_pid")
+            .is_empty()),
+        "the watcher never started"
+    );
+    (watcher, writer)
+}
+
+/// What the hooks of [`agent_event_hooks`] heard of the agent events, once `agent.done` is among them
+/// and two more reads have come: what is announced after the `done` is in it too.
+fn heard_after_the_done(heard: &Path, writer: &mut std::io::PipeWriter) -> Vec<String> {
+    let lines = || -> Vec<String> {
+        std::fs::read_to_string(heard)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let deadline = Instant::now() + SETTLE;
+    while !lines().iter().any(|line| line.starts_with("agent.done")) && Instant::now() < deadline {
+        let _ = writer.write_all(b".");
+        let _ = writer.flush();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for _ in 0..3 {
+        let _ = writer.write_all(b".");
+        let _ = writer.flush();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    lines()
+}
+
+/// A Claude the watcher reads from its screen finishes its turn behind the user's back, and the user
+/// switches to its pane between the watcher's read and its write of the `done`, when `select` says so.
+/// Returns what the write left on the pane (`@agent_state @agent_seen`) and what the hooks heard.
+fn a_decided_done_written_as_the_pane_comes_into_view(select: bool) -> (String, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let server = Server::start(Some(fake_agent()));
+    let pane = server.pane();
+    let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    seed_idle_claude(&server, &pane);
+    let _client = Client::attach(&server);
+    look_away(&server);
+    let shim = selecting_before_the_first_done_write(&server, tmp.path(), &pane, select, false);
+    let heard = tmp.path().join("hooks-heard.txt");
+    let (watcher, mut writer) = watch_through(&server, &pane, shim, &paths, &heard);
+
+    signal(&agent_pid, "-USR1");
+    assert!(
+        await_state(&server, &pane, &mut writer, "working"),
+        "never reached working (state {:?})",
+        server.option(&pane, "@agent_state")
+    );
+    signal(&agent_pid, "-USR1");
+    let after = DoneWriteFiles::in_dir(tmp.path()).after_fed(&mut writer);
+    let heard = heard_after_the_done(&heard, &mut writer);
+    drop(writer);
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "run_with_reader did not return on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+    (after, heard)
+}
+
+/// [`a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read`] for an agent the
+/// watcher reads from its screen: in view at the write, `idle` and seen 1 go in instead of the `done`,
+/// and the hooks hear the `agent.done` once and nothing after it.
+#[test]
+fn a_decided_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, heard) = a_decided_done_written_as_the_pane_comes_into_view(true);
+    assert_eq!(
+        after, "idle 1",
+        "what the watcher's write left on a pane in view"
+    );
+    assert_eq!(
+        heard,
+        ["agent.working working/idle", "agent.done done/working"],
+        "what the hooks heard"
+    );
+}
+
+/// The same, out of view at the write: the `done` and its seen 0, as before.
+#[test]
+fn a_decided_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, heard) = a_decided_done_written_as_the_pane_comes_into_view(false);
+    assert_eq!(
+        after, "done 0",
+        "what the watcher's write left on a pane out of view"
+    );
+    assert_eq!(
+        heard,
+        ["agent.working working/idle", "agent.done done/working"],
+        "what the hooks heard"
+    );
+}
+
+/// A Claude exits mid-turn behind the user's back, and the user switches to its pane between the
+/// watcher's read and its write of the `done` the agent leaves with, when `select` says so. Returns
+/// what the write left on the pane (`@agent_state @agent_seen`), the status it leaves with, and what
+/// the hooks heard.
+fn an_exits_done_written_as_the_pane_comes_into_view(
+    select: bool,
+) -> (String, String, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let claude = tmp.path().join("claude");
+    std::fs::copy(Tmux::with_socket_name("unused").bin, &claude).unwrap();
+    crate::common::make_executable(&claude);
+    let server = Server::start(None);
+    let pane = server.pane();
+    let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
+        panic!("the test server should use a named socket");
+    };
+    let working = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/screens/claude-2.1.227-working.txt"
+    );
+    server
+        .0
+        .run_ok(&[
+            "send-keys",
+            "-t",
+            &pane,
+            &format!(
+                "clear; cat {working}; {} -L {socket} wait-for taw-test-exit",
+                claude.display()
+            ),
+            "Enter",
+        ])
+        .unwrap();
+    let command = || server.0.display(&pane, "#{pane_current_command}").unwrap();
+    assert!(
+        poll_until(SETTLE, || command() == "claude"
+            && server
+                .0
+                .capture_pane(&pane, false)
+                .unwrap()
+                .contains("esc to interrupt")),
+        "Claude never took the pane (it runs {:?})",
+        command()
+    );
+    for (option, value) in [
+        ("@agent_kind", "claude"),
+        ("@agent_state", "working"),
+        ("@agent_rule", "live_turn_working"),
+        ("@agent_source", "manifest"),
+        ("@agent_seen", "0"),
+    ] {
+        server.0.set_pane_option(&pane, option, value).unwrap();
+    }
+    let _client = Client::attach(&server);
+    look_away(&server);
+    let shim = selecting_before_the_first_done_write(&server, tmp.path(), &pane, select, false);
+    let heard = tmp.path().join("hooks-heard.txt");
+    let (watcher, mut writer) = watch_through(&server, &pane, shim, &paths, &heard);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(server.option(&pane, "@agent_state"), "working");
+
+    server
+        .0
+        .run_ok(&["wait-for", "-S", "taw-test-exit"])
+        .unwrap();
+    let after = DoneWriteFiles::in_dir(tmp.path()).after_fed(&mut writer);
+    let left = server.option(&pane, taw::store::FINAL_OPTION);
+    let heard = heard_after_the_done(&heard, &mut writer);
+    drop(writer);
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "run_with_reader did not return on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+    (after, left, heard)
+}
+
+/// [`a_reported_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read`] for the `done` an
+/// agent leaves with: in view at the write, `idle` and seen 1 go in instead, the status it leaves with
+/// is written all the same, and the hooks hear the `agent.done` once and nothing after it.
+#[test]
+fn an_exits_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, left, heard) = an_exits_done_written_as_the_pane_comes_into_view(true);
+    assert_eq!(
+        after, "idle 1",
+        "what the watcher's write left on a pane in view"
+    );
+    assert!(
+        left.starts_with("done "),
+        "the status it left with: {left:?}"
+    );
+    assert_eq!(heard, ["agent.done done/working"], "what the hooks heard");
+}
+
+/// The same, out of view at the write: the `done` and its seen 0, as before.
+#[test]
+fn an_exits_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let (after, left, heard) = an_exits_done_written_as_the_pane_comes_into_view(false);
+    assert_eq!(
+        after, "done 0",
+        "what the watcher's write left on a pane out of view"
+    );
+    assert!(
+        left.starts_with("done "),
+        "the status it left with: {left:?}"
+    );
+    assert_eq!(heard, ["agent.done done/working"], "what the hooks heard");
+}
+
+/// tmux's in-view check, which the watcher's `done` writes ask at the write, says what
+/// `notify::is_background` says of the same pane, in each of the ways a pane is out of view.
+#[test]
+fn the_in_view_format_agrees_with_is_background() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let server = Server::start(None);
+    let pane = server.pane();
+    let check = |want: bool, what: &str| {
+        let format = server
+            .0
+            .display(&pane, taw::notify::IN_VIEW_FORMAT)
+            .unwrap();
+        let background = taw::notify::is_background(&server.0, &pane).unwrap();
+        assert_eq!(
+            (format.as_str(), background),
+            (if want { "1" } else { "0" }, !want),
+            "{what}: the format and is_background"
+        );
+    };
+    check(false, "nobody attached");
+    let client = Client::attach(&server);
+    check(true, "attached, focus not reported");
+    server
+        .0
+        .run_ok(&["set-option", "-g", "focus-events", "on"])
+        .unwrap();
+    let flags = || {
+        server
+            .0
+            .run(&["list-clients", "-F", "#{client_flags}"])
+            .unwrap()
+    };
+    client.report_focus(false);
+    assert!(
+        poll_until(SETTLE, || !flags().contains("focused")),
+        "tmux never took the focus-out report: {}",
+        flags()
+    );
+    check(false, "the terminal in the background");
+    client.report_focus(true);
+    assert!(
+        poll_until(SETTLE, || flags().contains("focused")),
+        "tmux never took the focus-in report: {}",
+        flags()
+    );
+    check(true, "the terminal in front");
+    look_away(&server);
+    check(false, "another window shown");
 }
 
 /// A turn an agent reports, behind the user's back: one `done` toast, `agent.working`,

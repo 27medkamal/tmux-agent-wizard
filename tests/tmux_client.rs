@@ -1412,6 +1412,63 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
     );
 }
 
+/// A `done` the watcher decides is written inside tmux's in-view check, an `if-shell` one level deeper
+/// than the writes around it, and inside the report stamp's check too for the `done` an agent leaves
+/// with: a rule with a space and quotes in it comes back as it was written, out of view (nobody is
+/// attached here), with the `done` and the seen 0.
+#[test]
+fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_check() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    let rule = "a \"quoted\" rule's $HOME ; #{x}";
+    store::set_seen(&s.0, &pane, true).unwrap();
+    store::write_decided_state(
+        &s.0,
+        &pane,
+        AgentState::Done,
+        Some(rule),
+        "manifest",
+        5,
+        Some(false),
+    )
+    .unwrap();
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Done));
+    assert_eq!(record.rule.as_deref(), Some(rule));
+    assert_eq!(record.source.as_deref(), Some("manifest"));
+    assert!(!record.seen);
+
+    s.0.set_pane_option(&pane, "@agent_state", "working")
+        .unwrap();
+    store::set_seen(&s.0, &pane, true).unwrap();
+    s.0.set_pane_option(&pane, store::REPORT_STAMP_OPTION, "17")
+        .unwrap();
+    assert!(
+        store::write_exit(
+            &s.0,
+            &pane,
+            Some((AgentState::Done, 9)),
+            AgentState::Done,
+            Some(rule),
+            "manifest",
+            6,
+            "17",
+            Some(false),
+        )
+        .unwrap()
+    );
+    let record = store::read(&s.0, &pane).unwrap();
+    assert_eq!(record.state, Some(AgentState::Done));
+    assert_eq!(record.rule.as_deref(), Some(rule));
+    assert!(!record.seen);
+    assert_eq!(
+        s.0.get_pane_option(&pane, store::FINAL_OPTION)
+            .unwrap()
+            .as_deref(),
+        Some("done 9")
+    );
+}
+
 /// The pid of a pane's watcher comes back from the same invocation that writes the report, and only
 /// when the pane records one that is a number.
 #[test]

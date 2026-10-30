@@ -307,6 +307,10 @@ pub fn write_seen_state(
 /// [`write_state`] for a state the watcher decided, with the seen mark the change leaves
 /// (`@agent_seen`, when it leaves one) in the same invocation: written apart, a `taw seen` that
 /// landed between them was undone by the mark written after it.
+///
+/// A `done` is written only while the pane is out of view, as tmux sees it at the write
+/// ([`done_unless_in_view`]): in view, `idle` and the seen mark go in its place, with the same
+/// rule and source.
 pub fn write_decided_state(
     t: &Tmux,
     pane: &str,
@@ -317,7 +321,7 @@ pub fn write_decided_state(
     seen: Option<bool>,
 ) -> anyhow::Result<()> {
     let mut commands = Commands::default();
-    commands.add_state(
+    commands.add_decided_state(
         pane,
         &StateWrite {
             kind: None,
@@ -335,6 +339,26 @@ pub fn write_decided_state(
         .with_context(|| format!("writing agent state for pane '{pane}'"))
 }
 
+/// `away`, the commands that write a `done`, made into one `if-shell` that runs them only while
+/// the pane is out of view as tmux sees it ([`crate::notify::IN_VIEW_FORMAT`], the format of
+/// [`crate::notify::in_view`]), and `looked`, what `taw seen` would write on it, while it is in
+/// view. The check is a step of the same invocation as the write, so a look that came between the
+/// watcher's read (out of view, so `done`) and its write (the user has switched to the pane, and
+/// `taw seen` has already run) is not undone by a `done` and a seen 0 written after it.
+fn done_unless_in_view(pane: &str, looked: Commands, away: Commands) -> Commands {
+    let mut commands = Commands::default();
+    commands.add(&[
+        "if-shell",
+        "-F",
+        "-t",
+        pane,
+        crate::notify::IN_VIEW_FORMAT,
+        &looked.line(),
+        &away.line(),
+    ]);
+    commands
+}
+
 /// What `@agent_seen` holds for `seen`.
 fn seen_value(seen: bool) -> &'static str {
     if seen { "1" } else { "0" }
@@ -350,6 +374,9 @@ fn seen_value(seen: bool) -> &'static str {
 /// apart, a `taw seen` between the two was undone by it. When the pane no longer holds `over` the
 /// mark is not written either: it belonged to the change that was not written, and the report that
 /// landed since is a change of its own, whose read writes the mark it leaves.
+///
+/// A `done` is written only while the pane is out of view, as tmux sees it at the write
+/// ([`done_unless_in_view`]): in view, the pane is marked seen and keeps the reported state.
 pub fn write_state_over(
     t: &Tmux,
     pane: &str,
@@ -359,16 +386,19 @@ pub fn write_state_over(
     seen: Option<bool>,
 ) -> anyhow::Result<()> {
     let still = format!("#{{==:#{{@agent_state}},{over}}}");
-    let mut writes = format!(
-        "set-option -p -t {pane} @agent_state {to} ; set-option -p -t {pane} @agent_state_since {now}"
-    );
+    let mut writes = Commands::default();
+    writes.set(pane, "@agent_state", to.as_str());
+    writes.set(pane, "@agent_state_since", &now.to_string());
     if let Some(seen) = seen {
-        writes.push_str(&format!(
-            " ; set-option -p -t {pane} @agent_seen {}",
-            seen_value(seen)
-        ));
+        writes.set(pane, "@agent_seen", seen_value(seen));
     }
-    t.run_ok(&["if-shell", "-F", "-t", pane, &still, &writes])
+    if to == AgentState::Done {
+        // The reported state stays, and the pane is marked seen: what `taw seen` writes on it.
+        let mut looked = Commands::default();
+        looked.set(pane, "@agent_seen", seen_value(true));
+        writes = done_unless_in_view(pane, looked, writes);
+    }
+    t.run_ok(&["if-shell", "-F", "-t", pane, &still, &writes.line()])
         .with_context(|| format!("writing {to} over the reported {over} for pane '{pane}'"))
 }
 
@@ -1300,7 +1330,8 @@ pub fn drop_identity(t: &Tmux, pane: &str, also: &str, seen: &str) -> anyhow::Re
 /// pane back from its hook, and the next read would take its record off with the agent that left. Says
 /// whether the state was written. `seen`, the mark the change leaves when it leaves one
 /// (`@agent_seen`), goes with the state, under the same check: a report that landed since is a change of
-/// its own, whose read writes the mark it leaves.
+/// its own, whose read writes the mark it leaves. A `done` is written only while the pane is out of
+/// view, as for [`write_decided_state`]; the status it leaves with is written either way.
 #[allow(clippy::too_many_arguments)]
 pub fn write_exit(
     t: &Tmux,
@@ -1317,7 +1348,7 @@ pub fn write_exit(
     if let Some((status, at)) = left {
         commands.set(pane, FINAL_OPTION, &format!("{status} {at}"));
     }
-    commands.add_state(
+    commands.add_decided_state(
         pane,
         &StateWrite {
             kind: None,
@@ -1450,6 +1481,28 @@ impl Commands {
         if let Some(seen) = seen {
             self.set(pane, "@agent_seen", seen_value(seen));
         }
+    }
+
+    /// [`Commands::add_state`] for a state the watcher decided: a `done` goes in only while the pane
+    /// is out of view, and `idle` with the seen mark, the same rule and source, while it is in view
+    /// ([`done_unless_in_view`]).
+    fn add_decided_state(&mut self, pane: &str, write: &StateWrite<'_>) {
+        if write.state != AgentState::Done {
+            self.add_state(pane, write);
+            return;
+        }
+        let mut away = Commands::default();
+        away.add_state(pane, write);
+        let mut looked = Commands::default();
+        looked.add_state(
+            pane,
+            &StateWrite {
+                state: AgentState::Idle,
+                seen: Some(true),
+                ..*write
+            },
+        );
+        self.0.extend(done_unless_in_view(pane, looked, away).0);
     }
 
     /// The stamp of a report of `state`: of work, always, and of a wait (`blocked`) when the pane

@@ -1420,8 +1420,21 @@ mod tests {
         };
         assert_eq!(made, 0, "no pty");
         close(master);
-        let (asked, _, took) = held(slave, 0);
-        assert!(asked <= 2, "the wait spun: asked {asked} times");
+        // How soon the hang-up shows on the slave is the kernel's: on a busy machine it has come after
+        // two beats. Not spinning is no more than one ask a beat, so the asks stay within the beats the
+        // wait took, plus the first; a loop that spins asks as fast as it can, and `stop` says yes at
+        // `CAP`, far past what a wait that ends inside its bound could ask, so it ends.
+        const CAP: usize = 1000;
+        let (asked, _, took) = held(slave, CAP);
+        let beats = took.as_millis().div_ceil(HOLD_LOOK.as_millis()) as usize;
+        assert!(
+            asked <= beats + 1,
+            "the wait spun: asked {asked} times in {took:?}"
+        );
+        assert!(
+            asked < CAP,
+            "the hang-up did not end the wait: asked {asked} times"
+        );
         assert!(took < Duration::from_secs(5), "{took:?}");
         close(slave);
     }

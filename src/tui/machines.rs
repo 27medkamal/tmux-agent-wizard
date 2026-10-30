@@ -231,8 +231,8 @@ fn git_info(git: &WireGit) -> git::Info {
 fn space_row(space: &WireSpace, name: &str, machine: usize) -> SpaceRow {
     SpaceRow {
         session_id: namespaced(name, &space.session_id),
-        // The state a machine sends does not say when its sessions were attached.
-        last_attached: 0,
+        // 0 from a taw that does not send it: every session ties, and the first is the one used last.
+        last_attached: space.last_attached,
         session_name: space.session_name.clone(),
         session_path: PathBuf::from(&space.session_path),
         windows: space.windows,

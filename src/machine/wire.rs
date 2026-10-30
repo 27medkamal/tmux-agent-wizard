@@ -124,6 +124,10 @@ pub struct WireSpace {
     pub windows: u32,
     pub group_size: u32,
     pub attached: bool,
+    /// [`SpaceRow::last_attached`]: when a client last attached to it there, Unix seconds. Left out at 0
+    /// (never attached), which is also what a line from a taw that does not send it reads as.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub last_attached: u64,
     pub active_window_id: String,
     pub active_pane_id: Option<String>,
     /// The worst state of its agents, as its lowercase word.
@@ -134,6 +138,11 @@ pub struct WireSpace {
     /// For matching a session with a worktree's folders there; nothing is drawn from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub real_path: Option<String>,
+}
+
+/// For `skip_serializing_if`: a count or time of 0 is left out of the line.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What git says of a session's folder ([`git::Info`]).
@@ -247,6 +256,7 @@ impl From<&SpaceRow> for WireSpace {
             windows: row.windows,
             group_size: row.group_size,
             attached: row.attached,
+            last_attached: row.last_attached,
             active_window_id: row.active_window_id.clone(),
             active_pane_id: row.active_pane_id.clone(),
             state: row.state.map(|state| state.as_str().to_string()),
@@ -415,6 +425,7 @@ impl WireSpace {
             windows,
             group_size,
             attached,
+            last_attached,
             active_window_id,
             active_pane_id,
             state,
@@ -429,6 +440,7 @@ impl WireSpace {
             windows,
             group_size,
             attached,
+            last_attached,
             active_window_id: clean_text(&active_window_id),
             active_pane_id: clean_option(active_pane_id),
             state: clean_option(state),
@@ -1028,6 +1040,37 @@ mod tests {
             ..State::default()
         }));
         assert!(!plain.contains("real_"), "{plain}");
+    }
+
+    #[test]
+    fn a_sessions_last_attach_round_trips_and_is_left_out_when_never() {
+        let row = SpaceRow {
+            last_attached: 1_700_000_300,
+            ..SpaceRow::default()
+        };
+        let state = State {
+            spaces: vec![WireSpace::from(&row)],
+            ..State::default()
+        };
+        assert_eq!(state.spaces[0].last_attached, 1_700_000_300);
+        let line = render(&Down::State(state.clone()));
+        assert!(line.contains(r#""last_attached":1700000300"#), "{line}");
+        assert_eq!(parse_down(line.trim()), Ok(Down::State(state)));
+
+        let plain = render(&Down::State(State {
+            spaces: vec![WireSpace::default()],
+            ..State::default()
+        }));
+        assert!(!plain.contains("last_attached"), "{plain}");
+    }
+
+    #[test]
+    fn a_state_from_a_taw_that_sends_no_last_attach_parses_to_zero() {
+        let old = r#"{"type":"state","spaces":[{"session_id":"$1","attached":true}]}"#;
+        match parse_down(old) {
+            Ok(Down::State(state)) => assert_eq!(state.spaces[0].last_attached, 0),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

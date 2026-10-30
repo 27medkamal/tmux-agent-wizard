@@ -3807,3 +3807,70 @@ fn the_preview_on_a_header_is_the_one_of_the_session_enter_goes_into() {
     );
     assert!(app.preview_remote_pane().is_some());
 }
+
+/// Pi away: Enter on its header says what Enter on its session row says, and goes nowhere, in the popup (no
+/// doorway) and in the app (no switch).
+#[test]
+fn enter_on_an_away_machines_header_refuses_as_enter_on_its_session_row_does() {
+    let cfg = depth_all();
+    let snap = five_and_two("idle", false);
+    let homelab = Row::Session(
+        snap.spaces
+            .iter()
+            .position(|s| s.machine == Some(1))
+            .unwrap(),
+    );
+    for app_mode in [false, true] {
+        let enter = |at: &Row| {
+            let mut app = app_over(&cfg, snap.clone());
+            if app_mode {
+                app.enter_app_mode(None, None);
+            }
+            app.sel = app.rows.rows.iter().position(|r| r == at).expect("the row");
+            let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            (action, toast_of(&app), app.quit)
+        };
+        let on_row = enter(&homelab);
+        assert_eq!(
+            on_row,
+            (None, Some(NOT_CONNECTED.to_string()), false),
+            "Enter on homelab's row, app {app_mode}"
+        );
+        assert_eq!(
+            enter(&Row::Machine(Some(1))),
+            on_row,
+            "Enter on pi's header, app {app_mode}"
+        );
+    }
+}
+
+/// This machine's header in the popup passes over the session the popup was opened from, as `prefix + L`
+/// does: Enter there and its preview go to the session used before it. The app, which has no session of its
+/// own, goes into the session used last.
+#[test]
+fn enter_on_this_machines_header_in_the_popup_goes_into_the_session_used_before_the_popups_own() {
+    use crate::tui::actions::Action;
+    let cfg = depth_all();
+    let mut snap = five_and_two("idle", true);
+    let locals: Vec<usize> = (0..snap.spaces.len())
+        .filter(|&s| snap.spaces[s].machine.is_none())
+        .collect();
+    let (here, before) = (locals[0], locals[1]);
+    snap.spaces[here].last_attached = 1_700_000_300;
+    snap.spaces[before].last_attached = 1_700_000_200;
+    snap.current_session = Some(snap.spaces[here].session_id.clone());
+    let id = |s: usize| snap.spaces[s].session_id.clone();
+    for (app_mode, goes) in [(false, before), (true, here)] {
+        let mut app = app_over(&cfg, snap.clone());
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        app.sel = header_at(&app, None).unwrap();
+        assert_eq!(app.previewed(), Some(Row::Session(goes)), "app {app_mode}");
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::SwitchWorkspace { session: id(goes) }),
+            "app {app_mode}"
+        );
+    }
+}

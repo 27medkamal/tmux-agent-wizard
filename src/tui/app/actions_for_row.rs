@@ -301,6 +301,7 @@ impl App<'_> {
         // A machine's header goes where Enter on the row it stands for goes ([`App::header_target`]): its
         // session used last, or its row that starts one. A header with neither (a machine that has sent no
         // sessions yet, or is not connected and lists none) is "nothing here", as an empty list is.
+        let on_header = matches!(self.current(), Some(Row::Machine(_)));
         let target = match self.current().cloned() {
             Some(Row::Machine(machine)) => self.header_target(machine),
             row => row,
@@ -312,6 +313,17 @@ impl App<'_> {
             });
             return None;
         };
+        // An away machine's header refuses as Enter on its session row does ([`App::refusal_for`]): the same
+        // toast, no doorway and no switch.
+        if on_header
+            && let Some(said) = self
+                .machine_of(&target)
+                .filter(|header| !header.live)
+                .map(|header| self.refusal(header))
+        {
+            self.toast(said);
+            return None;
+        }
         let at = self.rows.rows.iter().position(|row| *row == target);
         if at.is_some() && at == self.own_row() {
             self.quit = true;

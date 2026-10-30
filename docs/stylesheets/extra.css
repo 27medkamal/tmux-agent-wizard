@@ -251,6 +251,11 @@
   background: linear-gradient(90deg, var(--taw-mauve), var(--taw-blue));
 }
 
+/* The hero's glow reaches 2rem past the hero on each side, so on a phone the page was about 40px wider than the
+   screen and scrolled sideways. Clip the page's main area at the screen edge; `clip`, unlike `hidden`, makes no
+   scroll container, so the sticky header and the contents stay put. */
+.md-main:has(.taw-hero) { overflow-x: clip; }
+
 /* Hero */
 .taw-hero {
   position: relative; text-align: center;

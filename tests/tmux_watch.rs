@@ -407,6 +407,7 @@ fn an_agent_that_exits_mid_turn_is_toasted_done_after_its_record_is_cleared() {
     ))
     .unwrap()
     .hooks;
+    count_reads();
     let (reader, mut writer) = std::io::pipe().unwrap();
     let watcher = {
         let t = server.0.clone();
@@ -432,7 +433,13 @@ fn an_agent_that_exits_mid_turn_is_toasted_done_after_its_record_is_cleared() {
             .is_empty()),
         "the watcher never started"
     );
-    std::thread::sleep(Duration::from_millis(300));
+    // It has read the pane, with output and without the agent having moved.
+    let thread = watcher.thread().id();
+    assert!(
+        poll_until(SETTLE, || reads_of(thread) >= 1),
+        "the watcher never read the pane"
+    );
+    read_past_and_settle(&mut writer, thread);
     assert_eq!(server.option(&pane, "@agent_state"), "working");
 
     // Claude exits mid-turn: the shell is back in front of the pane.
@@ -481,7 +488,7 @@ fn an_agent_that_exits_mid_turn_is_toasted_done_after_its_record_is_cleared() {
         "the hooks never heard the turn end: {:?}",
         heard_now()
     );
-    std::thread::sleep(Duration::from_millis(500));
+    read_past_and_settle(&mut writer, thread);
     let mut lines: Vec<String> = heard_now().lines().map(str::to_string).collect();
     lines.sort();
     assert_eq!(
@@ -1405,6 +1412,36 @@ fn read_twice_more(writer: &mut std::io::PipeWriter, thread: std::thread::Thread
     );
 }
 
+/// Waits until the watcher on `thread` has gone 1.5 s without a read: whatever its last read decided
+/// has been written, and nothing more is on its way. A negative check made before this can pass
+/// before the read it means to cover.
+fn wait_for_reads_to_settle(thread: std::thread::ThreadId) {
+    let deadline = Instant::now() + SETTLE;
+    let mut last = reads_of(thread);
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(1500) {
+        assert!(
+            Instant::now() < deadline,
+            "the watcher's reads never settled: {} reads, the last {:?} ago",
+            reads_of(thread),
+            since.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let now = reads_of(thread);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+    }
+}
+
+/// [`read_twice_more`], and then the wait for the reads to settle ([`wait_for_reads_to_settle`]): the
+/// watcher has read the pane with everything written to it, and has made the writes its reads decided.
+fn read_past_and_settle(writer: &mut std::io::PipeWriter, thread: std::thread::ThreadId) {
+    read_twice_more(writer, thread);
+    wait_for_reads_to_settle(thread);
+}
+
 /// A pane whose agent reports its own state, as OpenCode does, read by a watcher in this process.
 ///
 /// A program that prints nothing stands in for the agent in front of the pane's shell (an agent no
@@ -1663,8 +1700,7 @@ impl Reporting {
             std::thread::sleep(Duration::from_millis(200));
         }
         assert_eq!(self.heard(), want, "what the hooks heard");
-        self.read();
-        self.read();
+        read_past_and_settle(self.writer.as_mut().unwrap(), self.thread);
         assert_eq!(self.heard(), want, "something more was announced");
     }
 
@@ -2041,6 +2077,7 @@ fn watch_through(
 ) {
     let mut cfg = recording_config();
     cfg.hooks = agent_event_hooks(heard);
+    count_reads();
     let (reader, writer) = std::io::pipe().unwrap();
     let t = Tmux {
         bin,
@@ -2065,12 +2102,22 @@ fn watch_through(
             .is_empty()),
         "the watcher never started"
     );
+    let thread = watcher.thread().id();
+    assert!(
+        poll_until(SETTLE, || reads_of(thread) >= 1),
+        "the watcher never read the pane"
+    );
     (watcher, writer)
 }
 
 /// What the hooks of [`agent_event_hooks`] heard of the agent events, sorted, once `agent.done` is among them
-/// and two more reads have come: what is announced after the `done` is in it too.
-fn heard_after_the_done(heard: &Path, writer: &mut std::io::PipeWriter) -> Vec<String> {
+/// and two more reads have come and the watcher's reads have settled (`thread` is the watcher's): what is
+/// announced after the `done` is in it too.
+fn heard_after_the_done(
+    heard: &Path,
+    writer: &mut std::io::PipeWriter,
+    thread: std::thread::ThreadId,
+) -> Vec<String> {
     let lines = || -> Vec<String> {
         std::fs::read_to_string(heard)
             .unwrap_or_default()
@@ -2084,11 +2131,7 @@ fn heard_after_the_done(heard: &Path, writer: &mut std::io::PipeWriter) -> Vec<S
         let _ = writer.flush();
         std::thread::sleep(Duration::from_millis(200));
     }
-    for _ in 0..3 {
-        let _ = writer.write_all(b".");
-        let _ = writer.flush();
-        std::thread::sleep(Duration::from_millis(400));
-    }
+    read_past_and_settle(writer, thread);
     // Sorted: each hook runs in a process of its own, and two of them can append in either order.
     let mut heard = lines();
     heard.sort();
@@ -2128,7 +2171,7 @@ fn a_decided_done_written_as_the_pane_comes_into_view(select: bool) -> (String, 
     );
     signal(&agent_pid, "-USR1");
     let after = DoneWriteFiles::in_dir(tmp.path()).after_fed(&mut writer);
-    let heard = heard_after_the_done(&heard, &mut writer);
+    let heard = heard_after_the_done(&heard, &mut writer, watcher.thread().id());
     drop(writer);
     assert!(
         poll_until(SETTLE, || watcher.is_finished()),
@@ -2232,7 +2275,7 @@ fn an_exits_done_written_as_the_pane_comes_into_view(
     let shim = selecting_before_the_first_done_write(&server, tmp.path(), &pane, select, false);
     let heard = tmp.path().join("hooks-heard.txt");
     let (watcher, mut writer) = watch_through(&server, &pane, shim, &paths, &heard);
-    std::thread::sleep(Duration::from_millis(300));
+    read_past_and_settle(&mut writer, watcher.thread().id());
     assert_eq!(server.option(&pane, "@agent_state"), "working");
 
     server
@@ -2241,7 +2284,7 @@ fn an_exits_done_written_as_the_pane_comes_into_view(
         .unwrap();
     let after = DoneWriteFiles::in_dir(tmp.path()).after_fed(&mut writer);
     let left = server.option(&pane, taw::store::FINAL_OPTION);
-    let heard = heard_after_the_done(&heard, &mut writer);
+    let heard = heard_after_the_done(&heard, &mut writer, watcher.thread().id());
     drop(writer);
     assert!(
         poll_until(SETTLE, || watcher.is_finished()),
@@ -2720,7 +2763,6 @@ fn an_agent_that_reports_for_itself_is_heard_to_start_once_and_end_once_when_its
     let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
         panic!("the test server should use a named socket");
     };
-    count_reads();
     let (reader, mut writer) = std::io::pipe().unwrap();
     let watcher = {
         let t = server.0.clone();
@@ -2894,7 +2936,6 @@ fn a_watcher_reading_all_the_while_never_takes_a_report_in_progress_for_an_agent
         panic!("the test server should use a named socket");
     };
     let shim = pausing_tmux(&server, tmp.path(), "0.6");
-    count_reads();
     let (reader, mut writer) = std::io::pipe().unwrap();
     let watcher = {
         let t = server.0.clone();

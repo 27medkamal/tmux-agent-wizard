@@ -441,6 +441,9 @@ pub(super) struct Rows {
     next_token: u64,
     /// A session just made on a machine, whose row the list has not shown yet: the app goes in when it does.
     pub(super) awaiting: Option<Awaiting>,
+    /// The last session a machine said it made for `n`, and the toast that said so (machine, name, toast): the
+    /// toast comes down when the app goes into that session, however it went in.
+    made: Option<(String, String, String)>,
 }
 
 /// The session a machine made for the app's `n`, waited for in the list ([`SESSION_WAIT`]).
@@ -461,11 +464,45 @@ impl Rows {
         self.worker.busy(machine)
     }
 
-    /// The app went into the session called `session` on `machine`: the answer of a verb in flight there that
-    /// names it (an `n` whose session was gone into by its row before the answer came) says nothing.
-    pub(super) fn went_into(&mut self, machine: &str, session: &str) {
-        if let Some(sent) = self.pending.get_mut(machine) {
-            sent.entered.push(session.to_string());
+    /// The app went into the session called `session` on `machine` (`None` when the list does not have it yet),
+    /// whichever way it went in: nothing about getting there is left for when it is back. The answer of a verb in
+    /// flight there that names it (an `n` whose session was gone into by its row before the answer came) says
+    /// nothing; a wait to go into it is dropped, so that it is not gone into again; and the toast that said it was
+    /// made, or that a worktree is opening on `machine` (when no `w` is still in flight there), comes down.
+    pub(super) fn went_into(&mut self, app: &mut App, machine: &str, session: Option<&str>) {
+        let mut trip = Vec::new();
+        if let Some(session) = session {
+            if let Some(sent) = self.pending.get_mut(machine) {
+                sent.entered.push(session.to_string());
+            }
+            if self
+                .awaiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.machine == machine && waiting.name == session)
+            {
+                trip.extend(self.awaiting.take().map(|waiting| waiting.said));
+            }
+            if self
+                .made
+                .as_ref()
+                .is_some_and(|(at, name, _)| at == machine && name == session)
+            {
+                trip.extend(self.made.take().map(|(.., said)| said));
+            }
+        }
+        let opening = self
+            .pending
+            .get(machine)
+            .is_some_and(|sent| matches!(sent.action, Action::NewWorktree { .. }));
+        if !opening {
+            trip.push(words::opening_worktree(machine));
+        }
+        if app
+            .toast
+            .as_ref()
+            .is_some_and(|(words, _)| trip.contains(words))
+        {
+            app.toast = None;
         }
     }
 
@@ -561,6 +598,7 @@ impl Rows {
                         Some((name, created, dir)) => {
                             let said = words::session_made(machine, &name, &dir, created);
                             app.toast(said.clone());
+                            self.made = Some((machine.to_string(), name.clone(), said.clone()));
                             if !app.overlay.is_open()
                                 && cursor_is_where_n_was_pressed(app, &sent.row, machine, &name)
                             {
@@ -2684,7 +2722,8 @@ mod rows_tests {
         select(&mut app, "studio:$4");
         send(&mut feed, &mut app, &action);
         move_off(&mut app);
-        feed.remote.went_into("studio", "somewhere-else");
+        feed.remote
+            .went_into(&mut app, "studio", Some("somewhere-else"));
         let _ = answered(&mut feed, &mut app);
         assert_eq!(
             toast_of(&app),
@@ -2702,7 +2741,7 @@ mod rows_tests {
         let _again = rig.fake(&opened, 0, false);
         select(&mut app, "studio:$4");
         send(&mut feed, &mut app, &action);
-        feed.remote.went_into("studio", &name);
+        feed.remote.went_into(&mut app, "studio", Some(&name));
         let routes = answered(&mut feed, &mut app);
         assert_eq!(
             rig.sent(),
@@ -2712,6 +2751,45 @@ mod rows_tests {
         assert_eq!(toast_of(&app), None);
         assert!(routes.is_empty(), "{routes:?}");
         assert!(feed.remote.awaiting.is_none());
+    }
+
+    /// `n` made a session the list does not show yet, with the cursor where `n` was pressed, so the app waits to
+    /// go in; the person goes into it by hand meanwhile (Enter on its row as soon as it shows): the wait is dropped
+    /// and the toast comes down, so nothing goes in again after the return.
+    /// Mutation: `went_into` keeps the wait.
+    #[test]
+    fn going_into_the_awaited_session_by_hand_drops_the_wait_and_its_toast() {
+        let rig = Rig::new(None);
+        let (mut feed, mut app) = (rig.feed(), rig.app());
+        let _guard = rig.fake(
+            &OPENED.replace(r#""session":"garden""#, r#""session":"fresh""#),
+            0,
+            false,
+        );
+        select(&mut app, "studio:$4");
+        let action = Action::NewRemoteSession {
+            machine: "studio".into(),
+            term: "fresh".into(),
+            exact: false,
+        };
+        send(&mut feed, &mut app, &action);
+        let routes = answered(&mut feed, &mut app);
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_some(), "the app waits for the row");
+        assert_eq!(
+            toast_of(&app),
+            Some(words::session_made(
+                "studio",
+                "fresh",
+                "/home/studio/code/garden",
+                true
+            ))
+        );
+
+        feed.remote.went_into(&mut app, "studio", Some("fresh"));
+
+        assert!(feed.remote.awaiting.is_none(), "the wait is dropped");
+        assert_eq!(toast_of(&app), None);
     }
 
     /// A row that never shows leaves nothing selected after the wait and nothing hangs.

@@ -350,6 +350,7 @@ pub fn run_app(
         ssh: Ssh::from_env(),
         local: Local::default(),
         lefts: Vec::new(),
+        entering: None,
         walk_said: None,
         toasts: toasts::Toaster::new(paths, taw_bin),
         remote_preview: remote_preview::RemotePreview::default(),
@@ -534,6 +535,8 @@ struct Feed<'a> {
     /// until an attach reads them: a line can come while the client still runs. The machine is its place in
     /// `[machines]`.
     lefts: Vec<(usize, Left)>,
+    /// What the running attach of a machine watches for, to tell whether it went in ([`machine::Entering`]).
+    entering: Option<machine::Entering>,
     /// The walk this app last said, and when ([`Feed::say_walk`]).
     walk_said: Option<(Vec<String>, Instant)>,
     /// What the toasts need: this Mac's events tail, the top line's words, who was live.
@@ -853,6 +856,7 @@ impl Feed<'_> {
     /// addressed to this app is kept ([`KEPT_LEFTS`] of them), the others are another app's and are dropped.
     fn take_announced(&mut self) {
         self.announce_toasts();
+        self.see_entering();
         for (machine, left) in self.hub.lefts() {
             if left.holder != self.record.holder() {
                 continue;
@@ -1232,10 +1236,11 @@ impl Feed<'_> {
         Ok(())
     }
 
-    /// What the app does when it is back from an attach, of this Mac's or a machine's: says the note and why
-    /// the attach ended badly, shows the list read again, lets every machine that waits try now, and puts the
-    /// cursor on `pane` (a filter that was typed is closed either way). The list is drawn here, the moment the read
-    /// is in: the loop's tick, which a long attach has made due, would read a second time before its draw.
+    /// What the app does when it is back from an attach, of this Mac's or a machine's: says why the attach ended
+    /// badly, with the note in front of it ([`back_words`]; nothing of the note after an attach that went in),
+    /// shows the list read again, lets every machine that waits try now, and puts the cursor on `pane` (a filter
+    /// that was typed is closed either way). The list is drawn here, the moment the read is in: the loop's tick,
+    /// which a long attach has made due, would read a second time before its draw.
     fn came_back(
         &mut self,
         app: &mut App,
@@ -2845,6 +2850,7 @@ mod tests {
             },
             local: Local::default(),
             lefts: Vec::new(),
+            entering: None,
             walk_said: None,
             toasts: toasts::Toaster::new(paths, Path::new("/nonexistent/taw")),
             remote_preview: remote_preview::RemotePreview::default(),

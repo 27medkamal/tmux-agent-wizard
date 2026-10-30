@@ -372,7 +372,8 @@ fn named(t: &Tmux, name: &str, note: Option<String>) -> Landing {
     Landing { target, pane, note }
 }
 
-/// The note for a worktree made: the popup's words, and the app's when it is back from the attach.
+/// The note for a worktree made: the popup's words, and the app's in front of the failure when the attach could not
+/// go in (an attach that went in says nothing of getting there).
 fn created_note(branch: &str) -> String {
     format!("created worktree {branch}")
 }

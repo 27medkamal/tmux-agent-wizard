@@ -214,9 +214,9 @@ impl Feed<'_> {
 
     /// Goes into the machine `name`: its tmux, attached to `target` (`%N`, `$N` or `@N`, the machine's own id),
     /// is put on the terminal through ssh, and the app is back on its list when it ends. `pane` is the pane (the
-    /// machine's own `%N`) the cursor goes to when no `left` line names another, and `note` is what is said after
-    /// coming back. Nothing here knows of the screen's rows: the callers are the landing, Back, and what is
-    /// built on this later.
+    /// machine's own `%N`) the cursor goes to when no `left` line names another, and `note` is the landing's note,
+    /// said in front of the failure when the attach could not go in (and not at all when it went in). Nothing here
+    /// knows of the screen's rows: the callers are the landing, Back, and what is built on this later.
     ///
     /// In this order, each a toast with nothing run: the machine is one of `[machines]`, it is live now, and
     /// `target` is an id.
@@ -265,6 +265,8 @@ impl Feed<'_> {
             &super::going_words(&app.snap, &namespaced(name, target)),
         );
         let holder = self.record.holder().to_string();
+        // Whether the attach went in is watched while it runs: the machine lists the session as attached.
+        self.entering = self.watch_entering(name, target);
         // `new` is no id: it asks the far taw to start a session, for a machine that has none.
         let far: Vec<&str> = if target == words::NEW_ID {
             vec!["machine", "attach", "--new", "--holder", &holder]
@@ -292,6 +294,7 @@ impl Feed<'_> {
             // The screen is back and says `loading` while the machine's line is waited for and the list is read.
             |screen| screen.loading(&theme, crate::tui::view::LOADING),
         )?;
+        let seen_in = self.entering.take().is_some_and(|entering| entering.seen);
         if back.is_none() || super::signalled() || self.record.orphaned() {
             // The app was asked to end: nothing more is drawn, and the loop's first look ends it.
             return Ok((Went::Attached, Step::Done));
@@ -306,12 +309,16 @@ impl Feed<'_> {
         } else {
             Went::Attached
         };
-        // The app went in: an answer still on its way about the session it went into (an `n` there) says nothing
-        // when it comes, since the person has been in that session since.
-        if failure.is_none()
-            && let Some(session) = session_name_of(&app.snap, &namespaced(name, target))
-        {
-            self.remote.went_into(name, &session);
+        // The app went in when the attach ended cleanly, when the machine listed the session as attached while it
+        // ran, or when a line of this attach came (only a client that was there sends one): an attach that went in
+        // and ended badly later (a connection that dropped after an hour inside) is still one that went in. Then
+        // nothing about getting there is said: no landing note, no toast about the trip, and an answer still on its
+        // way about the session it went into (an `n` there) says nothing when it comes. The end itself is said as
+        // a dropped connection is.
+        let went_in = failure.is_none() || seen_in || line.is_some();
+        if went_in {
+            let session = session_name_of(&app.snap, &namespaced(name, target));
+            self.remote.went_into(app, name, session.as_deref());
         }
         // A line that says where to go next is acted on at once, with the list not drawn.
         if failure.is_none()
@@ -329,11 +336,51 @@ impl Feed<'_> {
         self.came_back(
             app,
             screen,
-            note,
+            note.filter(|_| !went_in),
             failure.as_deref(),
             come_back_to(name, line.map(|left| left.pane), pane),
         );
         Ok((went, Step::Done))
+    }
+
+    /// What an attach of `name` to `target` watches for, or `None` when nothing can tell: the machine has no state
+    /// yet, the target is not in it, or its session is attached already (another client is there).
+    fn watch_entering(&self, name: &str, target: &str) -> Option<Entering> {
+        let state = self.machine_state(name)?;
+        let session = if target == words::NEW_ID {
+            None
+        } else {
+            Some(far_session(&state, target)?)
+        };
+        (!attached_in(&state, session.as_deref())).then(|| Entering {
+            machine: name.to_string(),
+            session,
+            seen: false,
+        })
+    }
+
+    /// Looks whether the session the running attach went into is listed as attached now (called with each look
+    /// the attach's wait takes at the machines).
+    pub(super) fn see_entering(&mut self) {
+        let Some(entering) = self.entering.as_ref().filter(|entering| !entering.seen) else {
+            return;
+        };
+        let session = entering.session.clone();
+        let seen = self
+            .machine_state(&entering.machine)
+            .is_some_and(|state| attached_in(&state, session.as_deref()));
+        if let Some(entering) = self.entering.as_mut() {
+            entering.seen = seen;
+        }
+    }
+
+    /// The state the connections hold for the machine called `name` now.
+    fn machine_state(&self, name: &str) -> Option<State> {
+        self.hub
+            .views()
+            .into_iter()
+            .find(|view| view.name == name)
+            .and_then(|view| view.state)
     }
 
     /// The line of `machine` (its place in `[machines]`) that is kept, or that comes within `wait`:
@@ -401,6 +448,42 @@ impl Feed<'_> {
             } => read_opened(name, code, signal, &stdout).map_err(Stop::Said),
         }
     }
+}
+
+/// What a running attach of a machine watches for, to tell an attach that went in (the session was on the screen)
+/// and ended badly later from one that was refused at once: the machine listing the session it went into as
+/// attached, when it was not before the attach. `session` is the machine's own session id, or `None` for a new
+/// session on a machine that has none attached.
+pub(super) struct Entering {
+    machine: String,
+    session: Option<String>,
+    seen: bool,
+}
+
+/// The machine's own id of the session `target` (`$N`, `%N` or `@N`, the machine's own id) is or is in.
+fn far_session(state: &State, target: &str) -> Option<String> {
+    match target.chars().next() {
+        Some('$') => Some(target.to_string()),
+        Some('%') => state
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id == target)
+            .map(|pane| pane.session_id.clone()),
+        Some('@') => state
+            .panes
+            .iter()
+            .find(|pane| pane.window_id == target)
+            .map(|pane| pane.session_id.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `state` lists the session `session` (any session, for `None`) as attached.
+fn attached_in(state: &State, session: Option<&str>) -> bool {
+    state
+        .spaces
+        .iter()
+        .any(|space| space.attached && session.is_none_or(|id| space.session_id == id))
 }
 
 /// The name of the session that `id` (a session's or a pane's id in the app's names, `studio:$4`, `studio:%16`) is
@@ -909,6 +992,17 @@ mod tests {
     /// when it never did), prints `reply` when asked for `worktree`,
     /// and ends with `exit_code` otherwise. Returns the program and the log.
     fn stand_in_ssh(dir: &Path, paths: &Paths, reply: &str, exit_code: i32) -> (PathBuf, PathBuf) {
+        stand_in_ssh_doing(dir, paths, reply, exit_code, "")
+    }
+
+    /// [`stand_in_ssh`] whose attach runs the shell lines `during` (after the record names it) before it ends.
+    fn stand_in_ssh_doing(
+        dir: &Path,
+        paths: &Paths,
+        reply: &str,
+        exit_code: i32,
+        during: &str,
+    ) -> (PathBuf, PathBuf) {
         let log = dir.join("ssh-calls");
         let program = dir.join("ssh-stand-in");
         let script = format!(
@@ -917,11 +1011,13 @@ mod tests {
              n=0\nwhile [ $n -lt 1000 ]; do grep -q \"\\\"client_pid\\\":$$\" '{record}' 2>/dev/null && break; n=$((n+1)); sleep 0.02; done\n\
              cp '{record}' '{during}' 2>/dev/null\n\
              [ $n -ge 1000 ] && echo \"the record never named pid $$ within 20 s\" >> '{during}'\n\
+             {doing}\n\
              exit {exit_code}\n",
             log = log.display(),
             reply = reply,
             record = paths.app_record(std::process::id()).display(),
             during = dir.join("record-during").display(),
+            doing = during,
         );
         std::fs::write(&program, script).unwrap();
         crate::test_exec::make_executable(&program);
@@ -1287,6 +1383,243 @@ mod tests {
                 Some(expected),
                 "own holder {own_holder}, machine {machine}"
             );
+        }
+    }
+
+    /// The app over studio's state as its file has it: `studio:$3` (`garden`), with its panes `%7` and `%9`.
+    fn app_over_studio<'a>(cfg: &'a Config) -> App<'a> {
+        use crate::machine::MachineView;
+        let view = MachineView {
+            name: "studio".into(),
+            live: true,
+            last_seen: Some(files::now_ms()),
+            state: Some(studio_state()),
+            ..MachineView::default()
+        };
+        let theme = theme::resolve(&cfg.theme.name, &cfg.theme.custom).theme;
+        let snap = crate::tui::machines::merge(Snapshot::default(), &[view], files::now_ms());
+        let mut app = App::new(cfg, theme, String::new(), snap);
+        app.enter_app_mode(None, None);
+        app
+    }
+
+    /// The row of the session `id` (`studio:$3`).
+    fn session_row(app: &App, id: &str) -> usize {
+        app.rows
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(row, crate::tui::tree::Row::Session(s) if app.snap.spaces[*s].session_id == id)
+            })
+            .unwrap_or_else(|| panic!("no row of {id}"))
+    }
+
+    /// The far `open`'s answer: it made `garden`.
+    const MADE_GARDEN: &str = r#"{"id":"cli:open","result":{"type":"session_open","session":"garden","created":true,"collision":null,"switched":false,"dir":"/home/pi/garden"}}"#;
+
+    /// Sends `n` on studio, whose far `open` answers [`MADE_GARDEN`] at once; the app reads it when it settles.
+    fn send_n(feed: &mut Feed, app: &mut App) {
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("printf '%s\\n' '{MADE_GARDEN}'"));
+        let action = Action::NewRemoteSession {
+            machine: "studio".into(),
+            term: "garden".into(),
+            exact: false,
+        };
+        feed.remote.send(
+            app,
+            "studio",
+            Some(command),
+            &action,
+            Duration::from_secs(20),
+        );
+    }
+
+    /// Settles until studio's verb has answered (20 s at most); the routes the answers made.
+    fn settled(feed: &mut Feed, app: &mut App) -> Vec<Route> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut routes = Vec::new();
+        while feed.remote.busy("studio") {
+            assert!(
+                Instant::now() < deadline,
+                "no answer in 20 s; toast {:?}",
+                toast_of(app)
+            );
+            routes.extend(feed.remote.settle(app));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        routes.extend(feed.remote.settle(app));
+        routes
+    }
+
+    fn garden_made() -> String {
+        words::session_made("studio", "garden", "/home/pi/garden", true)
+    }
+
+    /// `n` on studio's `garden` row, and the app goes into `garden` through the attach (by the session's id, and
+    /// by one of its panes') before the answer is read: the answer says nothing when the app is back, and goes in
+    /// nowhere.
+    /// Mutation: `go_into_machine_once` drops its `went_into` call.
+    #[test]
+    fn an_answer_about_the_session_the_attach_went_into_says_nothing_when_the_app_is_back() {
+        for target in ["$3", "%7"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+            let cfg = Config::default();
+            let paths = paths_in(dir.path());
+            let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
+            let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+            let mut app = app_over_studio(&cfg);
+            app.sel = session_row(&app, "studio:$3");
+            send_n(&mut feed, &mut app);
+
+            let went = feed
+                .go_into_machine(&mut app, &mut Unlent, "studio", target, None, None)
+                .unwrap();
+            let routes = settled(&mut feed, &mut app);
+
+            assert_eq!(went, Went::Attached, "{target}");
+            assert_eq!(toast_of(&app), None, "{target}");
+            assert!(routes.is_empty(), "{target}: {routes:?}");
+            assert!(feed.remote.awaiting.is_none(), "{target}");
+        }
+    }
+
+    /// The answer to `n` came before the app went in, with the cursor moved to the session's row since (so nothing
+    /// waits to go in): its toast is up. Enter on the row goes in, and when the app is back the toast is not.
+    /// Mutation: `went_into` leaves the toast of the session made up.
+    #[test]
+    fn the_toast_of_a_session_made_is_not_there_after_going_into_it_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let cfg = Config::default();
+        let paths = paths_in(dir.path());
+        let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over_studio(&cfg);
+        let garden = session_row(&app, "studio:$3");
+        app.sel = if garden > 0 { garden - 1 } else { garden + 1 };
+        send_n(&mut feed, &mut app);
+        app.sel = garden;
+        let routes = settled(&mut feed, &mut app);
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_none(), "the cursor moved: no wait");
+        assert_eq!(toast_of(&app), Some(garden_made()));
+
+        let went = feed
+            .go_into_machine(&mut app, &mut Unlent, "studio", "$3", None, None)
+            .unwrap();
+
+        assert_eq!(went, Went::Attached);
+        assert_eq!(toast_of(&app), None);
+    }
+
+    /// `w` said `opening worktree on studio`, and its answer's route opened the worktree and went in: when the app
+    /// is back (within the toast's seconds) the toast is not there.
+    /// Mutation: `went_into` leaves the opening toast up.
+    #[test]
+    fn the_toast_of_a_worktree_opening_is_not_there_after_the_open_went_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let cfg = Config::default();
+        let paths = paths_in(dir.path());
+        let (ssh, log) = stand_in_ssh(dir.path(), &paths, OPENED, 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over(&cfg);
+        app.toast(words::opening_worktree("studio"));
+
+        let went = feed
+            .go_by_route(
+                &mut app,
+                &mut Unlent,
+                Route::OpenFirst {
+                    machine: "studio".into(),
+                    workspace: "w5".into(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(ssh_calls(&log).len(), 2, "the open and the attach ran");
+        assert_eq!(went, Went::Attached);
+        assert_eq!(toast_of(&app), None);
+    }
+
+    /// An attach that could not go in (the ssh ended 255 and the machine never listed the session as attached)
+    /// says the landing's note in front of why. One that went in (the machine listed `garden` as attached while
+    /// it ran) and then dropped says only that the connection ended, as a dropped attach does, and the answer to
+    /// an `n` that made `garden` says nothing.
+    /// Mutation: `see_entering` never marks the session seen.
+    #[test]
+    fn an_attach_that_went_in_and_dropped_later_says_only_the_drop() {
+        let drop = words::attach_ended("studio", Some(255), None).unwrap();
+        for went_in in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+            let cfg = Config::default();
+            let paths = paths_in(dir.path());
+            let during = if went_in {
+                // The machine's file as the keeper writes it once the client is there: `garden` is attached.
+                let now = files::now_ms();
+                let mut state = studio_state();
+                state.spaces[0].attached = true;
+                let file = MachineFile {
+                    name: "studio".into(),
+                    state: Some(state),
+                    received_at: Some(now),
+                    last_seen: Some(now),
+                    live: true,
+                    words: "connected: taw 0.1.0".into(),
+                    short: String::new(),
+                    taw_version: None,
+                    protocol: None,
+                    this_server: false,
+                };
+                let attached = dir.path().join("attached.json");
+                std::fs::write(&attached, serde_json::to_vec(&file).unwrap()).unwrap();
+                let to = paths.machine_file("studio").unwrap();
+                format!(
+                    "cp '{from}' '{to}.new' && mv '{to}.new' '{to}'\nsleep 1.5",
+                    from = attached.display(),
+                    to = to.display()
+                )
+            } else {
+                String::new()
+            };
+            let (ssh, _) = stand_in_ssh_doing(dir.path(), &paths, "", 255, &during);
+            let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+            let mut app = app_over_studio(&cfg);
+            app.sel = session_row(&app, "studio:$3");
+            send_n(&mut feed, &mut app);
+
+            let went = feed
+                .go_into_machine(
+                    &mut app,
+                    &mut Unlent,
+                    "studio",
+                    "$3",
+                    None,
+                    Some("created worktree w4"),
+                )
+                .unwrap();
+
+            assert_eq!(went, Went::Failed, "went in {went_in}");
+            if went_in {
+                assert_eq!(toast_of(&app), Some(drop.clone()));
+                let routes = settled(&mut feed, &mut app);
+                assert_eq!(
+                    toast_of(&app),
+                    Some(drop.clone()),
+                    "the answer says nothing"
+                );
+                assert!(routes.is_empty(), "{routes:?}");
+            } else {
+                assert_eq!(
+                    toast_of(&app),
+                    Some(format!("created worktree w4 ({drop})"))
+                );
+            }
         }
     }
 

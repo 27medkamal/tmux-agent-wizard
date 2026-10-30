@@ -465,22 +465,23 @@ impl Rows {
     }
 
     /// The app went into the session called `session` on `machine` (`None` when the list does not have it yet),
-    /// whichever way it went in: nothing about getting there is left for when it is back. The answer of a verb in
-    /// flight there that names it (an `n` whose session was gone into by its row before the answer came) says
-    /// nothing; a wait to go into it is dropped, so that it is not gone into again; and the toast that said it was
-    /// made, or that a worktree is opening on `machine` (when no `w` is still in flight there), comes down.
+    /// whichever way it went in: nothing about getting there is left for when it is back. The wait to go into a
+    /// session `n` made is dropped whatever session this was ([`Rows::went_in_somewhere`]): the person went where
+    /// they chose, so nothing from before goes in anywhere after the return. The answer of a verb in flight there
+    /// that names it (an `n` whose session was gone into by its row before the answer came) says nothing; and the
+    /// toast that said it was made (the wait's, when it waited for this very session), or that a worktree is
+    /// opening on `machine` (when no `w` is still in flight there), comes down.
     pub(super) fn went_into(&mut self, app: &mut App, machine: &str, session: Option<&str>) {
         let mut trip = Vec::new();
+        let waited = self.went_in_somewhere();
         if let Some(session) = session {
             if let Some(sent) = self.pending.get_mut(machine) {
                 sent.entered.push(session.to_string());
             }
-            if self
-                .awaiting
-                .as_ref()
-                .is_some_and(|waiting| waiting.machine == machine && waiting.name == session)
+            if let Some(waiting) =
+                waited.filter(|waiting| waiting.machine == machine && waiting.name == session)
             {
-                trip.extend(self.awaiting.take().map(|waiting| waiting.said));
+                trip.push(waiting.said);
             }
             if self
                 .made
@@ -504,6 +505,13 @@ impl Rows {
         {
             app.toast = None;
         }
+    }
+
+    /// The app went into a session, on this machine or another, by any path: the wait to go into a session `n`
+    /// made is over, so that nothing goes in to it on its own once the app is back. Returns the wait, for the
+    /// caller that takes its toast down; its toast is left as it is here.
+    pub(super) fn went_in_somewhere(&mut self) -> Option<Awaiting> {
+        self.awaiting.take()
     }
 
     /// Sends `action` (as the app made it) on `command` to `machine`, which is the one the row belongs to,

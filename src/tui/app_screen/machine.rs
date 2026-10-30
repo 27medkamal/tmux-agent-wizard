@@ -1419,13 +1419,18 @@ mod tests {
 
     /// Sends `n` on studio, whose far `open` answers [`MADE_GARDEN`] at once; the app reads it when it settles.
     fn send_n(feed: &mut Feed, app: &mut App) {
+        send_n_making(feed, app, "garden");
+    }
+
+    /// Sends `n` for `name` on studio, whose far `open` answers at once that it made `name` (in `/home/pi/garden`).
+    fn send_n_making(feed: &mut Feed, app: &mut App, name: &str) {
+        let answer =
+            MADE_GARDEN.replace(r#""session":"garden""#, &format!(r#""session":"{name}""#));
         let mut command = std::process::Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!("printf '%s\\n' '{MADE_GARDEN}'"));
+        command.arg("-c").arg(format!("printf '%s\\n' '{answer}'"));
         let action = Action::NewRemoteSession {
             machine: "studio".into(),
-            term: "garden".into(),
+            term: name.into(),
             exact: false,
         };
         feed.remote.send(
@@ -1544,6 +1549,100 @@ mod tests {
         assert_eq!(ssh_calls(&log).len(), 2, "the open and the attach ran");
         assert_eq!(went, Went::Attached);
         assert_eq!(toast_of(&app), None);
+    }
+
+    /// Makes studio list a session `fresh` (`studio:$4`), as its feed does once the far tmux has it: the space is in
+    /// the snapshot and its row at the end of the list. Returns the row.
+    fn list_fresh(app: &mut App) -> usize {
+        let mut space = app
+            .snap
+            .spaces
+            .iter()
+            .find(|space| space.session_id == "studio:$3")
+            .expect("garden's space")
+            .clone();
+        space.session_id = "studio:$4".into();
+        space.session_name = "fresh".into();
+        app.snap.spaces.push(space);
+        app.rows
+            .rows
+            .push(crate::tui::tree::Row::Session(app.snap.spaces.len() - 1));
+        app.rows.rows.len() - 1
+    }
+
+    fn fresh_made() -> String {
+        words::session_made("studio", "fresh", "/home/pi/garden", true)
+    }
+
+    /// `n` for `fresh` on studio's `garden` row: the answer comes before `fresh` is listed, with the cursor still
+    /// on that row, so the app waits to go in. The person goes into `garden` instead (Enter on its row) and is back
+    /// within the wait, with the cursor on `garden` again; then `fresh` is listed. Nothing goes in to `fresh` on
+    /// its own: the person went where they chose. The toast that said `fresh` was made is left as it was.
+    /// Mutation: `went_into` drops the wait only when the session gone into is the awaited one.
+    #[test]
+    fn going_into_another_session_drops_the_wait_so_nothing_goes_in_after_the_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let cfg = Config::default();
+        let paths = paths_in(dir.path());
+        let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over_studio(&cfg);
+        let garden = session_row(&app, "studio:$3");
+        app.sel = garden;
+        send_n_making(&mut feed, &mut app, "fresh");
+        let routes = settled(&mut feed, &mut app);
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_some(), "the app waits for fresh");
+        assert_eq!(toast_of(&app), Some(fresh_made()));
+
+        let went = feed
+            .go_into_machine(&mut app, &mut Unlent, "studio", "$3", None, None)
+            .unwrap();
+        assert_eq!(went, Went::Attached);
+        assert_eq!(app.sel, session_row(&app, "studio:$3"), "back on garden");
+        list_fresh(&mut app);
+        let routes = feed.remote.settle(&mut app);
+
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_none());
+        assert_eq!(toast_of(&app), Some(fresh_made()), "only the toast it had");
+    }
+
+    /// The same with a session of this Mac's gone into while the app waits for `fresh`: once it is back, with the
+    /// cursor on `garden` again, `fresh` listed goes in nowhere.
+    /// Mutation: `go_in_once` leaves the wait.
+    #[test]
+    fn going_into_a_session_of_this_mac_drops_the_wait_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+        let cfg = Config::default();
+        let paths = paths_in(dir.path());
+        let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
+        let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        let mut app = app_over_studio(&cfg);
+        app.sel = session_row(&app, "studio:$3");
+        send_n_making(&mut feed, &mut app, "fresh");
+        assert!(settled(&mut feed, &mut app).is_empty());
+        assert!(feed.remote.awaiting.is_some(), "the app waits for fresh");
+
+        feed.go_in(
+            &mut app,
+            &mut Unlent,
+            actions::Landing {
+                target: "$3".into(),
+                pane: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(app.sel, session_row(&app, "studio:$3"), "back on garden");
+        list_fresh(&mut app);
+        let routes = feed.remote.settle(&mut app);
+
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_none());
+        assert_eq!(toast_of(&app), Some(fresh_made()));
     }
 
     /// An attach that could not go in (the ssh ended 255 and the machine never listed the session as attached)

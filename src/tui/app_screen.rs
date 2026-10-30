@@ -1109,6 +1109,12 @@ impl Feed<'_> {
             Ok(_) => None,
             Err(words) => Some(words),
         };
+        // The person went into a session of this Mac's (the attach ended cleanly, or its client sent a line): a
+        // wait to go into a session a machine made for `n` is over, so the app does not go there on its own when
+        // it is back. Its toast stays.
+        if failure.is_none() || back_in.is_some() {
+            self.remote.went_in_somewhere();
+        }
         // A line that says where to go next is acted on at once, with the list not drawn: the person pressed
         // the key to go on, and what they were in is not a place to come back to.
         if failure.is_none()

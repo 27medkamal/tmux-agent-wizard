@@ -461,12 +461,7 @@ pub fn build_from(
         .as_deref()
         .and_then(|id| panes.iter().find(|p| p.pane_id == id))
         .map(|p| p.session_id.clone())
-        .or_else(|| {
-            sessions
-                .iter()
-                .find(|s| s.session_attached > 0)
-                .map(|s| s.session_id.clone())
-        });
+        .or_else(|| attached_last(sessions).map(|s| s.session_id.clone()));
     let previous = previous_session(sessions, current_session.as_deref());
 
     Snapshot {
@@ -515,6 +510,17 @@ fn window_panes_for(pane: &PaneInfo, windows: &[WindowInfo], panes: &[PaneInfo])
         })
 }
 
+/// The session a client attached to last among those a client is attached to (the first listed on a tie): where the
+/// popup is when its own pane is not in the list, as the session of another client that is attached is no better a
+/// guess than the one attached most recently.
+fn attached_last(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
+    sessions
+        .iter()
+        .rev()
+        .filter(|s| s.session_attached > 0)
+        .max_by_key(|s| s.session_last_attached)
+}
+
 /// herdr's "current UI context": the workspace and tab an Agents view's
 /// `{"context": …}` value resolves against, as public ids.
 ///
@@ -531,10 +537,7 @@ fn current_context(
         .and_then(|id| panes.iter().find(|p| p.pane_id == id))
         .map(|p| (p.session_id.clone(), p.window_id.clone()));
     let target = from_pane.or_else(|| {
-        sessions
-            .iter()
-            .find(|s| s.session_attached > 0)
-            .map(|s| (s.session_id.clone(), s.active_window_id.clone()))
+        attached_last(sessions).map(|s| (s.session_id.clone(), s.active_window_id.clone()))
     });
     match target {
         Some((session, window)) => agent_view::Current {
@@ -1267,10 +1270,39 @@ mod tests {
         let panes = [pane("docs", 0, 0, None)];
         let snap = build_from(&panes, &sessions, &[], Some("%99"), &no_git);
         assert_eq!(snap.own_pane, None);
-        // The first attached session stands in, as for `current`.
+        // The session attached last stands in, as for `current`.
         assert_eq!(
             snap.current_session.as_deref(),
             Some(sessions[0].session_id.as_str())
+        );
+    }
+
+    #[test]
+    fn build_from_stands_in_the_session_attached_last_when_its_own_pane_is_missing() {
+        let mut docs = session("docs", 0);
+        let mut notes = session("notes", 0);
+        let mut api = session("api", 0);
+        docs.session_attached = 1;
+        notes.session_attached = 1;
+        api.session_attached = 0;
+        docs.session_last_attached = 1_700_000_100;
+        notes.session_last_attached = 1_700_000_300;
+        // Never attached to now, though the most recent: no client is in it.
+        api.session_last_attached = 1_700_000_500;
+        let panes = [pane("docs", 0, 0, None), pane("notes", 0, 0, None)];
+        let sessions = [docs.clone(), notes.clone(), api];
+        let snap = build_from(&panes, &sessions, &[], Some("%99"), &no_git);
+        assert_eq!(
+            snap.current_session.as_deref(),
+            Some(notes.session_id.as_str())
+        );
+        // On a tie the first listed stands in.
+        let mut tied = [docs.clone(), notes];
+        tied[1].session_last_attached = tied[0].session_last_attached;
+        let snap = build_from(&panes, &tied, &[], Some("%99"), &no_git);
+        assert_eq!(
+            snap.current_session.as_deref(),
+            Some(docs.session_id.as_str())
         );
     }
 

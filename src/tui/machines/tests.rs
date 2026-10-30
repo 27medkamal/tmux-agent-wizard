@@ -1091,9 +1091,9 @@ fn a_machine_that_drops_moves_after_the_others_and_nothing_else_in_the_flat_list
 #[test]
 fn enter_with_only_a_machines_header_listed_says_there_is_nothing_here() {
     let cfg = depth_all();
-    // No session of this machine, and the one machine has sent none yet: the list is headers alone.
-    let mut waiting = view_with("studio", None);
-    waiting.live = false;
+    // No session of this machine, and the one machine is connected but has sent no state yet: the list is
+    // headers alone.
+    let waiting = view_with("studio", None);
     let mut app = app_over(&cfg, merge(Snapshot::default(), &[waiting], NOW));
     assert!(
         app.rows
@@ -4022,5 +4022,88 @@ fn a_right_click_on_a_header_offers_and_does_what_it_does_on_the_empty_row() {
             };
             assert_eq!(pick(&header), pick(&empty), "{key}, app {app_mode}");
         }
+    }
+}
+
+/// A header that draws counts has the words of no count to find: the counts are drawn on it (the icons and numbers),
+/// and the filter reads its name and nothing else.
+#[test]
+fn a_header_that_draws_counts_gives_the_filter_its_name_and_no_words() {
+    let cfg = searching();
+    let snap = five_and_two("idle", true);
+    let HeaderTail::Counts(counts) = header_tail(&snap, Some(0)) else {
+        panic!("studio's header draws counts");
+    };
+    assert!(!counts.is_empty(), "studio has agents to count");
+    let mut app = app_over(&cfg, snap.clone());
+    let buf = draw(&mut app);
+    let y = find(&buf, "\u{25cf} studio");
+    let drawn = line(&buf, y);
+    for (state, count) in &counts {
+        let icon = crate::tui::data::state_icon(Some(*state), cfg.ui.status_indicators);
+        assert!(drawn.contains(&format!("{icon}{count}")), "{drawn:?}");
+    }
+    assert_eq!(
+        crate::tui::tree::machine_words(&snap, Some(0)),
+        ("studio".to_string(), String::new(), String::new())
+    );
+    let here = crate::tui::tree::machine_words(&snap, None);
+    assert!(here.1.is_empty() && here.2.is_empty(), "{here:?}");
+}
+
+/// The preview's title names the directory of the session the cursor's header stands for (as it names the
+/// directory of a session row), for this machine's header and another live machine's.
+#[test]
+fn the_previews_title_on_a_header_names_the_path_of_the_session_it_stands_for() {
+    let cfg = depth_all();
+    let mut snap = five_and_two("idle", true);
+    let last = snap
+        .spaces
+        .iter()
+        .rposition(|s| s.machine.is_none())
+        .unwrap();
+    snap.spaces[last].last_attached = 1_700_000_300;
+    snap.current_session = None;
+    let first = snap
+        .spaces
+        .iter()
+        .position(|s| s.machine == Some(0))
+        .unwrap();
+    let mut app = app_over(&cfg, snap.clone());
+    for (machine, space) in [(None, last), (Some(0), first)] {
+        app.sel = header_at(&app, machine).unwrap();
+        let path = crate::session::naming::tilde(&snap.spaces[space].session_path, &app.home);
+        let title = preview_title(&draw_wide(&mut app, 240));
+        assert!(
+            title.contains(&path),
+            "{machine:?}: {path:?} not in {title:?}"
+        );
+    }
+}
+
+/// A machine that is away and lists no session: Enter on its header says it is not connected, as Enter on its rows
+/// does, and goes nowhere, in the popup and the app.
+#[test]
+fn enter_on_the_header_of_an_away_machine_with_no_session_says_it_is_not_connected() {
+    let cfg = depth_all();
+    let mut away = view_with("studio", None);
+    away.live = false;
+    let said = words::not_connected("studio", (NOW - 5_000) / 1000);
+    for app_mode in [false, true] {
+        let mut app = app_over(&cfg, merge(Snapshot::default(), &[away.clone()], NOW));
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        assert!(
+            app.rows
+                .rows
+                .iter()
+                .all(|row| matches!(row, Row::Machine(_)))
+        );
+        app.sel = header_at(&app, Some(0)).expect("studio's header");
+        let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(action.is_none(), "app {app_mode}");
+        assert!(!app.quit, "app {app_mode}");
+        assert_eq!(toast_of(&app), Some(said.clone()), "app {app_mode}");
     }
 }

@@ -299,14 +299,27 @@ impl App<'_> {
             return None;
         }
         // A machine's header goes where Enter on the row it stands for goes ([`App::header_target`]): its
-        // session it stands for, or its row that starts one. A header with neither (a machine that has sent no
-        // sessions yet, or is not connected and lists none) is "nothing here", as an empty list is.
+        // session it stands for, or its row that starts one. A header with neither is "nothing here", as an empty list is,
+        // unless its machine is away ([`words::not_connected`]).
         let on_header = matches!(self.current(), Some(Row::Machine(_)));
         let target = match self.current().cloned() {
             Some(Row::Machine(machine)) => self.header_target(machine),
             row => row,
         };
         let Some(target) = target else {
+            // A machine that is away and lists no session has no row to refuse in: its header says what its rows
+            // would say.
+            if let Some(Row::Machine(Some(machine))) = self.current()
+                && let Some(header) = self
+                    .snap
+                    .machines
+                    .get(*machine)
+                    .filter(|header| !header.live && !header.this_server)
+            {
+                let said = self.refusal(header);
+                self.toast(said);
+                return None;
+            }
             self.toast(match self.keymap.short_key(KeyAction::NewSession) {
                 Some(key) => format!("nothing here; {key} creates a session"),
                 None => "nothing here".to_string(),

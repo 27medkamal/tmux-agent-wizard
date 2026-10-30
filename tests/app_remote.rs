@@ -1637,14 +1637,23 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
         screen.contains(words::NO_SESSION_ROW)
     });
 
-    // This Mac's own session is listed above studio's header: the cursor walks down to the row.
+    // This Mac's own rows are listed above studio's header: the cursor walks down until it stops on that
+    // header, and one `j` from there is the row under it.
+    let on_header = |row: &str| row.contains("studio") && !row.contains(words::NO_SESSION_ROW);
     for _ in 0..12 {
-        if selected_row(&rig.term).contains(words::NO_SESSION_ROW) {
+        let row = selected_row(&rig.term);
+        if on_header(&row) {
             break;
         }
         press(&rig.term, &["j"]);
-        std::thread::sleep(Duration::from_millis(250));
+        expect(&rig, "the cursor moving down a row", || {
+            selected_row(&rig.term) != row
+        });
     }
+    expect(&rig, "the cursor on studio's header", || {
+        on_header(&selected_row(&rig.term))
+    });
+    press(&rig.term, &["j"]);
     expect(&rig, "the cursor on the row", || {
         selected_row(&rig.term).contains(words::NO_SESSION_ROW)
     });
@@ -1657,6 +1666,77 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
         far_clients(&rig) == 1
     });
     assert_eq!(far_sessions(&rig), "0");
+}
+
+/// Enter on studio's header goes into the session used last there, which studio's taw says: after going into
+/// `yard` and back, the header's Enter attaches `yard`, not `garden`, the first in the list.
+#[test]
+fn enter_on_studios_header_goes_into_the_session_used_last_there() {
+    let _own = Owned::new();
+    let rig = rig();
+    rig.far.server.tmux_ok(&["new-session", "-d", "-s", "yard"]);
+    let yard = rig
+        .far
+        .server
+        .tmux_ok(&["display-message", "-p", "-t", "=yard:", "#{session_id}"])
+        .trim()
+        .to_string();
+    let pid = start_app(&rig);
+    expect_screen(&rig, "studio's yard listed", |screen| {
+        screen.contains("yard")
+    });
+    move_to(&rig, "yard");
+    press(&rig.term, &["Enter"]);
+    expect_screen(&rig, "yard's status line on the terminal", |screen| {
+        screen.contains("[yard]")
+    });
+    expect(&rig, "studio's server having the client", || {
+        far_clients(&rig) == 1
+    });
+    let used = || {
+        rig.far
+            .server
+            .tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "=yard:",
+                "#{session_last_attached}",
+            ])
+            .map(|out| out.trim().to_string())
+            .unwrap_or_default()
+    };
+    expect(&rig, "yard attached on studio", || {
+        !matches!(used().as_str(), "" | "0")
+    });
+    press(&rig.term, &["F5"]);
+    expect_screen(&rig, "the list again", |screen| screen.contains(" taw app"));
+    expect(&rig, "the record without a client", || {
+        record(&rig, pid)["client_pid"] == 0
+    });
+    let went = attaches(&rig.stand_in).len();
+
+    press(&rig.term, &["2"]);
+    expect(&rig, "the cursor on garden", || {
+        selected_row(&rig.term).contains("garden")
+    });
+    press(&rig.term, &["k"]);
+    expect(&rig, "the cursor on studio's header", || {
+        let row = selected_row(&rig.term);
+        row.contains("studio") && !row.contains("garden")
+    });
+    press(&rig.term, &["Enter"]);
+
+    expect(&rig, "a second attach", || {
+        attaches(&rig.stand_in).len() > went
+    });
+    let found = attaches(&rig.stand_in);
+    assert_eq!(
+        target_of(&found.last().unwrap().1),
+        yard,
+        "the session used last on studio\n{}",
+        seen(&rig)
+    );
 }
 
 /// `--go studio:new` does the same before the first frame: the app starts on that attach.

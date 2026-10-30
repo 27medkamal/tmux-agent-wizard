@@ -313,7 +313,7 @@
   const herePlace = () => S.appFrom;
   const beforePlace = () => S.appPrev;
   const currentSession = () => (appMode() && herePlace() && S.sessions.includes(herePlace().s) ? herePlace().s : null) || S.sessions.find(s => s.attached) || S.sessions.find(s => !s.machine) || S.sessions[0];
-  const previousSession = () => { const cur = currentSession(); if (appMode() && beforePlace() && beforePlace().s !== cur && S.sessions.includes(beforePlace().s)) return beforePlace().s; const others = S.sessions.filter(s => s !== cur && s.last > 0).sort((a, b) => b.last - a.last); return others[0] || null; };
+  const previousSession = () => { const cur = currentSession(); if (appMode() && beforePlace() && beforePlace().s !== cur && S.sessions.includes(beforePlace().s)) return beforePlace().s; const others = S.sessions.filter(s => s !== cur && s.last > 0 && (!s.machine || appMode())).sort((a, b) => b.last - a.last); return others[0] || null; };
   const flagOf = s => ((appMode() ? s === currentSession() : s.attached) ? '*' : previousSession() === s ? '-' : '');
   const elapsed = since => { const d = Math.max(0, now() - since); return d < 60 ? 'now' : d < 3600 ? `${Math.floor(d / 60)}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
   const hotCls = (st, seen) => (st === 'blocked' ? 'c-att bold' : st === 'done' && !seen ? 'c-grn' : null);
@@ -722,6 +722,7 @@
   // The row Enter acts on from a machine's header, and the preview shows: on the machine the popup was opened from, the
   // session it was opened from; on another, its session used last.
   function headerTarget(m) {
+    if (m && !machineRows(m)) return null;
     const here = currentSession(); if (here && (here.machine || '') === m) return { kind: 'session', s: here };
     const used = S.sessions.filter(s => (s.machine || '') === m).sort((a, b) => b.last - a.last)[0];
     return used ? { kind: 'session', s: used } : null;
@@ -1161,7 +1162,7 @@
   const rowLetters = () => { const out = new Map(); if (!lettersShown()) return out; ROWS_CACHE.forEach((r, i) => { const l = labelAt(i); if (l && l.letter) out.set(i, l.letter); }); return out; };
   let ROW_LETTERS = new Map();
   const typedHint = () => (!S.labels ? '' : lettersShown() ? '4a session 4 row a' : '1-9 session');
-  const jumpHint = () => [numbersWork() ? '1-9 session' : '', lettersShown() ? 'a-e rows' : ''].filter(Boolean).join('  ·  ');
+  const jumpHint = () => [numbersWork() ? '1-9 session' : '', lettersShown() && !(cur() && cur().kind === 'machine') ? 'a-e rows' : ''].filter(Boolean).join('  ·  ');
   function selectSession(n) { const i = ROWS_CACHE.findIndex((r, k) => labelOf(k) === String(n)); if (i === undefined || i < 0) { toast(`no session numbered ${n} is shown`); return; } S.sel = i; }
   const jumpTo = a => { const s = S.sessions.find(x => x.id === a.session); if (s && appMode()) { goInside({ kind: 'agent', a, s }); return; } if (s && s.machine) { goRemote({ kind: 'agent', a, s }); return; } rpage(`here taw switches the client to ${s.name}, selects window ${a.win} and the pane, and the popup closes`); };
   function goNextUp() {
@@ -1175,8 +1176,8 @@
     if (r.kind === 'machine') { goMachine(r.mach); return; }
     goRow(r, S.sel === ownRow()); }
   function goMachine(m) {
-    if (m && !machineLive(m)) { rtoast(notConnected(m)); return; }
-    const r = headerTarget(m); if (!r) { toast(`no tmux session on ${nameOf(m)}`); return; }
+    if (m && !machineLive(m)) { rtoast(machineState(m) === 'dropped' ? notConnected(m) : `${m}: ${MACHINE_WORDS[machineState(m)]}`); return; }
+    const r = headerTarget(m); if (!r) { rpage(`here taw starts a session on ${nameOf(m)} and goes into it` + (appMode() ? ', in this terminal' : '')); return; }
     const own = ownRow(); goRow(r, own >= 0 && sameRow(ROWS_CACHE[own], identity(r)));
   }
   function goRow(r, own) {
@@ -1320,7 +1321,7 @@
   term.addEventListener('blur', () => { S.focus = false; draw(); });
   const rowAt = el => { const rowEl = el.closest('.row'); if (!rowEl) return -1; const line = Array.from(term.children).indexOf(rowEl) - popupTop() - 1 - (S.model === 'search' ? 1 : 0); return line >= 0 && line < TREE_LINES.length ? TREE_LINES[line] : -1; };
   term.addEventListener('click', e => { const y = rowAt(e.target); if (y >= 0 && y < ROWS_CACHE.length) { S.sel = y; draw(); } });
-  term.addEventListener('contextmenu', e => { e.preventDefault(); if (insideNow()) return; const y = rowAt(e.target); if (y === -2 || y === -3 || (y >= 0 && ROWS_CACHE[y] && ROWS_CACHE[y].kind === 'project')) return; if (y >= 0 && y < ROWS_CACHE.length) S.sel = y; contextMenu(); draw(); });
+  term.addEventListener('contextmenu', e => { e.preventDefault(); if (insideNow()) return; const y = rowAt(e.target); if (y === -2 || (y >= 0 && ROWS_CACHE[y] && ROWS_CACHE[y].kind === 'project')) return; if (y >= 0 && y < ROWS_CACHE.length) S.sel = y; contextMenu(); draw(); });
   document.addEventListener('keydown', e => { if (e.target === term || e.metaKey || e.key === ' ' || e.target.id === 'nameprobe' || (e.key === 'Tab' && e.target.tagName === 'INPUT')) return; if (['INPUT', 'BUTTON'].includes(e.target.tagName)) { term.focus(); term.dispatchEvent(new KeyboardEvent('keydown', e)); e.preventDefault(); } });
   document.getElementById('nameprobe').addEventListener('input', renderNameTable);
   document.querySelectorAll('[data-sc]').forEach(b => b.addEventListener('click', () => {

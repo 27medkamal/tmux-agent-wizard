@@ -1685,9 +1685,18 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
 fn enter_on_studios_header_goes_into_the_session_used_last_there() {
     let _own = Owned::new();
     let rig = rig();
-    // yard has a folder of its own, so the header's preview says when it stands for yard.
-    let yard_dir = format!("/private/tmp/claude-501/yp{}", std::process::id());
-    std::fs::create_dir_all(&yard_dir).expect("yard's folder");
+    // yard has a folder of its own, so the header's preview says when it stands for yard. A short one under
+    // /tmp, as tmux and the preview name it (its real path, /private/tmp/... on a Mac), so the preview shows it
+    // whole: the system's temp dir can be too long to fit. Removed when the test ends, failed or not.
+    let yard_tmp = tempfile::Builder::new()
+        .prefix("yp")
+        .tempdir_in("/tmp")
+        .expect("yard's folder");
+    let yard_dir = std::fs::canonicalize(yard_tmp.path())
+        .expect("yard's folder's real path")
+        .to_str()
+        .expect("yard's folder as text")
+        .to_string();
     rig.far
         .server
         .tmux_ok(&["new-session", "-d", "-s", "yard", "-c", &yard_dir]);
@@ -1757,7 +1766,6 @@ fn enter_on_studios_header_goes_into_the_session_used_last_there() {
         "the session used last on studio\n{}",
         seen(&rig)
     );
-    let _ = std::fs::remove_dir(&yard_dir);
 }
 
 /// `--go studio:new` does the same before the first frame: the app starts on that attach.

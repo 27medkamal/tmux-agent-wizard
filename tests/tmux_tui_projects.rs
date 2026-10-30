@@ -217,6 +217,97 @@ fn a_directory_with_a_session_is_switched_to_and_no_second_one_is_made() {
     );
 }
 
+/// A folder with a session tmux keeps under another spelling of it (through a symlink, `via/notes` for
+/// `projects/notes`): the session's name, its path as tmux keeps it, and the popup over the server with `n`
+/// pressed and the folder's own path typed into the picker.
+fn n_on_a_folder_kept_through_a_link<'a>(
+    tmp: &tempfile::TempDir,
+    cfg: &'a mut Option<Config>,
+) -> (Server, App<'a>, String) {
+    let home = dir(tmp, "home");
+    let projects = dir(tmp, "projects");
+    let notes = dir(tmp, "projects/notes");
+    std::os::unix::fs::symlink(&projects, tmp.path().join("via")).unwrap();
+    let via = tmp.path().join("via/notes");
+    let s = Server::start("main", &home);
+    s.0.run_ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        "scratch",
+        "-c",
+        via.to_str().unwrap(),
+    ])
+    .unwrap();
+    let scratch =
+        s.0.list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|session| session.session_name == "scratch")
+            .expect("the session was made");
+    // Positive half: tmux keeps the spelling it was given, so the folder is only found as a folder.
+    assert_eq!(Path::new(&scratch.session_path), via);
+    let cfg = cfg.insert(self::cfg(&projects));
+    let snap = data::build(
+        &s.0,
+        cfg,
+        &GitWorker::new(Duration::from_secs(2)),
+        None,
+        None,
+    )
+    .unwrap();
+    let theme = theme::resolve(&cfg.theme.name, &cfg.theme.custom).theme;
+    let mut app = App::new(cfg, theme, String::new(), snap);
+    app.home = home;
+    app.on_key(key(KeyCode::Char('n')));
+    type_str(&mut app, notes.to_str().unwrap());
+    (s, app, scratch.session_id)
+}
+
+/// `n` in the popup on a folder whose session tmux keeps under another spelling goes to that session: no
+/// second one is made.
+#[test]
+fn n_in_the_popup_on_a_folder_whose_session_is_kept_through_a_link_goes_to_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = None;
+    let (s, mut app, _) = n_on_a_folder_kept_through_a_link(&tmp, &mut cfg);
+
+    let open = app.on_key(key(KeyCode::Enter)).expect("Enter opens it");
+    let outcome = exec(&s.0, cfg.as_ref().unwrap(), &open);
+
+    assert_eq!(session_names(&s.0), ["main", "scratch"], "{outcome:?}");
+    assert_ne!(
+        outcome.toast.as_deref().map(|t| t.contains("duplicate")),
+        Some(true),
+        "{outcome:?}"
+    );
+}
+
+/// The same `n` in taw app lands in that session (the app's own way in, [`actions::land`]), and makes none.
+#[test]
+fn n_in_the_app_on_a_folder_whose_session_is_kept_through_a_link_lands_in_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = None;
+    let (s, mut app, scratch_id) = n_on_a_folder_kept_through_a_link(&tmp, &mut cfg);
+
+    let open = app.on_key(key(KeyCode::Enter)).expect("Enter opens it");
+    let landing = actions::land(
+        &s.0,
+        cfg.as_ref().unwrap(),
+        &Paths::from_env(),
+        Path::new("/nonexistent/taw"),
+        &open,
+    )
+    .expect("a landing, no failure");
+
+    assert!(
+        [scratch_id.as_str(), "=scratch", "scratch"].contains(&landing.target.as_str()),
+        "{}",
+        landing.target
+    );
+    assert_eq!(session_names(&s.0), ["main", "scratch"]);
+}
+
 /// A directory that is not there any more is a toast and creates nothing: the list is read
 /// when the text changes, and a directory can go between that and the Enter.
 #[test]

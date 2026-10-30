@@ -307,6 +307,60 @@ fn a_session_path_spelled_with_a_tilde_or_a_symlink_marks_its_folder_running() {
     }
 }
 
+/// The `/` filter's folder rows, their retag between keystrokes, and the rows `taw session candidates` gives
+/// another machine's list all say a folder has a session when tmux keeps that session's path as `~/code/web`,
+/// and picking the folder goes to that session (the outcome names it and proposes no new name).
+#[test]
+fn the_filters_folder_rows_mark_a_folder_whose_session_tmux_keeps_with_a_tilde() {
+    let home = home_with_tree();
+    let cfg = config(false, &[home.path().join("code")]);
+    let snap = Snapshot {
+        spaces: vec![SpaceRow {
+            session_id: "$1".to_string(),
+            session_name: "mine".to_string(),
+            session_path: PathBuf::from("~/code/web"),
+            ..SpaceRow::default()
+        }],
+        ..Snapshot::default()
+    };
+    let tag_of = |list: &[Project]| {
+        list.iter()
+            .find(|p| p.path == "~/code/web")
+            .expect("the folder is listed")
+            .tag
+    };
+
+    let list = projects("", &snap, &cfg, home.path(), &[], 8);
+    assert_eq!(tag_of(&list), Some(Tag::Running));
+    let mut list = projects("", &Snapshot::default(), &cfg, home.path(), &[], 8);
+    assert_eq!(tag_of(&list), Some(Tag::ProjectDir));
+    retag(&mut list, &snap, &cfg, home.path(), &[]);
+    assert_eq!(tag_of(&list), Some(Tag::Running));
+
+    let caps = OfferedCaps {
+        zoxide: 8,
+        projects: 8,
+    };
+    let rows = offered(&snap, &cfg, home.path(), &[], caps).rows;
+    let row = rows
+        .iter()
+        .find(|row| row.name == "~/code/web")
+        .expect("the folder is offered");
+    assert_eq!(
+        (row.kind, row.session.as_deref()),
+        ("session", Some("mine"))
+    );
+
+    let mut picker = ProjectPicker::new(&cfg, home.path());
+    type_str(&mut picker, "~/code/web");
+    picker.refresh(&snap, &cfg, home.path(), &[]);
+    let outcome = picker.outcome.clone().expect("an outcome");
+    assert_eq!(
+        (outcome.running.as_deref(), outcome.name),
+        (Some("mine"), None)
+    );
+}
+
 /// A session of studio, a machine of the list, at `path`.
 fn studio_session(name: &str, path: PathBuf) -> SpaceRow {
     SpaceRow {

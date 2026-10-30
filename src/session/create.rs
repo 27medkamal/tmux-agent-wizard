@@ -2372,6 +2372,29 @@ wait
         assert_eq!((proposed.name.as_str(), proposed.collision), ("api", None));
     }
 
+    /// `$HOME` itself a symlink (`link` for `real`): a session tmux keeps as `~/x` and the folder asked for by
+    /// its real path or through the link are one folder, found as running and no clash for the name.
+    #[test]
+    fn a_symlinked_home_finds_a_tilde_session_by_either_spelling_of_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(tmp.path()).unwrap().join("real");
+        std::fs::create_dir_all(real.join("x")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let sessions = vec![session("mine", "~/x")];
+        for asked in [real.join("x"), link.join("x")] {
+            let found = find_running(&sessions, &asked, &link);
+            assert_eq!(
+                found.map(|s| s.session_name.as_str()),
+                Some("mine"),
+                "{asked:?}"
+            );
+            let tilde_path = naming::tilde(&asked, &link);
+            let existing = existing_from_sessions(&sessions, &link, &asked, &tilde_path);
+            assert_eq!(existing[0].path, tilde_path, "{asked:?}");
+        }
+    }
+
     #[test]
     fn existing_from_sessions_feeds_the_collision_suffix_logic() {
         let home = Path::new("/Users/x");

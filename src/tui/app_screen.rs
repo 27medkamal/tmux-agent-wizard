@@ -4413,6 +4413,45 @@ mod tests {
         assert_eq!(app.toast.as_ref().map(|(words, _)| words.as_str()), None);
     }
 
+    /// A landing that fails before going in (`n` on a folder that went) says why at once and hands nothing
+    /// over: the screen is never lent and no client is started, so nothing waits for a way back.
+    /// Mutation: the `Err(words)` arm of `perform` goes in anyway.
+    #[test]
+    fn a_landing_that_fails_before_going_in_says_so_at_once_and_lends_nothing() {
+        use crate::cli::test_support::{Stub, calls, stub_tmux};
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, log) = stub_tmux(dir.path(), &Stub::default());
+        let paths = paths_in(dir.path());
+        let cfg = Config::default();
+        let theme = theme::resolve(&cfg.theme.name, &cfg.theme.custom).theme;
+        let mut app = App::new(&cfg, theme, String::new(), Snapshot::default());
+        let mut feed = feed_over(&tmux, &cfg, &paths);
+        let mut screen = Seen::new(&log);
+        let action = actions::Action::OpenProject {
+            path: dir.path().join("gone").display().to_string(),
+        };
+
+        feed.perform(
+            Path::new("/nonexistent/taw"),
+            &mut app,
+            &mut screen,
+            &action,
+        )
+        .unwrap();
+
+        let events = screen.events();
+        assert!(
+            app.live_toast().is_some_and(|words| !words.is_empty()),
+            "no failure said: {events:?}"
+        );
+        assert!(!events.iter().any(|event| event == "away"), "{events:?}");
+        assert!(
+            !calls(&log).iter().any(|call| call[0] == "attach-session"),
+            "{:?}",
+            calls(&log)
+        );
+    }
+
     /// A session that went between the landing and the attach: Back, which came for its pane, forgets the
     /// pane (the next Back ends the app); a landing that is not Back's leaves it.
     #[test]

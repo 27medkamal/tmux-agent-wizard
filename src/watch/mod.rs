@@ -1029,6 +1029,21 @@ pub fn mark_seen_then(
     Ok(())
 }
 
+/// How `update`'s seen mark is written: `(with the state, alone)`. The mark of a change goes with the
+/// state it belongs to, in the same invocation and under the same condition, so a `taw seen` never
+/// lands between them. A mark with no state to go with it, and herdr's completion reset's mark
+/// ([`state::Update::reset`]), which belongs to no change, go alone after the state: a report that
+/// makes the state's write skip must not take the reset's mark with it, since nothing else writes it
+/// again (the reset is taken once).
+fn marks(update: &state::Update) -> (Option<bool>, Option<bool>) {
+    let no_state = update.state.is_none() && update.complete.is_none();
+    if update.seen_from_reset || no_state {
+        (None, update.seen)
+    } else {
+        (update.seen, None)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The loop
 // ---------------------------------------------------------------------------
@@ -2003,6 +2018,7 @@ impl Watcher<'_> {
         // Before anything that makes the pane an agent's (`@agent_kind` is what the popup
         // and the CLI take for one), so a reader that sees the agent sees where it runs.
         self.sync_container(update, observation)?;
+        let (with_state, alone) = marks(update);
         if let Some((to, rule)) = &update.state {
             // What the agent leaves with, before the state that says it has left: a wait that sees
             // the new state sees the status it left with too.
@@ -2021,7 +2037,7 @@ impl Watcher<'_> {
                     MANIFEST_SOURCE,
                     unix_seconds(),
                     &observation.report_stamp,
-                    update.seen,
+                    with_state,
                 )? {
                     info!(
                         "pane {}: an agent reported in it since it was read; what the last one left \
@@ -2037,12 +2053,12 @@ impl Watcher<'_> {
                     rule.as_deref(),
                     MANIFEST_SOURCE,
                     unix_seconds(),
-                    update.seen,
+                    with_state,
                 )?;
             }
         }
         if let Some((over, to)) = update.complete {
-            store::write_state_over(self.t, self.pane, over, to, unix_seconds(), update.seen)?;
+            store::write_state_over(self.t, self.pane, over, to, unix_seconds(), with_state)?;
             debug!(
                 "pane {}: {to} written over the reported {over}, its hook still the source",
                 self.pane
@@ -2106,12 +2122,9 @@ impl Watcher<'_> {
                 o.prev.name.as_deref().unwrap_or_default()
             );
         }
-        // A mark with no state to go with it (a report the watcher only took in, or herdr's reset):
-        // written alone, as it always was.
-        if let Some(seen) = update
-            .seen
-            .filter(|_| update.state.is_none() && update.complete.is_none())
-        {
+        // A mark with no state to go with it (a report the watcher only took in), or herdr's reset's:
+        // written alone, after the state.
+        if let Some(seen) = alone {
             store::set_seen(self.t, self.pane, seen)?;
         }
         match &update.acquiring {
@@ -3467,6 +3480,46 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// herdr's completion reset marks a pane seen after a session change or another agent, and the
+    /// read takes the reset once. Its mark is written alone, after the state: written with a state
+    /// under that state's condition, a report that landed between the read and the write made the
+    /// write skip and took the mark with it, and no later read wrote it again. The mark of a change
+    /// still goes with its state.
+    #[test]
+    fn the_reset_mark_is_written_alone_so_a_report_that_skips_the_state_write_keeps_it() {
+        let prev = store::AgentRecord {
+            kind: Some("opencode".to_string()),
+            state: Some(AgentState::Blocked),
+            ..store::AgentRecord::default()
+        };
+        let reported = state::Update {
+            complete: Some((AgentState::Blocked, AgentState::Blocked)),
+            ..state::Update::default()
+        }
+        .reset(&prev);
+        assert_eq!(reported.seen, Some(true), "the reset marks the pane seen");
+        assert_eq!(marks(&reported), (None, Some(true)), "a reported state");
+        let decided = state::Update {
+            state: Some((AgentState::Unknown, None)),
+            ..state::Update::default()
+        }
+        .reset(&prev);
+        assert_eq!(marks(&decided), (None, Some(true)), "a decided state");
+
+        let done = state::Update {
+            complete: Some((AgentState::Idle, AgentState::Done)),
+            seen: Some(false),
+            ..state::Update::default()
+        }
+        .reset(&prev);
+        assert_eq!(marks(&done), (Some(false), None), "the mark of a change");
+        let alone = state::Update {
+            seen: Some(true),
+            ..state::Update::default()
+        };
+        assert_eq!(marks(&alone), (None, Some(true)), "a mark with no state");
+    }
 
     #[test]
     fn default_timing_is_herdrs_300ms_500ms_100ms_5s() {

@@ -1776,6 +1776,10 @@ pub struct Update {
     pub release_identity: bool,
     /// `@agent_seen` (see [`seen_written`]).
     pub seen: Option<bool>,
+    /// Whether `seen` is herdr's completion reset's mark ([`Update::reset`]) rather than the mark of
+    /// the change: it is written on its own, outside the condition the state is written under, so a
+    /// report that makes the state's write skip does not take it with it.
+    pub seen_from_reset: bool,
     /// `@agent_acquiring` set or taken off: whether the agent is being taken, or since when, changed
     /// at this read (step 11 of [`decide`], [`Update::finish`]).
     pub acquiring: Option<MarkWrite>,
@@ -1918,6 +1922,7 @@ impl Update {
         let agent = prev.kind.is_some() || prev.state.is_some();
         if agent && !self.clear && self.seen.is_none() && !prev.seen {
             self.seen = Some(true);
+            self.seen_from_reset = true;
         }
         self
     }

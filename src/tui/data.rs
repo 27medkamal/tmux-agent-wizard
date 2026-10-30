@@ -526,9 +526,12 @@ fn attached_last(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
 /// `{"context": …}` value resolves against, as public ids.
 ///
 /// `current_pane` is the pane the popup was opened from, which is exactly what herdr
-/// means by the presented workspace. When there is none, or it names a pane that has
-/// gone, the first attached session stands in; on a server with one client, which is the
-/// normal case, that is the same answer.
+/// means by the presented workspace: the pane's session (the first listed of its group, a
+/// pane being listed once per session of a group) and its window. When there is none, or it
+/// names a pane that has gone, the session a client attached to last stands in, with its
+/// active window; on a server with one client, which is the normal case, that is the same
+/// answer. A read that asked the popup's own client takes this over in `build_with`
+/// ([`context_in`]), as the client's session is the one the popup is in.
 fn current_context(
     panes: &[PaneInfo],
     sessions: &[SessionInfo],
@@ -547,6 +550,35 @@ fn current_context(
         },
         None => agent_view::Current::default(),
     }
+}
+
+/// The Agents view's context for the popup in `session`, the one its client says it is in: the window of the
+/// popup's own pane when that pane is listed in `session` (windows are shared in a group, so the tab is the same
+/// one the pane's first listed session names), else `session`'s active window. `None` when `session` is not
+/// listed, and the context stays as [`current_context`] gave it.
+fn context_in(
+    panes: &[PaneInfo],
+    sessions: &[SessionInfo],
+    session: &str,
+    current_pane: Option<&str>,
+) -> Option<agent_view::Current> {
+    let window = current_pane
+        .and_then(|id| {
+            panes
+                .iter()
+                .find(|p| p.pane_id == id && p.session_id == session)
+        })
+        .map(|p| p.window_id.clone())
+        .or_else(|| {
+            sessions
+                .iter()
+                .find(|s| s.session_id == session)
+                .map(|s| s.active_window_id.clone())
+        })?;
+    Some(agent_view::Current {
+        workspace_id: Some(ids::workspace_id(session)),
+        tab_id: Some(ids::tab_id(session, &window)),
+    })
 }
 
 /// True when any configured row (either panel, including `rows_by_agent`) uses a
@@ -670,6 +702,11 @@ fn build_with(
             cfg.theme.auto_switch,
         );
         if let Some(here) = read.current_session {
+            // The Agents view's context is the popup's place too: in a group it must name the client's session,
+            // not the one the pane is listed under first, so the popup's `*` and the view agree.
+            if let Some(context) = context_in(&panes, &sessions, &here, origin) {
+                snapshot.current = context;
+            }
             snapshot.previous_session = previous_session(&sessions, Some(here.as_str()));
             snapshot.current_session = Some(here);
         }
@@ -1393,6 +1430,29 @@ mod tests {
             snap.current_session.as_deref(),
             Some(docs.session_id.as_str())
         );
+    }
+
+    #[test]
+    fn the_context_in_the_clients_session_uses_the_active_window_when_the_pane_is_not_there() {
+        let mut docs = session("docs", 0);
+        let mut notes = session("notes", 0);
+        docs.active_window_id = "@1".to_string();
+        notes.active_window_id = "@2".to_string();
+        let panes = [pane("docs", 0, 0, None), pane("notes", 3, 0, None)];
+        let sessions = [docs.clone(), notes.clone()];
+        let own = panes[0].pane_id.as_str();
+        // The pane is in the client's session: its own window.
+        let here = context_in(&panes, &sessions, &docs.session_id, Some(own)).unwrap();
+        assert_eq!(here.tab_id, Some(ids::tab_id(&docs.session_id, "@0")));
+        // The pane is in another session: the client's session's active window.
+        let there = context_in(&panes, &sessions, &notes.session_id, Some(own)).unwrap();
+        assert_eq!(
+            there.workspace_id,
+            Some(ids::workspace_id(&notes.session_id))
+        );
+        assert_eq!(there.tab_id, Some(ids::tab_id(&notes.session_id, "@2")));
+        // A session that is not listed changes nothing.
+        assert!(context_in(&panes, &sessions, "$99", Some(own)).is_none());
     }
 
     #[test]

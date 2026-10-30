@@ -17,7 +17,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use taw::config::{AgentPanelSort, Config, Depth, Layout};
 use taw::paths::Paths;
 use taw::store::{self, AgentState};
-use taw::tmux::Tmux;
+use taw::tmux::{Tmux, ids};
 use taw::tui::app::App;
 use taw::tui::data::{self, GitWorker};
 use taw::tui::theme;
@@ -892,6 +892,22 @@ fn in_a_group_the_current_session_is_the_clients_not_the_panes_first_listed() {
     let by_hand = data::build(t, &cfg, &git, Some(&panes[0].pane_id), None).unwrap();
 
     assert_eq!(by_name.current_session, Some(id_of("group-b")));
+    // The Agents view's context agrees with the popup's `*`: the client's session, and the window the pane is in
+    // (windows are shared in a group), where the pane's first listed session would have named group-a.
+    let group_b = id_of("group-b");
+    assert_eq!(
+        by_name.current.workspace_id,
+        Some(ids::workspace_id(&group_b))
+    );
+    assert_eq!(
+        by_name.current.tab_id,
+        Some(ids::tab_id(&group_b, &panes[0].window_id))
+    );
+    assert_ne!(
+        by_name.current.workspace_id,
+        Some(ids::workspace_id(&panes[0].session_id)),
+        "the pane is listed first under group-a, which is not the session the client is in"
+    );
     // The session to go back to keeps its rule against the client's session: group-b is the only one ever
     // attached and the current one, so there is none, where the pane's first session would have made it group-b.
     assert_eq!(by_name.previous_session, None);
@@ -900,6 +916,7 @@ fn in_a_group_the_current_session_is_the_clients_not_the_panes_first_listed() {
         Some(id_of("group-b")),
         "a `taw ui` typed in the pane asks the client it picks"
     );
+    assert_eq!(by_hand.current.workspace_id, by_name.current.workspace_id);
 }
 
 /// A session a real client attached to carries the time tmux says it was attached at (`#{session_last_attached}`),

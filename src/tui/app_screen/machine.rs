@@ -306,6 +306,13 @@ impl Feed<'_> {
         } else {
             Went::Attached
         };
+        // The app went in: an answer still on its way about the session it went into (an `n` there) says nothing
+        // when it comes, since the person has been in that session since.
+        if failure.is_none()
+            && let Some(session) = session_name_of(&app.snap, &namespaced(name, target))
+        {
+            self.remote.went_into(name, &session);
+        }
         // A line that says where to go next is acted on at once, with the list not drawn.
         if failure.is_none()
             && let Some(left) = line.as_ref()
@@ -394,6 +401,20 @@ impl Feed<'_> {
             } => read_opened(name, code, signal, &stdout).map_err(Stop::Said),
         }
     }
+}
+
+/// The name of the session that `id` (a session's or a pane's id in the app's names, `studio:$4`, `studio:%16`) is
+/// or is in, as the list has it. `None` for an id the list does not have.
+fn session_name_of(snap: &crate::tui::data::Snapshot, id: &str) -> Option<String> {
+    let session = snap
+        .panes
+        .iter()
+        .find(|pane| pane.pane_id == id)
+        .map_or(id, |pane| pane.session_id.as_str());
+    snap.spaces
+        .iter()
+        .find(|space| space.session_id == session)
+        .map(|space| space.session_name.clone())
 }
 
 /// Why an attach of `name` ended badly, in words: [`words::attach_ended`] for what the ssh ended with, and the
@@ -1316,7 +1337,9 @@ mod tests {
                 "{:?}",
                 calls[1]
             );
-            assert_eq!(toast_of(&app).as_deref(), Some(note.as_str()));
+            // The worktree's note was about getting there: the app went in, so it is not said on the way back.
+            assert!(!note.is_empty());
+            assert_eq!(toast_of(&app).as_deref(), None);
         }
     }
 

@@ -425,6 +425,9 @@ struct Pending {
     /// For a group close: the session's name in the list, and how many sessions the group has (its own
     /// included), as they were when the key was pressed: the toast of the close says them.
     group: Option<(String, usize)>,
+    /// The sessions of the machine (by name) the app went into while the verb was in flight: an answer that
+    /// names one of them is about getting there, and the person has been in it since, so it says nothing.
+    entered: Vec<String>,
 }
 
 /// The verbs sent to machines and what each was for, over the worker that runs them.
@@ -447,12 +450,23 @@ pub(super) struct Awaiting {
     /// The row the cursor was on when `n` was pressed ([`App::row_identity`]): the wait ends when it leaves it.
     at: Option<String>,
     pub(super) since: Instant,
+    /// The toast that said the session was made: it is taken down when the app goes in, so that it is not
+    /// there when the app comes back.
+    said: String,
 }
 
 impl Rows {
     /// Whether a verb is in flight for `machine`.
     pub(super) fn busy(&self, machine: &str) -> bool {
         self.worker.busy(machine)
+    }
+
+    /// The app went into the session called `session` on `machine`: the answer of a verb in flight there that
+    /// names it (an `n` whose session was gone into by its row before the answer came) says nothing.
+    pub(super) fn went_into(&mut self, machine: &str, session: &str) {
+        if let Some(sent) = self.pending.get_mut(machine) {
+            sent.entered.push(session.to_string());
+        }
     }
 
     /// Sends `action` (as the app made it) on `command` to `machine`, which is the one the row belongs to,
@@ -510,6 +524,7 @@ impl Rows {
                 action: action.clone(),
                 row: app.row_identity(),
                 group,
+                entered: Vec::new(),
             },
         );
     }
@@ -540,8 +555,12 @@ impl Rows {
                     if matches!(sent.action, Action::NewRemoteSession { .. }) =>
                 {
                     match crate::machine::actions::session_opened(&done.stdout) {
+                        // The app went into that session while the answer was on its way: nothing about
+                        // getting there is said when it is back, and it is not gone into again.
+                        Some((name, ..)) if sent.entered.contains(&name) => {}
                         Some((name, created, dir)) => {
-                            app.toast(words::session_made(machine, &name, &dir, created));
+                            let said = words::session_made(machine, &name, &dir, created);
+                            app.toast(said.clone());
                             if !app.overlay.is_open()
                                 && cursor_is_where_n_was_pressed(app, &sent.row, machine, &name)
                             {
@@ -550,6 +569,7 @@ impl Rows {
                                     name,
                                     at: sent.row.clone(),
                                     since: Instant::now(),
+                                    said,
                                 });
                             }
                         }
@@ -675,6 +695,7 @@ impl Rows {
     /// as it was.
     fn go_in_to_awaited(&mut self, app: &mut App) -> Option<Route> {
         let waiting = self.awaiting.as_ref()?;
+        let said = waiting.said.clone();
         let is_awaited = |space: &crate::tui::data::SpaceRow| {
             is_session_of(app, space, &waiting.machine, &waiting.name)
         };
@@ -702,7 +723,13 @@ impl Rows {
                 .find(|space| space.session_id == id)
                 .and_then(|space| space.active_pane_id.clone())
         };
-        super::machine::route(&Action::SwitchWorkspace { session }, active_pane_of)
+        let route = super::machine::route(&Action::SwitchWorkspace { session }, active_pane_of);
+        // Going in: the toast that said the session was made is about getting there, and is not on the list when
+        // the app comes back (a toast put up since is another's, and stays).
+        if route.is_some() && app.toast.as_ref().is_some_and(|(words, _)| *words == said) {
+            app.toast = None;
+        }
+        route
     }
 }
 
@@ -2601,15 +2628,8 @@ mod rows_tests {
             ["open", "--json", "--no-switch", "--", "-odd"],
             "sent once"
         );
-        assert_eq!(
-            toast_of(&app),
-            Some(words::session_made(
-                "studio",
-                &name,
-                "/home/studio/code/garden",
-                true
-            ))
-        );
+        // Going in takes the toast down: it was about getting there, and is not there when the app is back.
+        assert_eq!(toast_of(&app), None);
         assert_eq!(routes.len(), 1, "{routes:?}");
         assert!(
             matches!(&routes[0], Route::Attach { machine, target, .. } if machine == "studio" && target == "$4"),
@@ -2620,9 +2640,11 @@ mod rows_tests {
             matches!(app.current(), Some(Row::Session(s)) if app.snap.spaces[*s].session_id == "studio:$4")
         );
         drop(guard);
-        // Already there says so.
+        // Already there says so, and with the cursor moved off before the answer nothing is gone in to: the toast
+        // stays.
         let _again = rig.fake(&opened.replace("true", "false"), 0, false);
         send(&mut feed, &mut app, &action);
+        move_off(&mut app);
         let _ = answered(&mut feed, &mut app);
         assert_eq!(
             toast_of(&app),
@@ -2633,6 +2655,63 @@ mod rows_tests {
                 false
             ))
         );
+    }
+
+    /// The app went into the session `n` made before the answer came (its row showed through a list read and Enter
+    /// went in): the answer says nothing on the way back and goes in nowhere. An answer naming a session the app
+    /// did not go into is said as before.
+    /// Mutation: `settle` drops the `sent.entered.contains(&name)` arm.
+    #[test]
+    fn an_answer_about_the_session_the_app_went_into_says_nothing_on_the_way_back() {
+        let rig = Rig::new(None);
+        let (mut feed, mut app) = (rig.feed(), rig.app());
+        let name = app
+            .snap
+            .spaces
+            .iter()
+            .find(|s| s.session_id == "studio:$4")
+            .unwrap()
+            .session_name
+            .clone();
+        let opened = OPENED.replace(r#""session":"garden""#, &format!(r#""session":"{name}""#));
+        let action = Action::NewRemoteSession {
+            machine: "studio".into(),
+            term: "x".into(),
+            exact: false,
+        };
+        // Another session gone into meanwhile, with the cursor off the row: the answer is said.
+        let guard = rig.fake(&opened, 0, false);
+        select(&mut app, "studio:$4");
+        send(&mut feed, &mut app, &action);
+        move_off(&mut app);
+        feed.remote.went_into("studio", "somewhere-else");
+        let _ = answered(&mut feed, &mut app);
+        assert_eq!(
+            toast_of(&app),
+            Some(words::session_made(
+                "studio",
+                &name,
+                "/home/studio/code/garden",
+                true
+            ))
+        );
+        drop(guard);
+        app.toast = None;
+        // The session it names gone into meanwhile, with the cursor on its row (where the app would go in to
+        // it): nothing is said and nothing is gone in to.
+        let _again = rig.fake(&opened, 0, false);
+        select(&mut app, "studio:$4");
+        send(&mut feed, &mut app, &action);
+        feed.remote.went_into("studio", &name);
+        let routes = answered(&mut feed, &mut app);
+        assert_eq!(
+            rig.sent(),
+            ["open", "--json", "--no-switch", "--", "x"].repeat(2),
+            "both sent"
+        );
+        assert_eq!(toast_of(&app), None);
+        assert!(routes.is_empty(), "{routes:?}");
+        assert!(feed.remote.awaiting.is_none());
     }
 
     /// A row that never shows leaves nothing selected after the wait and nothing hangs.

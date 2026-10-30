@@ -2146,14 +2146,15 @@ fn ending(supervisor: libc::pid_t) -> impl FnOnce() -> bool {
     move || signalled() || gone_from(supervisor, unsafe { libc::getppid() })
 }
 
-/// What the app says when it is back from an attach: the popup's note for the landing (a name that had to
-/// change, `created worktree X`), and why the attach ended badly, when it did. A note in front of a failure
-/// reads as the popup's does: `note (reason)`.
+/// What the app says when it is back from an attach: why the attach ended badly, when it did, with the
+/// popup's note for the landing (a name that had to change, `created worktree X`) in front of it, as the popup's
+/// failed switch says it: `note (reason)`. An attach that went in says nothing of getting there: the note was
+/// about going in, and the person has been in the session since, as the popup says nothing once it switched.
 fn back_words(note: Option<&str>, failure: Option<&str>) -> Option<String> {
     match (note, failure) {
         (Some(note), Some(why)) => Some(format!("{note} ({why})")),
-        (Some(words), None) | (None, Some(words)) => Some(words.to_string()),
-        (None, None) => None,
+        (None, Some(words)) => Some(words.to_string()),
+        (_, None) => None,
     }
 }
 
@@ -4374,15 +4375,13 @@ mod tests {
         assert_eq!(words(None, None), None);
     }
 
-    /// Back from an attach the app says the popup's note for the landing, and with a failed attach the note
-    /// goes in front of the reason as the popup's does.
+    /// Back from an attach that went in the app says nothing of the landing's note (it was about going in); with
+    /// a failed attach the note goes in front of the reason as the popup's does.
+    /// Mutation: `back_words` says the note again when the attach went in (`(Some(words), None)`).
     #[test]
-    fn coming_back_the_app_says_the_note_of_the_landing() {
+    fn coming_back_from_an_attach_that_went_in_says_no_note() {
         assert_eq!(back_words(None, None), None);
-        assert_eq!(
-            back_words(Some("created worktree x"), None).as_deref(),
-            Some("created worktree x")
-        );
+        assert_eq!(back_words(Some("created worktree x"), None), None);
         assert_eq!(
             back_words(None, Some("tmux ended the attach with exit status: 1")).as_deref(),
             Some("tmux ended the attach with exit status: 1")
@@ -4392,7 +4391,7 @@ mod tests {
             Some("created worktree x (that session is gone)")
         );
 
-        // Through go_in: the toast is the landing's note.
+        // Through go_in, with an attach that went in (the stand-in tmux's attach ends with 0): no toast at all.
         use crate::cli::test_support::{Stub, stub_tmux};
         let dir = tempfile::tempdir().unwrap();
         let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
@@ -4411,10 +4410,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            app.toast.as_ref().map(|(words, _)| words.as_str()),
-            Some("created worktree x")
-        );
+        assert_eq!(app.toast.as_ref().map(|(words, _)| words.as_str()), None);
     }
 
     /// A session that went between the landing and the attach: Back, which came for its pane, forgets the

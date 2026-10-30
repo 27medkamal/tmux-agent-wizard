@@ -1210,6 +1210,23 @@ fn reads_of(thread: std::thread::ThreadId) -> usize {
         .map_or(0, |(_, count)| *count)
 }
 
+/// Feeds the watcher on `thread` output through `writer` until it has read its pane twice more: a
+/// read under way when this is called may have read the pane before it, and the second began after.
+fn read_twice_more(writer: &mut std::io::PipeWriter, thread: std::thread::ThreadId) {
+    let from = reads_of(thread);
+    let deadline = Instant::now() + SETTLE;
+    while reads_of(thread) < from + 2 && Instant::now() < deadline {
+        let _ = writer.write_all(b".");
+        let _ = writer.flush();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        reads_of(thread) >= from + 2,
+        "the watcher did not read the pane twice: {} reads, from {from}",
+        reads_of(thread)
+    );
+}
+
 /// A pane whose agent reports its own state, as OpenCode does, read by a watcher in this process.
 ///
 /// A program that prints nothing stands in for the agent in front of the pane's shell (an agent no
@@ -1228,6 +1245,8 @@ struct Reporting {
     toasts: PathBuf,
     writer: Option<std::io::PipeWriter>,
     watcher: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+    /// The watcher's thread, which its reads are counted by ([`reads_of`]).
+    thread: std::thread::ThreadId,
     /// The user's terminal, when they are looking at the pane.
     _client: Option<Client>,
     /// The file the watcher's failing `tmux` writes when it has failed its one write, when it has one.
@@ -1325,6 +1344,7 @@ impl Reporting {
             toasts,
             writer: Some(writer),
             watcher: Some(watcher),
+            thread,
             _client: client,
             failed,
             _notifier: notifier,
@@ -1505,8 +1525,15 @@ fn an_agent_whose_integration_reports_its_state_fires_the_agent_hooks_and_the_no
     assert_eq!(rig.option("@agent_source"), "hook:integration:opencode");
     assert_eq!(rig.option("@agent_seen"), "0");
 
-    // The user looks: `done` goes back to `idle`, which nobody reported, and nothing more fires.
-    watch::mark_seen(&rig.server.0, &rig.cfg, &rig.paths, &rig.pane).unwrap();
+    // The user looks: `done` goes back to `idle`, which nobody reported, and nothing more fires. Not
+    // even when the watcher reads the pane after each write `taw seen` makes, as a busy one can while
+    // it runs: no read finds the pane half marked, seen and still `done`, which it would take for a
+    // change of its own and announce.
+    let (writer, thread) = (rig.writer.as_mut().unwrap(), rig.thread);
+    watch::mark_seen_then(&rig.server.0, &rig.cfg, &rig.paths, &rig.pane, &mut || {
+        read_twice_more(writer, thread)
+    })
+    .unwrap();
     assert_eq!(rig.option("@agent_state"), "idle");
     rig.expect_heard(&heard);
 

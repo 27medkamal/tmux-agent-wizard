@@ -263,6 +263,37 @@ pub fn write_state_with_kind(
         .with_context(|| format!("writing agent state for pane '{pane}'"))
 }
 
+/// `taw seen` on a pane whose state moves when it is looked at (`done` back to `idle`): the state,
+/// with its rule and source, and `@agent_seen = 1`, in one invocation. Written apart, a reader
+/// between the two found the pane seen and still `done`, and the watcher took the `idle` it then
+/// decided for a change of its own and announced it.
+pub fn write_seen_state(
+    t: &Tmux,
+    pane: &str,
+    state: AgentState,
+    rule: Option<&str>,
+    source: &str,
+    now: u64,
+) -> anyhow::Result<()> {
+    let mut commands = Commands::default();
+    commands.add_state(
+        pane,
+        &StateWrite {
+            kind: None,
+            state,
+            rule,
+            source,
+            now,
+            since: Since::Always,
+        },
+    );
+    commands.set(pane, "@agent_seen", "1");
+    commands
+        .run(t)
+        .map(|_| ())
+        .with_context(|| format!("writing the seen state for pane '{pane}'"))
+}
+
 /// Writes `to` over the state `over` that an agent's own report left on the pane, and only while
 /// the pane still holds `over`: the state and its since, in one invocation, with the report's
 /// source and kind left as they are. The check is tmux's (`if-shell -F`), a step of the same

@@ -7361,6 +7361,18 @@ fn watch_attach_status_detach_and_seen() {
     let during = f.ok(&["watch", "status"], "cli:watch:status", "watch_status");
     assert_eq!(during["watched"], 1, "{during}");
     assert_eq!(during["panes"][0]["piped"], true, "{during}");
+    // The watcher the pipe started, which publishes its pid once it runs.
+    assert!(
+        common::wait_for(
+            || !f.pane_option(&pane, "@agent_watch_pid").is_empty(),
+            std::time::Duration::from_secs(20)
+        ),
+        "the watcher never published its pid"
+    );
+    let watcher: u32 = f
+        .pane_option(&pane, "@agent_watch_pid")
+        .parse()
+        .expect("a pid in @agent_watch_pid");
 
     // NOTE: re-attaching an already-watched pane is deliberately *not* asserted here.
     // `watch::attach` uses `pipe-pane -o`, which tmux treats as a toggle: on a pane that
@@ -7373,6 +7385,17 @@ fn watch_attach_status_detach_and_seen() {
     let after = f.ok(&["watch", "status"], "cli:watch:status", "watch_status");
     assert_eq!(after["watched"], 0, "{after}");
     assert_eq!(after["panes"][0]["piped"], false, "{after}");
+    // `watch detach` closes the pipe and returns; the watcher ends when it reads the end of it, and
+    // until then a report's nudge reaches it and it reads the pane once more. That read finds a
+    // reported `claude` with only a shell in front, an agent that has left, and clears the record the
+    // `seen` below marks. So the seen part waits for the watcher to be gone.
+    assert!(
+        common::wait_for(
+            || !common::owned::alive(watcher),
+            std::time::Duration::from_secs(20)
+        ),
+        "the watcher {watcher} still runs after `watch detach`"
+    );
 
     // `seen` clears the `done`-vs-`idle` distinction for a pane that has an agent.
     f.ok(

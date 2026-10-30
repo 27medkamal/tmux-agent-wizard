@@ -3636,16 +3636,7 @@ fn the_matched_characters_of_a_header_and_of_the_empty_row_are_lit_where_they_ar
         lit_from(&app, &buf, find(&buf, "\u{25cf} pi"), 0),
         "answering"
     );
-    // A match in a clause the line cuts away lights nothing.
-    let mut app = typed(&cfg, five_and_two("idle", false), "trying");
-    let buf = draw(&mut app);
-    let y = find(&buf, "\u{25cf} pi");
-    let drawn = if line(&buf, y).contains("trying") {
-        "trying"
-    } else {
-        ""
-    };
-    assert_eq!(lit_from(&app, &buf, y, 0), drawn);
+    // A match in a clause the line cuts away: the test after the next pins both widths.
 }
 
 #[test]
@@ -3683,6 +3674,8 @@ fn enter_on_a_header_goes_into_the_machines_session_used_last_or_starts_one() {
         .rposition(|s| s.machine.is_none())
         .unwrap();
     snap.spaces[last].last_attached = 1_700_000_300;
+    // A list with no session of its own, as the app's: the popup's own session is the next test's.
+    snap.current_session = None;
     let mine = snap.spaces[last].session_id.clone();
     let first = snap
         .spaces
@@ -3791,6 +3784,8 @@ fn the_preview_on_a_header_is_the_one_of_the_session_enter_goes_into() {
         .rposition(|s| s.machine.is_none())
         .unwrap();
     snap.spaces[last].last_attached = 1_700_000_300;
+    // A list with no session of its own, as the app's: the popup's own session is the next test's.
+    snap.current_session = None;
     let first = snap
         .spaces
         .iter()
@@ -3844,33 +3839,188 @@ fn enter_on_an_away_machines_header_refuses_as_enter_on_its_session_row_does() {
     }
 }
 
-/// This machine's header in the popup passes over the session the popup was opened from, as `prefix + L`
-/// does: Enter there and its preview go to the session used before it. The app, which has no session of its
-/// own, goes into the session used last.
+/// This machine's header in the popup is the session the popup's own client is in now, though another
+/// client attached a session later: Enter there and its preview are those of that session's row. The app,
+/// attached to nothing, goes into the session attached last.
 #[test]
-fn enter_on_this_machines_header_in_the_popup_goes_into_the_session_used_before_the_popups_own() {
+fn enter_on_this_machines_header_in_the_popup_goes_into_the_popups_own_session_and_in_the_app_the_last()
+ {
     use crate::tui::actions::Action;
     let cfg = depth_all();
     let mut snap = five_and_two("idle", true);
     let locals: Vec<usize> = (0..snap.spaces.len())
         .filter(|&s| snap.spaces[s].machine.is_none())
         .collect();
-    let (here, before) = (locals[0], locals[1]);
-    snap.spaces[here].last_attached = 1_700_000_300;
-    snap.spaces[before].last_attached = 1_700_000_200;
+    let (here, later) = (locals[0], locals[1]);
+    snap.spaces[here].last_attached = 1_700_000_200;
+    snap.spaces[later].last_attached = 1_700_000_300;
     snap.current_session = Some(snap.spaces[here].session_id.clone());
-    let id = |s: usize| snap.spaces[s].session_id.clone();
-    for (app_mode, goes) in [(false, before), (true, here)] {
+    let enter_on = |app_mode: bool, row: Row| {
         let mut app = app_over(&cfg, snap.clone());
         if app_mode {
             app.enter_app_mode(None, None);
         }
-        app.sel = header_at(&app, None).unwrap();
-        assert_eq!(app.previewed(), Some(Row::Session(goes)), "app {app_mode}");
+        app.sel = app
+            .rows
+            .rows
+            .iter()
+            .position(|r| *r == row)
+            .expect("the row");
+        let previewed = app.previewed();
+        let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        (previewed, action, app.quit)
+    };
+    let popup = enter_on(false, Row::Machine(None));
+    assert_eq!(popup.0, Some(Row::Session(here)), "the popup's preview");
+    let on_row = enter_on(false, Row::Session(here));
+    assert_eq!(
+        (popup.1, popup.2),
+        (on_row.1, on_row.2),
+        "the popup's Enter"
+    );
+    let app = enter_on(true, Row::Machine(None));
+    assert_eq!(app.0, Some(Row::Session(later)), "the app's preview");
+    assert_eq!(
+        app.1,
+        Some(Action::SwitchWorkspace {
+            session: snap.spaces[later].session_id.clone()
+        }),
+        "the app's Enter"
+    );
+}
+
+/// The ruling kept: a machine's header wins a tie with its rows, so typing its name leaves the cursor on it.
+#[test]
+fn typing_a_machines_name_puts_the_cursor_on_its_header_which_wins_a_tie_with_its_rows() {
+    let cfg = searching();
+    let app = typed(&cfg, five_and_two("idle", true), "studio");
+    let header = header_at(&app, Some(0)).expect("studio's header");
+    let score = |at: usize| app.rows.scores[at].as_ref().map(|(score, _)| *score);
+    assert!(score(header).is_some(), "the header matched");
+    assert!(
+        (0..app.rows.rows.len()).any(|at| at != header
+            && matches!(app.rows.rows[at], Row::Session(_) | Row::Pane(_))
+            && score(at) == score(header)),
+        "a row of studio's ties with its header"
+    );
+    assert_eq!(app.current(), Some(&Row::Machine(Some(0))));
+}
+
+fn draw_wide(app: &mut App, width: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, 39)).expect("a test terminal");
+    terminal
+        .draw(|f| view::draw(f, app))
+        .expect("drawing must not fail");
+    terminal.backend().buffer().clone()
+}
+
+/// A match in the clause of pi's words that the header cuts away lights nothing; where it is drawn it lights.
+#[test]
+fn a_match_in_a_clause_the_header_cuts_lights_nothing_and_one_it_draws_lights() {
+    let cfg = searching();
+    let header_at_width = |width: u16| {
+        let mut app = typed(&cfg, five_and_two("idle", false), "trying");
+        let buf = draw_wide(&mut app, width);
+        let y = find(&buf, "\u{25cf} pi");
+        (line(&buf, y), lit_from(&app, &buf, y, 0))
+    };
+    // The list's width depends on the terminal's and on the preview beside it, so each case is looked for
+    // among the widths rather than named: one that draws the clause, and one that has given it up and kept
+    // the first.
+    let find_width = |wanted: &dyn Fn(&str) -> bool| {
+        (30..300)
+            .find(|&width| wanted(&header_at_width(width).0))
+            .expect("such a width")
+    };
+    let width = find_width(&|line| line.contains("trying"));
+    let (drawn, lit) = header_at_width(width);
+    assert_eq!(lit, "trying", "width {width}: {drawn}");
+    let width = find_width(&|line| !line.contains("trying") && line.contains("not answering"));
+    let (cut, lit) = header_at_width(width);
+    assert_eq!(lit, "", "width {width}: {cut}");
+}
+
+/// A refresh that moves a header in the list (studio sends no rows now, so pi's header is higher up) keeps the
+/// cursor on that header.
+#[test]
+fn a_refresh_keeps_the_cursor_on_a_header_that_moved() {
+    let cfg = depth_all();
+    let mut app = app_over(&cfg, five_and_two("idle", true));
+    app.sel = header_at(&app, Some(1)).expect("pi's header");
+    let before = app.sel;
+    let mut pi = view_with("pi", Some(homelab_state()));
+    pi.words = PI_WORDS.to_string();
+    pi.last_seen = Some(NOW - 125_000);
+    app.set_snapshot(merge(snapshot(), &[view_with("studio", None), pi], NOW));
+    assert_ne!(header_at(&app, Some(1)), Some(before), "pi's header moved");
+    assert_eq!(app.current(), Some(&Row::Machine(Some(1))));
+}
+
+/// A right click on the header of a machine with no session offers what a right click on its empty row offers,
+/// and each item does the same there, in the popup and the app.
+#[test]
+fn a_right_click_on_a_header_offers_and_does_what_it_does_on_the_empty_row() {
+    let cfg = depth_all();
+    let offered = |app: &App| match &app.overlay {
+        crate::tui::overlays::Overlay::Menu(menu) => menu
+            .items
+            .iter()
+            .map(|item| (item.key, item.choice))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let right_click = |app_mode: bool, row: &Row| {
+        let mut app = app_over(&cfg, with_a_spare_between());
+        if app_mode {
+            app.enter_app_mode(None, None);
+        }
+        draw(&mut app);
+        let index = app
+            .rows
+            .rows
+            .iter()
+            .position(|r| r == row)
+            .expect("the row");
+        let y = app
+            .hits
+            .tree
+            .rows
+            .iter()
+            .find(|(_, at)| *at == index)
+            .map(|(y, _)| *y)
+            .expect("the row drawn");
+        let action = app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: 5,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        });
+        (app, format!("{action:?}"))
+    };
+    let (header, empty) = (Row::Machine(Some(1)), Row::NoSession(1));
+    for app_mode in [false, true] {
+        let (on_header, said_header) = right_click(app_mode, &header);
+        let (on_empty, said_empty) = right_click(app_mode, &empty);
+        let items = offered(&on_empty);
+        // The clicks land: the same click on this machine's session row opens its menu.
+        let (on_mine, _) = right_click(app_mode, &Row::Session(0));
+        assert!(!offered(&on_mine).is_empty(), "app {app_mode}");
         assert_eq!(
-            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            Some(Action::SwitchWorkspace { session: id(goes) }),
+            (offered(&on_header), said_header, toast_of(&on_header)),
+            (items.clone(), said_empty, toast_of(&on_empty)),
             "app {app_mode}"
         );
+        for key in items.iter().filter_map(|(key, _)| *key) {
+            let pick = |row: &Row| {
+                let (mut app, _) = right_click(app_mode, row);
+                let action = app.on_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+                (
+                    format!("{action:?}"),
+                    toast_of(&app),
+                    std::mem::discriminant(&app.overlay),
+                )
+            };
+            assert_eq!(pick(&header), pick(&empty), "{key}, app {app_mode}");
+        }
     }
 }

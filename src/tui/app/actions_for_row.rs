@@ -299,7 +299,7 @@ impl App<'_> {
             return None;
         }
         // A machine's header goes where Enter on the row it stands for goes ([`App::header_target`]): its
-        // session used last, or its row that starts one. A header with neither (a machine that has sent no
+        // session it stands for, or its row that starts one. A header with neither (a machine that has sent no
         // sessions yet, or is not connected and lists none) is "nothing here", as an empty list is.
         let on_header = matches!(self.current(), Some(Row::Machine(_)));
         let target = match self.current().cloned() {

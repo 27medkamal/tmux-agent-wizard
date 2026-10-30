@@ -1014,69 +1014,64 @@ fn closing_the_last_pane_of_your_own_session_from_the_popup_takes_you_to_the_las
 }
 
 /// This machine's header in the popup, through real tmux: the list draws it once another machine is listed
-/// (here one that has sent nothing), `k` from the popup's own session stops on it, and Enter there goes into
-/// the session used last before the popup's own, as tmux's `prefix + L` would (`third`, not `main` and not
-/// `other`, the first in the list). With no other session here it does what Enter on the popup's own row does.
+/// (here one that has sent nothing), `k` from the popup's own session stops on it, and Enter there does what
+/// Enter on that session's row does, though `other` says it was attached later (another client): the popup's
+/// client stays in `main`.
 #[test]
-fn enter_on_this_machines_header_in_the_popup_goes_into_the_last_session_through_real_tmux() {
-    let header = taw::tui::tree::Row::Machine(None);
-    let with_a_machine = |app: &mut App| {
-        let mut snap = app.snap.clone();
-        snap.machines.push(data::MachineHeader {
-            name: "studio".into(),
-            live: true,
-            ..data::MachineHeader::default()
-        });
-        app.set_snapshot(snap);
-    };
+fn enter_on_this_machines_header_in_the_popup_stays_in_the_popups_session_through_real_tmux() {
+    use taw::tui::tree::Row;
     let tmp = tempfile::tempdir().unwrap();
     let s = three_sessions(&tmp);
     let client = Client::attach(&s.0, "main");
-    let (cfg, mut app) = popup_on_main(&s, &client);
-    with_a_machine(&mut app);
-    for _ in 0..8 {
-        if app.current() == Some(&header) {
-            break;
-        }
-        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-    }
-    assert_eq!(
-        app.current(),
-        Some(&header),
-        "k stops on this machine's header"
-    );
-    let action = app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .expect("Enter on the header goes somewhere");
-    let outcome = exec_on(&s.0, &cfg, &action, Some(&client.name));
-    assert!(outcome.exit, "{action:?}: {outcome:?}");
-    assert_eq!(sessions_of(&s.0, &[&client]), ["third"]);
-
-    // One session here: the header does what Enter on the popup's own session's row does.
-    let home = dir(&tmp, "alone");
-    let alone = Server::start("main", &home);
-    let client = Client::attach(&alone.0, "main");
-    let cfg: &'static Config = Box::leak(Box::new(cfg));
-    let git = GitWorker::new(std::time::Duration::from_secs(2));
-    let snap = data::build(&alone.0, cfg, &git, None, Some(&client.name)).unwrap();
-    let main = taw::tui::tree::Row::Session(
+    let (cfg, opened) = popup_on_main(&s, &client);
+    let mut snap = opened.snap.clone();
+    snap.machines.push(data::MachineHeader {
+        name: "studio".into(),
+        live: true,
+        ..data::MachineHeader::default()
+    });
+    let other = snap
+        .spaces
+        .iter()
+        .position(|space| space.session_name == "other")
+        .expect("other");
+    snap.spaces[other].last_attached = u64::from(u32::MAX);
+    let main = Row::Session(
         snap.spaces
             .iter()
-            .position(|s| s.session_name == "main")
+            .position(|space| space.session_name == "main")
             .expect("main"),
     );
-    let enter_on = |at: &taw::tui::tree::Row| {
+    let cfg: &'static Config = Box::leak(Box::new(cfg));
+    let enter = |to: &dyn Fn(&mut App)| {
         let theme = theme::resolve(&cfg.theme.name, &cfg.theme.custom).theme;
         let mut app = App::new(cfg, theme, String::new(), snap.clone());
-        with_a_machine(&mut app);
-        app.sel = app.rows.rows.iter().position(|r| r == at).expect("the row");
+        to(&mut app);
+        let previewed = app.previewed();
         let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        (action, app.quit)
+        (previewed, action, app.quit)
     };
-    let on_own = enter_on(&main);
-    assert!(
-        on_own.0.is_some() || on_own.1,
-        "Enter on main's row does something"
-    );
-    assert_eq!(enter_on(&header), on_own);
+    let on_header = enter(&|app: &mut App| {
+        for _ in 0..8 {
+            if app.current() == Some(&Row::Machine(None)) {
+                break;
+            }
+            app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            app.current(),
+            Some(&Row::Machine(None)),
+            "k stops on this machine's header"
+        );
+    });
+    let on_main = enter(&|app: &mut App| {
+        app.sel = app.rows.rows.iter().position(|r| *r == main).expect("main");
+    });
+    assert_eq!(on_header.0, Some(main.clone()), "the header's preview");
+    assert_eq!((&on_header.1, on_header.2), (&on_main.1, on_main.2));
+    assert!(on_header.1.is_some() || on_header.2, "Enter does something");
+    if let Some(action) = &on_header.1 {
+        exec_on(&s.0, cfg, action, Some(&client.name));
+    }
+    assert_eq!(sessions_of(&s.0, &[&client]), ["main"]);
 }

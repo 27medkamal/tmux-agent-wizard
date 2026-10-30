@@ -773,7 +773,7 @@ impl<'a> App<'a> {
     /// half point on the score, which only ever breaks ties). A machine's header counts as a
     /// child here, so it beats its sessions on a tie and, being drawn above them, its panes too:
     /// typing a machine's name leaves the cursor on its header, and Enter goes into its session
-    /// used last, which is what one types a machine's name for.
+    /// it stands for, which is what one types a machine's name for.
     ///
     /// The filter's directories never compete: their scores only say what to highlight.
     /// The cursor goes where it always went when any session or agent
@@ -1081,22 +1081,25 @@ impl<'a> App<'a> {
     /// attached last (the greatest [`SpaceRow::last_attached`], the first in the list on a tie, so its
     /// first session when none was ever attached, or when another machine's taw is too old to say),
     /// else the row that starts a session there when it takes one, else none. In the popup this
-    /// machine's header passes over the session the popup was opened from, as tmux's `prefix + L` goes
-    /// to the last session and not the current one; with no other session here it is that session.
-    /// The app has no session of its own, so there it is the session attached last.
+    /// machine's header is the session the popup's own client is in now, not the one attached last,
+    /// which another client may have attached since; the app is attached to nothing, so there it is
+    /// the session attached last.
     pub(crate) fn header_target(&self, machine: Option<usize>) -> Option<Row> {
         let spaces = &self.snap.spaces;
-        let here = (machine.is_none() && !self.is_app())
-            .then_some(self.snap.current_session.as_deref())
-            .flatten();
-        let used_last = |pass_here: bool| {
-            (0..spaces.len())
-                .filter(|&space| spaces[space].machine == machine)
-                .filter(|&space| !(pass_here && here == Some(spaces[space].session_id.as_str())))
-                .rev()
-                .max_by_key(|&space| spaces[space].last_attached)
-        };
-        if let Some(space) = used_last(true).or_else(|| used_last(false)) {
+        if machine.is_none()
+            && !self.is_app()
+            && let Some(here) = self.snap.current_session.as_deref()
+            && let Some(space) = spaces
+                .iter()
+                .position(|space| space.machine.is_none() && space.session_id == here)
+        {
+            return Some(Row::Session(space));
+        }
+        if let Some(space) = (0..spaces.len())
+            .filter(|&space| spaces[space].machine == machine)
+            .rev()
+            .max_by_key(|&space| spaces[space].last_attached)
+        {
             return Some(Row::Session(space));
         }
         let machine = machine?;

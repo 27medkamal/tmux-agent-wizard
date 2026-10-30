@@ -42,7 +42,7 @@ pub enum Row {
     Project(usize),
     /// The line over one machine's sessions, drawn only while [`Snapshot::machines`] is not empty:
     /// `None` is this machine's own, `Some(i)` an index into [`Snapshot::machines`]. The cursor stops on
-    /// it as on any row, and Enter goes into the machine's session used last; no label names it, and
+    /// it as on any row, and Enter goes into the session it stands for; no label names it, and
     /// neither `Tab` nor a number reaches it. The filter finds it by its machine's name and by the words
     /// it can draw beside the name ([`machine_words`]).
     Machine(Option<usize>),

@@ -2203,7 +2203,7 @@ mod tests {
     }
 
     /// The cursor opens on this machine's first row, not on a header, and stops on each such header as
-    /// it moves, as on any row: Enter there goes into the machine's session used last.
+    /// it moves, as on any row: Enter there goes into the session it stands for.
     #[test]
     fn the_cursor_opens_off_a_header_that_says_not_connected_and_stops_on_it() {
         use crate::tui::tree::Row;

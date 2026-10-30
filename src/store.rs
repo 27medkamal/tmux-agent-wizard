@@ -271,7 +271,8 @@ pub fn write_state_with_kind(
 /// and announced it. The check is tmux's (`if-shell -F`), a step of the same invocation: an agent
 /// that reported since the read (a new prompt, and `working`) is not written back to `idle`. The
 /// mark is written either way, after the check: `taw seen` on the state that report left marks the
-/// pane seen and moves nothing, so the mark alone is what it would have written.
+/// pane seen and moves nothing, so the mark alone is what it would have written. The mark lands only
+/// while the pane still has an agent ([`looked_at`]).
 pub fn write_seen_state(
     t: &Tmux,
     pane: &str,
@@ -297,7 +298,7 @@ pub fn write_seen_state(
     let still = format!("#{{==:#{{@agent_state}},{over}}}");
     let mut commands = Commands::default();
     commands.add(&["if-shell", "-F", "-t", pane, &still, &writes.line()]);
-    commands.set(pane, "@agent_seen", seen_value(true));
+    commands.0.extend(looked_at(pane).0);
     commands
         .run(t)
         .map(|_| ())
@@ -357,6 +358,29 @@ fn done_unless_in_view(pane: &str, looked: Commands, away: Commands) -> Commands
         &away.line(),
     ]);
     commands
+}
+
+/// Whether a pane has an agent, as a tmux format: it holds a state or a kind.
+const HAS_AGENT: &str = "#{||:#{@agent_state},#{@agent_kind}}";
+
+/// `taw seen`'s mark, `@agent_seen 1`, as one `if-shell` that writes it only while the pane still has
+/// an agent ([`HAS_AGENT`]): a record cleared between `taw seen`'s read and its write (the agent left)
+/// is not left with a stray mark that a new agent would start from.
+fn looked_at(pane: &str) -> Commands {
+    let mut mark = Commands::default();
+    mark.set(pane, "@agent_seen", seen_value(true));
+    let mut commands = Commands::default();
+    commands.add(&["if-shell", "-F", "-t", pane, HAS_AGENT, &mark.line()]);
+    commands
+}
+
+/// `taw seen`'s mark on a pane whose state it does not move: `@agent_seen 1`, only while the pane
+/// still has an agent ([`looked_at`]).
+pub fn mark_looked_at(t: &Tmux, pane: &str) -> anyhow::Result<()> {
+    looked_at(pane)
+        .run(t)
+        .map(|_| ())
+        .with_context(|| format!("marking pane '{pane}' seen"))
 }
 
 /// What `@agent_seen` holds for `seen`.

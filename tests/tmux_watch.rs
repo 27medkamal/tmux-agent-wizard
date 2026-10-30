@@ -2332,6 +2332,52 @@ fn the_in_view_format_agrees_with_is_background() {
     check(false, "another window shown");
 }
 
+/// `taw seen` marks a pane seen only while it still has an agent: when the record is cleared between
+/// its read and its write (the agent left), no stray `@agent_seen 1` is left for a new agent to start
+/// from, on either of its branches (a `done` it moves to `idle`, and an `idle` where nothing moves).
+#[test]
+fn taw_seen_leaves_no_mark_on_a_pane_whose_record_went_after_its_read() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let cfg = test_config();
+    let server = Server::start(None);
+    let pane = server.pane();
+    for state in ["done", "idle"] {
+        for clear in [false, true] {
+            for (option, value) in [
+                ("@agent_kind", "opencode"),
+                ("@agent_state", state),
+                ("@agent_seen", "0"),
+            ] {
+                server.0.set_pane_option(&pane, option, value).unwrap();
+            }
+            watch::mark_seen_then(
+                &server.0,
+                &cfg,
+                &paths,
+                &pane,
+                &mut || {
+                    if clear {
+                        for option in ["@agent_kind", "@agent_state", "@agent_seen"] {
+                            server.0.unset_pane_option(&pane, option).unwrap();
+                        }
+                    }
+                },
+                &mut || {},
+            )
+            .unwrap();
+            let want = if clear { "" } else { "1" };
+            assert_eq!(
+                server.option(&pane, "@agent_seen"),
+                want,
+                "taw seen on a {state} pane, its record cleared after the read: {clear}"
+            );
+        }
+    }
+}
+
 /// A turn an agent reports, behind the user's back: one `done` toast, `agent.working`,
 /// `agent.done` and `notification` once each, `done` on the pane with its hook still the user, and
 /// no `agent.idle`.

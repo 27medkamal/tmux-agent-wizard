@@ -1007,7 +1007,8 @@ pub fn mark_seen_then(
         record.state,
         seen.state.filter(|to| record.state != Some(*to)),
     ) else {
-        store::set_seen(t, pane, true)?;
+        // Only while the pane still has an agent: its record may have gone since the read.
+        store::mark_looked_at(t, pane)?;
         after_write();
         return Ok(());
     };

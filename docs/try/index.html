@@ -325,7 +325,7 @@
   const sessionTarget = s => agentsOf(s).find(a => hotCls(a.state, a.seen)) || null;
   const rollup = s => { const t = sessionTarget(s); if (t) return t.state; const own = agentsOf(s); if (!own.length) return null; const rank = { done: 0, idle: 1, working: 2, unknown: 3, blocked: -1 }; return own.slice().sort((a, b) => rank[a.state] - rank[b.state])[0].state; };
   const labelOfSession = s => { const i = numbered().indexOf(s); return i >= 0 && i < 9 ? String(i + 1) : ' '; };
-  const rowKey = r => r.kind === 'project' ? 'p ' + r.path : `${r.kind} ${r.s.id}` + (r.kind === 'agent' ? ` ${r.a.win}.${r.a.pidx}` : r.kind === 'pane' ? ` ${r.win}.${r.pidx}` : r.kind === 'worktree' ? ' ' + r.wt.branch : '');
+  const rowKey = r => r.kind === 'machine' ? 'm ' + r.mach : r.kind === 'project' ? 'p ' + r.path : `${r.kind} ${r.s.id}` + (r.kind === 'agent' ? ` ${r.a.win}.${r.a.pidx}` : r.kind === 'pane' ? ` ${r.win}.${r.pidx}` : r.kind === 'worktree' ? ' ' + r.wt.branch : '');
   function labelsOf(rows) { const out = new Map(); if (S.flat && S.depth !== 'sessions') { let n = 0; rows.forEach(r => { if (r.kind === 'worktree' || r.kind === 'project') return; n++; if (n <= 9) out.set(rowKey(r), { num: String(n), addr: String(n), withNumber: true }); }); return out; } const seen = new Map(); rows.forEach(r => { if (r.kind === 'project') return; const l = labelOfSession(r.s); if (r.kind === 'session') { if (l !== ' ') out.set(rowKey(r), { num: l, addr: l, withNumber: true }); return; } const n = seen.get(r.s) || 0; seen.set(r.s, n + 1); if (n < LETTERS.length) out.set(rowKey(r), { letter: LETTERS[n], addr: (l === ' ' ? '' : l) + LETTERS[n], withNumber: l !== ' ' }); }); return out; }
   let LABELS = new Map();
   const labelAt = i => (S.labels && ROWS_CACHE[i] && LABELS.get(rowKey(ROWS_CACHE[i]))) || null;
@@ -616,7 +616,7 @@
       if (q) { const anyKid = kids.some(r => r.m); if (!head.m && !anyKid) continue; kids = kids.filter(r => r.m || head.m); }
       out.push(head, ...kids);
     }
-    return out; }
+    return withMachineRows(out, q); }
   const buildRows = () => buildTreeRows().concat(projectRows());
   let ROWS_CACHE = [];
   let TREE_LINES = [];
@@ -640,9 +640,9 @@
   const MACHINES = [{ name: 'studio', dest: 'studio.local' }, { name: 'build-box', dest: 'build-box.local' }, { name: 'pi', dest: 'pi' }];
   const baseRemote = () => ({
     sessions: [
-      { id: 'studio$1', machine: 'studio', path: '~/code/garden', name: 'garden', renamed: true, branch: 'main', git: '±3', cur: 1, last: 0 },
-      { id: 'build-box$1', machine: 'build-box', path: '~/code/runner', name: 'runner', renamed: true, branch: 'main', git: '±1', cur: 1, last: 0 },
-      { id: 'pi$1', machine: 'pi', path: '~/homelab', name: 'homelab', renamed: true, branch: 'main', git: '', cur: 1, last: 0 },
+      { id: 'studio$1', machine: 'studio', path: '~/code/garden', name: 'garden', renamed: true, branch: 'main', git: '±3', cur: 1, last: t(17, 25) },
+      { id: 'build-box$1', machine: 'build-box', path: '~/code/runner', name: 'runner', renamed: true, branch: 'main', git: '±1', cur: 1, last: t(17, 15) },
+      { id: 'pi$1', machine: 'pi', path: '~/homelab', name: 'homelab', renamed: true, branch: 'main', git: '', cur: 1, last: t(16, 30) },
     ],
     windows: [
       { s: 'studio$1', idx: 1, name: 'zsh', cmds: ['zsh'] }, { s: 'studio$1', idx: 2, name: 'tests', cmds: ['zsh'] }, { s: 'studio$1', idx: 3, name: 'zsh', cmds: ['zsh'] },
@@ -684,24 +684,50 @@
   const offlineMachines = () => MACHINES.map(m => m.name).filter(m => !machineLive(m));
   const MACHINE_WORDS = { dropped: 'not answering, last seen 2m ago', connecting: 'connecting', notaw: 'no taw there: install it as you did here', oldtaw: 'runs taw 0.1.0, which has no machines: update it there' };
   const MH_DOT = { live: ['●', 'mh-ok'], connecting: ['●', 'mh-wait'], dropped: ['●', 'mh-off'], notaw: ['●', 'mh-off'], oldtaw: ['●', 'mh-off'], none: ['○', 'mh-none'] };
-  function machineHeaderHtml(m, width, withCounts = false) {
+  // A machine's header is a row: found by its name (fuzzy, as a session's name is) and by the words it draws beside the
+  // name, each term as one run; never by its counts, its dot or its rule. Its words do not bring the rows under it.
+  const machineWords = m => { const st = machineState(m); return st === 'live' ? '' : MACHINE_WORDS[st]; };
+  function machineMatch(query, m) {
+    const name = utf32(nameOf(m)), said = machineWords(m), words = said ? utf32(said) : null; let score = 0, idx = [], wi = [];
+    for (const atom of atomsOf(query)) {
+      const run = contiguous(atom);
+      if (atom.negative) { if (!atomIndices(atom, name) || (words && !atomIndices(run, words))) return null; continue; }
+      const a = atomIndices(atom, name), b = words && atomIndices(run, words);
+      if (!a && !b) return null;
+      if (a && !(b && b.score > a.score)) { score += a.score; idx = idx.concat(a.idx); } else { score += b.score; wi = wi.concat(b.idx); }
+    }
+    return { score, idx, words: wi };
+  }
+  function withMachineRows(rows, q) {
+    if (!S.remote) return rows;
+    const order = machineOrder(), by = new Map(order.map(m => [m, []])), out = [];
+    for (const r of rows) by.get((r.s && r.s.machine) || '').push(r);
+    for (const m of order) { const mine = by.get(m), hit = q ? machineMatch(q, m) : { score: 0, idx: [], words: [] }; if (q && !hit && !mine.length) continue; out.push({ kind: 'machine', mach: m, m: hit }, ...mine); }
+    return out;
+  }
+  function machineHeaderHtml(m, width, withCounts = false, hit = null) {
     const st = machineState(m); const live = st === 'live';
     const counts = live && withCounts ? ['blocked', 'done', 'working', 'idle', 'unknown'].map(k => [k, S.agents.filter(a => (a.machine || '') === m && a.state === k).length]).filter(([, n]) => n).map(([k, n]) => span(glyph(k) + n, cls(k))).join(' ') : '';
     const [dot, dotCls] = MH_DOT[st];
-    const left = span('━━ ', 'mh-rule') + span(dot, dotCls) + ' ' + span(m || thisName(), 'mh-name') + (live ? '' : span('  ' + MACHINE_WORDS[st], 'mh-words'));
+    const left = span('━━ ', 'mh-rule') + span(dot, dotCls) + ' ' + hl(nameOf(m), hit && hit.idx, 'mh-name') + (live ? '' : span('  ', 'mh-words') + hl(MACHINE_WORDS[st], hit && hit.words, 'mh-words'));
     const right = counts ? ' ' + counts + ' ' + span('━━', 'mh-rule') : '';
     return left + span(' ' + '━'.repeat(Math.max(2, (width || 0) - vis(left).length - vis(right).length - 1)), 'mh-rule') + right;
   }
   function withMachineHeaders(items) {
-    if (!S.remote || (S.flat && S.depth !== 'sessions')) return items;
-    const order = machineOrder(), out = [], filtering = !!(query().trim() ? query() : ''); let at = 0;
+    const heads = items.filter(it => ROWS_CACHE[it.i] && ROWS_CACHE[it.i].kind === 'machine'); if (!heads.length) return items;
     const haveAgents = new Set(items.map(it => ROWS_CACHE[it.i]).filter(r => r && r.kind === 'agent' && (!r.s.machine || machineLive(r.s.machine))).map(r => r.s.machine || '')); const withCounts = haveAgents.size >= 2;
-    const head = m => out.push({ i: -3, m, counts: withCounts, html: machineHeaderHtml(m, 0, withCounts) });
-    const flush = upto => { while (at < upto) { const m = order[at++]; if (!filtering) head(m); } };
-    for (const it of items) { const r = ROWS_CACHE[it.i]; const k = order.indexOf((r && r.s && r.s.machine) || ''); if (k >= at) { flush(k); head(order[k]); at = k + 1; } out.push(it); }
-    flush(order.length);
-    return out;
+    for (const it of heads) { const r = ROWS_CACHE[it.i]; it.head = r; it.counts = withCounts; it.html = machineHeaderHtml(r.mach, 0, withCounts, r.m); }
+    return items;
   }
+  // The row Enter acts on from a machine's header, and the preview shows: on the machine the popup was opened from, the
+  // session it was opened from; on another, its session used last.
+  function headerTarget(m) {
+    const here = currentSession(); if (here && (here.machine || '') === m) return { kind: 'session', s: here };
+    const used = S.sessions.filter(s => (s.machine || '') === m).sort((a, b) => b.last - a.last)[0];
+    return used ? { kind: 'session', s: used } : null;
+  }
+  const forRow = r => (r && r.kind === 'machine' ? headerTarget(r.mach) : r);
+  const NEEDS_ROW = what => `${what} needs a session row, not a machine's name`;
   const PI_OPTION = { dropped: 'not answering, last seen 2 min ago', live: 'connected, taw 0.4.0', connecting: 'connecting, never reached yet', notaw: 'no taw on pi', oldtaw: 'taw 0.1.0 there, which has no machines' };
   const machinesOptions = () => [' [machines]', ' studio = "studio.local"         # connected, taw 0.4.0', ' build-box = "build-box.local"   # connected, taw 0.4.0', ` pi = "pi"                       # ${PI_OPTION[S.rmPi]}`];
   const pickerTitle = () => (S.remote ? ` new session on ${thisName()} ` : ' new session ');
@@ -798,6 +824,12 @@
   const RERR = { pane: m => `${m}: closing pane '%9': \`tmux kill-pane -t %9\` failed (exit status: 1): can't find pane %9`, session: m => `${m}: closing workspace '$3': \`tmux kill-session -t $3\` failed (exit status: 1): can't find session: $3`, rename: m => `${m}: renaming tab '@3': \`tmux rename-window -t @3\` failed (exit status: 1): can't find window: @3`, worktree: m => `${m}: not_a_git_repo: '/home/${m}/notes' is not inside a git repository` };
   const FAILS = { rdrop: m => `${m} did not answer; look again before trying once more`, rerr: (m, what) => RERR[what || 'worktree'](m), rgone: m => `${m}: that row is gone` };
   const slow = (m, what) => { if (S.rmFail) { const f = S.rmFail; S.rmFail = null; rtoast(FAILS[f](m, what)); return true; } if (!S.rmSlow) return false; S.rmSlow = false; S.rmPending = m; rtoast(`waiting for ${m}`); return true; };
+  function headerKill(m) {
+    if (m && !appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return; }
+    if (m && !machineLive(m)) { rtoast(notConnected(m)); return; }
+    if (m && S.rmPending === m) { rtoast(`${m} is still answering the last action`); return; }
+    toast(NEEDS_ROW('x'));
+  }
   function remoteAct(kind) {
     const r = cur(); if (!r || !r.s || !r.s.machine) return false; const m = r.s.machine;
     if (!appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return true; }
@@ -919,7 +951,7 @@
   const awayUnheaded = () => {
     if (!S.remote) return [];
     const shown = new Set();
-    if (!(S.flat && S.depth !== 'sessions')) { if (!query().trim()) return []; ROWS_CACHE.forEach(r => { if (r.s) shown.add(r.s.machine || ''); }); }
+    if (!(S.flat && S.depth !== 'sessions')) { if (!query().trim()) return []; ROWS_CACHE.forEach(r => { if (r.s) shown.add(r.s.machine || ''); else if (r.kind === 'machine') shown.add(r.mach); }); }
     return MACHINES.map(m => m.name).filter(m => !machineLive(m) && !shown.has(m));
   };
   function appTopLine(W, notice) {
@@ -955,13 +987,13 @@
     document.getElementById('pagenote').textContent = S.pageNote ? 'page: ' + S.pageNote : '';
     const ww = whereWords(); document.getElementById('where0').textContent = ww[0]; document.getElementById('where1').textContent = ww[1];
     if (insideNow()) { drawInside(term); document.getElementById('focushint').textContent = S.focus ? '' : 'click the window, then use the keys'; document.getElementById('clientw').textContent = COLS; renderOrderTable(); renderNameTable(); return; }
-    ROWS_CACHE = buildRows(); if (!ROWS_CACHE[S.sel]) S.sel = 0;
+    ROWS_CACHE = buildRows(); if (!ROWS_CACHE[S.sel]) S.sel = firstRow();
     const status = statusLine(inner - 2); if (S.statusTop) lines.push(status);
     const hintsText = S.overlay ? overlayHints() : S.model === 'search'
       ? ['type filter (fzf syntax)', typedHint(), '↑/↓ ctrl-n/p move', enterHint(), 'right-click menu', 'Esc quit'].filter(Boolean).join('  ·  ')
       : S.filter !== null ? [`/${withCursor(S.filter, S.filterc)}`, typedHint(), 'Esc clear', 'Tab next up', '↑/↓ move', enterHint()].filter(Boolean).join('  ·  ')
       : [jumpHint(), 'Tab next up', enterHint(), 'j/k move', '/ filter', '? help'].filter(Boolean).join('  ·  ');
-    const cur0 = ROWS_CACHE[S.sel]; const bottomInfo = !S.preview && !S.overlay && cur0 ? previewTitle(cur0) : null;
+    const cur0 = forRow(ROWS_CACHE[S.sel]); const bottomInfo = !S.preview && !S.overlay && cur0 ? previewTitle(cur0) : null;
     const hintLines = S.toast ? [clipEnd(S.toast, inner - 1)] : wrapHints(hintsText, inner - 2); const bodyH = popupRows - hintLines.length - (bottomInfo ? 1 : 0);
     for (const l of drawTree(inner, bodyH)) lines.push(l);
     if (bottomInfo) lines.push(span(pad(' ' + bottomInfo, inner), 'c-dim'));
@@ -1008,6 +1040,7 @@
   const flatSession = (r, c) => { const lab = '  ' + sessLabel(r.s); return hl(lab, sub(r.m, 0, r.s.name.length).map(i => i + lab.length - r.s.name.length), c); };
   function rowHtml(r, i) {
     if (r.kind === 'project') return projectHtml(r, projectRoom(Infinity));
+    if (r.kind === 'machine') return machineHeaderHtml(r.mach, 0, false, r.m);
     const lab = labelOf(i);
     if (r.kind === 'session') {
       const gitPart = S.git && r.s.branch ? '  ' + r.s.branch + (r.s.git ? ' ' + r.s.git : '') : '';
@@ -1015,7 +1048,7 @@
       if (S.depth === 'sessions' && !staleS(r.s)) { const by = {}; agentsOf(r.s).forEach(a => by[a.state] = (by[a.state] || 0) + 1); counts = ['blocked', 'done', 'working', 'idle', 'unknown'].filter(k => by[k]).map(k => '  ' + span(glyph(k) + by[k], cls(k))).join(''); const t = sessionTarget(r.s); if (S.titles && t && stripTitle(t.title)) title = span('  ' + stripTitle(t.title), 'c-dim'); }
       return span(lab, lab !== ' ' && numbersWork() && !S.overlay ? 'c-yel bold' : 'c-dim') + ' ' + span(flagOf(r.s) || ' ', (appMode() ? r.s === currentSession() : r.s.attached) ? 'c-acc bold' : 'c-dim') + ' ' + hl(r.s.name, sub(r.m, 0, r.s.name.length), staleS(r.s) ? 'c-dim bold' : 'c-acc bold') + span(gitPart, 'c-dim') + counts + title;
     }
-    const last = !S.flat && (i + 1 >= ROWS_CACHE.length || ROWS_CACHE[i + 1].kind === 'session' || ROWS_CACHE[i + 1].kind === 'project');
+    const last = !S.flat && (i + 1 >= ROWS_CACHE.length || ROWS_CACHE[i + 1].kind === 'session' || ROWS_CACHE[i + 1].kind === 'machine' || ROWS_CACHE[i + 1].kind === 'project');
     const mine = r.s === currentSession(); const letter = ROW_LETTERS.get(i) || null; const keyed = LETTERED.includes(i) || letterHit(r, i); const grey = staleS(r.s); const lit = !grey && S.openMark && (r.kind === 'agent' ? r.a.win === r.s.cur : r.kind === 'pane' ? r.win === r.s.cur : false); const ind = S.flat ? span(lab, lab !== ' ' && numbersWork() && !S.overlay ? 'c-yel bold' : 'c-dim') + ' ' : '  ' + (letter ? span(letter, keyed && !S.overlay ? 'c-yel bold' : 'c-dim') + ' ' : '  ') + span(last ? '└' : '├', lit ? 'c-fg bold' : mine ? 'c-acc bold' : 'c-dim') + ' '; const off = r.s.name.length + 1;
     if (r.kind === 'agent') { const wh = where(r.s.id, r.a.win, r.a.pidx); const hot = grey ? null : hotCls(r.a.state, r.a.seen); const nameC = hot || (lit ? 'c-fg bold' : grey ? 'c-dim' : 'c-fg'); return ind + span(glyph(r.a.state), hot || (grey ? 'c-dim' : cls(r.a.state))) + ' ' + kindCell(r.a, sub(r.m, off, r.a.kind.length), nameC) + ' ' + whereCell(wh, sub(r.m, off + r.a.kind.length + 1, wh.length), hot || (lit ? 'c-fg bold' : 'c-dim')) + ' ' + hl(pad(`${r.a.state} ${elapsed(r.a.since)}`, 12), sub(r.m, off + r.a.kind.length + 1 + wh.length + 1, r.a.state.length), hot || (lit ? 'c-fg' : 'c-dim')) + (S.flat ? flatSession(r, lit && !hot ? 'c-fg' : 'c-dim') : '') + titleCell(r.a, hot || (lit ? 'c-fg' : 'c-dim'), r.m && r.m.title); }
     if (r.kind === 'pane') { const what = whatOf(r), wh = where(r.s.id, r.win, r.pidx); return ind + span('▢', lit ? 'c-fg' : 'c-dim') + ' ' + cutCell(what, WHATW, sub(r.m, off, what.length), lit ? 'c-fg bold' : 'c-dim') + ' ' + whereCell(wh, sub(r.m, off + what.length + 1, wh.length), lit ? 'c-fg bold' : 'c-dim') + (S.flat ? flatSession(r, lit ? 'c-fg' : 'c-dim') : ''); }
@@ -1037,10 +1070,10 @@
     const beside = S.preview && inner >= WIDE_COLUMNS;
     const auto = Math.min(64, Math.max(36, ...items.map(it => vis(it.html).length + 2), ...wanted.map(h => vis(h).length + 2), wanted.length ? ' open a directory'.length + 2 : 0)); const sideW = beside ? Math.min(auto, inner - PREVIEW_MIN) : inner; const prevW = inner - sideW;
     const title = ' sessions '; const chip = needChip(sideW - 2 - title.length - 1);
-    const out = []; const pt = previewTitle(rows[S.sel]); const ptitle = pt ? ` preview · ${pt} ` : ' preview ';
-    const boxedSel = rows[S.sel] && rows[S.sel].kind === 'agent' && boxOf(rows[S.sel].a); const ptShown = boxedSel && ptitle.length > prevW - 4 ? cutAt(ptitle, 0, prevW - 5) + '…' : cutAt(ptitle, 0, prevW - 4);
+    const out = []; const selRow = forRow(rows[S.sel]); const pt = previewTitle(selRow); const ptitle = pt ? ` preview · ${pt} ` : ' preview ';
+    const boxedSel = selRow && selRow.kind === 'agent' && boxOf(selRow.a); const ptShown = boxedSel && ptitle.length > prevW - 4 ? cutAt(ptitle, 0, prevW - 5) + '…' : cutAt(ptitle, 0, prevW - 4);
     out.push(span('╭' + title + '─'.repeat(Math.max(0, sideW - 2 - title.length - (chip ? chip.plain.length : 0))), 'c-acc') + (chip ? chip.html : '') + span('╮', 'c-acc') + (beside ? span('╭' + ptShown + '─'.repeat(Math.max(0, prevW - 2 - Math.min(ptitle.length, prevW - 4))) + '╮', 'c-dim') : ' '.repeat(prevW)));
-    const qRow = S.model === 'search' ? 1 : 0; const visibleH = bodyH - 2 - qRow; const prevLines = beside ? wrapPreview(previewFor(rows[S.sel], prevW - 3), rows[S.sel], prevW - 2) : [];
+    const qRow = S.model === 'search' ? 1 : 0; const visibleH = bodyH - 2 - qRow; const prevLines = beside ? wrapPreview(previewFor(selRow, prevW - 3), selRow, prevW - 2) : [];
     const dirs = rows.slice(treeN).map((r, k) => ({ i: treeN + k, html: projectHtml(r, projectRoom(sideW - 2)) }));
     const secH = dirs.length ? Math.min(Math.floor(visibleH / 2), dirs.length + 1) : 0; const withHeader = secH >= 2; const secRows = withHeader ? secH - 1 : secH; const treeH = visibleH - secH;
     const selItem = items.findIndex(it => it.i === S.sel); let start = selItem >= 0 ? Math.max(0, Math.min(selItem - Math.floor(treeH / 2), items.length - treeH)) : Math.max(0, Math.min(S.treeStart || 0, items.length - treeH)); if (start < 0) start = 0; if (selItem >= 0) S.treeStart = start;
@@ -1051,14 +1084,15 @@
     const rightCol = i => beside ? span('│', 'c-dim') + `<span class="b-panel">${esc(pad(' ' + (prevLines[i - (visibleH + qRow - prevLines.length)] ?? ''), prevW - 2))}</span>` + span('│', 'c-dim') : ' '.repeat(prevW);
     let li = 0;
     if (S.model === 'search') { const qline = ' ' + span('>', 'c-acc') + ' ' + span(S.q.slice(0, cursorAt(S.q, S.qc)), 'c-acc') + span('▏', 'c-acc') + (cursorAt(S.q, S.qc) < S.q.length ? span(S.q.slice(cursorAt(S.q, S.qc)), 'c-acc') : '') + span(S.q ? '' : 'search…', 'c-dim'); out.push(span('│', 'c-acc') + `<span class="b-panel">${padHtml(qline, sideW - 2)}</span>` + span('│', 'c-acc') + rightCol(li++)); }
-    for (let i = 0; i < visibleH; i++) { const it = shown[i]; const left = it ? `<span class="${it.i === S.sel ? 'b-sel' : 'b-panel'}">${padHtml(it.i === -3 ? machineHeaderHtml(it.m, sideW - 2, it.counts) : it.html, sideW - 2, it.i >= 0 && cutLit(rows[it.i], it.html, sideW - 2))}</span>` : `<span class="b-panel">${' '.repeat(sideW - 2)}</span>`; out.push(span('│', 'c-acc') + left + span('│', 'c-acc') + rightCol(li++)); }
+    for (let i = 0; i < visibleH; i++) { const it = shown[i]; const left = it ? `<span class="${it.i === S.sel ? 'b-sel' : 'b-panel'}">${padHtml(it.head ? machineHeaderHtml(it.head.mach, sideW - 2, it.counts, it.head.m) : it.html, sideW - 2, it.i >= 0 && !it.head && cutLit(rows[it.i], it.html, sideW - 2))}</span>` : `<span class="b-panel">${' '.repeat(sideW - 2)}</span>`; out.push(span('│', 'c-acc') + left + span('│', 'c-acc') + rightCol(li++)); }
     const chipL = S.flat && S.depth !== 'sessions' ? ' flat ' : S.depth !== 'all' ? ` ${S.depth} ` : '';
     out.push(span('╰' + '─'.repeat(sideW - 2 - chipL.length) + chipL + '╯', 'c-acc') + (beside ? span('╰' + '─'.repeat(prevW - 2) + '╯', 'c-dim') : ' '.repeat(prevW)));
     if (!rows.length) { const msg = query() ? ` nothing matches "${query()}"` + (S.model === 'search' ? '' : '  ·  n creates a session') : ' no sessions'; out[1 + qRow] = span('│', 'c-acc') + `<span class="b-panel c-dim">${esc(pad(msg, sideW - 2))}</span>` + span('│', 'c-acc') + rightCol(0); }
     return out;
   }
 
-  const filterHelp = () => (S.projectsInFilter ? 'filter (fzf syntax), by state too; directories to open show below' : 'filter (fzf syntax), by state too');
+  const filterHelp = () => { const by = S.remote ? 'by state and machine too' : 'by state too'; return S.projectsInFilter ? `filter (fzf syntax), ${by}; directories to open show below` : `filter (fzf syntax), ${by}`; };
+  const rowHelp = () => (S.remote ? "next / previous row, a machine's name too" : 'next / previous row');
   function overlayHints() { const o = S.overlay; return o.type === 'menu' ? 'press a key  ·  ↑/↓ and Enter  ·  Esc cancel' : o.type === 'picker' ? 'type a path or project  ·  Tab complete  ·  ↑/↓ choose  ·  Enter create or switch  ·  Esc cancel' : o.type === 'prompt' ? 'Enter confirm  ·  Esc cancel  ·  ctrl-w/a/e/u edit' : o.type === 'confirm' ? (o.choice ? 'y close them too  ·  n or Enter just this one  ·  Esc cancel' : o.strict ? 'y confirm  ·  n,\u00a0Enter\u00a0or\u00a0Esc cancel' : 'y or Enter confirm  ·  n or Esc cancel') : 'Esc close'; }
   function candidatesFor(q, limit) { let comp = []; const m = q.match(/^(~(?:\/[^/]*)*)$/); if (m) { const lastSlash = q.lastIndexOf('/'); const dir = lastSlash > 0 ? q.slice(0, lastSlash) : q; const partial = lastSlash > 0 ? q.slice(lastSlash + 1) : ''; const kids = FS[dir] || FS[q] || []; const base = FS[q] ? q : dir; comp = kids.filter(k => k.toLowerCase().startsWith((FS[q] ? '' : partial).toLowerCase())).map(k => `${base}/${k}`); } const sources = []; if (S.zoxide) sources.push(...zoxide); if (S.dirs) for (const d of PROJECT_DIRS) for (const k of (FS[d] || [])) sources.push(`${d}/${k}`); const src = Array.from(new Set(sources)).map(p => ({ p, m: fuzzy(q, p) })).filter(x => x.m && !comp.includes(x.p)).sort((a, b) => b.m.score - a.m.score).map(x => x.p); const seen = new Set(); const out = []; for (const p of comp.concat(src)) if (!seen.has(p)) { seen.add(p); out.push(p); } return out.slice(0, limit); }
   const pickerCandidates = o => candidatesFor(o.q.trim(), 10);
@@ -1073,8 +1107,8 @@
       const H = t => ' ' + span(t, 'c-acc bold');
       const L = (g, st, d) => ' ' + span(pad(g, 2), cls(st)) + span(pad(d.split('  ')[0], 9), 'c-fg') + span(d.split('  ').slice(1).join('  '), 'c-dim');
       boxHtml = s
-        ? [span(' help ', 'c-acc bold'), H('move'), K('type', filterHelp()), ...(S.labels ? [K('4a', 'row a of session 4: type its number, then its letter')] : []), K('↓ / ↑', 'next / previous row (also ctrl-j / ctrl-k, ctrl-n / ctrl-p)'), K('prefix+O', 'next up from anywhere in tmux: what needs you, else every agent'), '', H('go'), K('Enter', enterHelp()), K('Esc', 'quit')]
-        : [span(' help ', 'c-acc bold'), H('move'), K('j / k', 'next / previous row'), K('J / K', 'next / previous session'), ...(numbersWork() ? [K('1-9', 'jump to that session (yellow: a key that works now)')] : []), ...(S.labels ? [K('a-e   4a', 'jump to a row of your session  ·  row a of session 4, in the search too')] : []), K('Tab / Shift-Tab', 'next up: who to deal with next (what needs you, else every agent)'), K('prefix+O', 'the same next up from anywhere in tmux, straight there without the popup'), K('h / l', 'show less / more: sessions, agents, every pane'), K('f', 'flat: one list of what is in view (agents, or every pane), most urgent first'), K('/', filterHelp()), '', H('go'), K('Enter', enterHelp()), ...(S.remote ? [] : ['']), H('act on the row'), K('r   x   ctrl-v', 'rename  ·  close  ·  paste image'), K('n   w', 'new session  ·  new worktree'), ...(appMode() ? [K('o   ?   Q', 'options  ·  this help  ·  quit the app; Esc and q go back in')] : [K('o   ?   q', 'options  ·  this help  ·  quit')])]
+        ? [span(' help ', 'c-acc bold'), H('move'), K('type', filterHelp()), ...(S.labels ? [K('4a', 'row a of session 4: type its number, then its letter')] : []), K('↓ / ↑', rowHelp() + ' (also ctrl-j / ctrl-k, ctrl-n / ctrl-p)'), K('prefix+O', 'next up from anywhere in tmux: what needs you, else every agent'), '', H('go'), K('Enter', enterHelp()), K('Esc', 'quit')]
+        : [span(' help ', 'c-acc bold'), H('move'), K('j / k', rowHelp()), K('J / K', 'next / previous session'), ...(numbersWork() ? [K('1-9', 'jump to that session (yellow: a key that works now)')] : []), ...(S.labels ? [K('a-e   4a', 'jump to a row of your session  ·  row a of session 4, in the search too')] : []), K('Tab / Shift-Tab', 'next up: who to deal with next (what needs you, else every agent)'), K('prefix+O', 'the same next up from anywhere in tmux, straight there without the popup'), K('h / l', 'show less / more: sessions, agents, every pane'), K('f', 'flat: one list of what is in view (agents, or every pane), most urgent first'), K('/', filterHelp()), '', H('go'), K('Enter', enterHelp()), ...(S.remote ? [] : ['']), H('act on the row'), K('r   x   ctrl-v', 'rename  ·  close  ·  paste image'), K('n   w', 'new session  ·  new worktree'), ...(appMode() ? [K('o   ?   Q', 'options  ·  this help  ·  quit the app; Esc and q go back in')] : [K('o   ?   q', 'options  ·  this help  ·  quit')])]
       boxHtml.push(H('mouse'), K('click', 'select the row'), K('double-click', 'go to the row'), K('right-click', 'menu: go, rename, close, new worktree, paste image'), K('wheel', 'scroll the tree, or the preview under the pointer'));
       boxHtml.push(H('legend'), L(glyph('blocked'), 'blocked', 'blocked  waiting on you'), L(glyph('working'), 'working', 'working  busy'), L(glyph('done'), 'done', 'done  finished, you have not looked yet'), L(glyph('idle'), 'idle', 'idle  looked at, or quiet; a finished agent you have looked at is idle too'), L(glyph('unknown'), 'unknown', 'unknown  agent present, state unreadable'), L('▢', null, 'pane  no agent; the column shows the program in it'), L('◌', null, 'closed  a worktree whose session is closed'), markLegend(), ' ' + span(pad('3', 11), numbersWork() ? 'c-yel bold' : 'c-dim') + span(numbersWork() ? (s ? 'session: bold, numbered; typing its number puts the cursor on it  ·  * current  ·  - previous' : 'session: bold, numbered; its number puts the cursor on it  ·  * current  ·  - previous') : 'session: bold, numbered in tmux order  ·  * current  ·  - previous', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span('row: under its session (agent, pane or worktree); coloured only when it needs you', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span("tree line: white on each session's open window, blue down your own session", 'c-dim'), ' ' + span(pad('2:zsh.1', 11), 'c-dim') + span('window 2, named zsh, pane 1, the way tmux writes it', 'c-dim'));
     } else if (o.type === 'menu') { box = [' ' + o.title + ' ', ...o.items.map((it, i) => (i === o.sel ? ' » ' : '   ') + pad(it.key, 2) + ' ' + it.label)]; selLine = o.sel + 1; }
@@ -1102,11 +1136,12 @@
   function toast(msg) { S.toast = msg; S.toastSeq = ++MSG_SEQ; clearTimeout(S.toastT); S.toastT = setTimeout(() => { S.toast = null; draw(); }, 4000); }
   function notice(msg) { S.notice = msg; S.noticeSeq = ++MSG_SEQ; clearTimeout(S.noticeT); S.noticeT = setTimeout(() => { S.notice = null; draw(); }, 4000); }
   const cur = () => ROWS_CACHE[S.sel];
+  const firstRow = () => Math.max(0, ROWS_CACHE.findIndex(r => r.kind !== 'machine'));
   function moveSel(d) { const n = ROWS_CACHE.length; if (!n) return; S.sel = ((S.sel + d) % n + n) % n; }
   function nextSession(dir) { const n = ROWS_CACHE.length; if (!n) return; let i = S.sel; if (S.flat) { const curS = ROWS_CACHE[S.sel] && ROWS_CACHE[S.sel].s; for (let k = 0; k < n; k++) { i = ((i + dir) % n + n) % n; if (ROWS_CACHE[i].kind !== 'project' && ROWS_CACHE[i].s !== curS) { S.sel = i; return; } } return; } for (let k = 0; k < n; k++) { i = ((i + dir) % n + n) % n; if (ROWS_CACHE[i].kind === 'session') { S.sel = i; return; } } }
   function nextAttention(dir) { const i = nextUpRow(S.sel, dir); if (i >= 0) { S.sel = i; return; } nextSession(dir); }
-  function cursorToMostUrgent() { const a = needsYou()[0]; let i = a ? ROWS_CACHE.findIndex(r => r.kind === 'agent' && r.a === a) : -1; if (i < 0) i = 0; S.sel = Math.max(0, i); }
-  function cursorToBestMatch() { let best = -1, bs = -Infinity; ROWS_CACHE.forEach((r, i) => { if (!r.m || r.kind === 'project') return; const s = r.m.score + (r.kind === 'session' ? 0 : 0.5); if (s > bs) { bs = s; best = i; } }); S.sel = best >= 0 ? best : Math.max(0, ROWS_CACHE.findIndex(r => r.kind === 'project')); }
+  function cursorToMostUrgent() { const a = needsYou()[0]; let i = a ? ROWS_CACHE.findIndex(r => r.kind === 'agent' && r.a === a) : -1; if (i < 0) i = firstRow(); S.sel = Math.max(0, i); }
+  function cursorToBestMatch() { let best = -1, bs = -Infinity; ROWS_CACHE.forEach((r, i) => { if (!r.m || r.kind === 'project') return; const s = r.m.score + (r.kind === 'machine' ? 0.75 : r.kind === 'session' ? 0 : 0.5); if (s > bs) { bs = s; best = i; } }); S.sel = best >= 0 ? best : Math.max(0, ROWS_CACHE.findIndex(r => r.kind === 'project')); }
   const ownRow = () => { if (appMode() && herePlace()) { const k = ROWS_CACHE.findIndex(r => sameRow(r, herePlace())); if (k >= 0) return k; } const cur = currentSession(); if (!cur) return -1; const w = cur.cur; let i = ROWS_CACHE.findIndex(r => r.kind === 'agent' && r.s === cur && r.a.win === w && r.a.pidx === 1); if (i < 0) i = ROWS_CACHE.findIndex(r => r.kind === 'pane' && r.s === cur && r.win === w && r.pidx === 1); if (i < 0) i = ROWS_CACHE.findIndex(r => r.s === cur && (S.flat || r.kind === 'session')); return i; };
   const rowGroups = r => (staleS(r.s) ? [] : r.kind === 'agent' ? [GROUP(r.a)] : r.kind === 'session' && S.depth === 'sessions' ? (query().trim() ? (r.stands || []) : agentsOf(r.s)).map(GROUP) : []);
   const nextUpRows = () => { const groups = ROWS_CACHE.map(rowGroups); const hot = groups.some(g => g.includes(0)); return groups.map((g, i) => ((hot ? g.includes(0) : g.length > 0) ? i : -1)).filter(i => i >= 0); };
@@ -1137,9 +1172,17 @@
   }
   function createAt(path) { const run = runningAt(path); if (run) { rpage(`here taw switches the client to ${run.name} and the popup closes`); return; } const n = sessionNameFor(path, S.naming, localSessions()); rpage(`here taw opens the session ${n.name} in ${path}, runs your create hooks, and the popup closes` + (n.why ? ` (${n.why})` : '')); }
   function go() { const r = cur(); if (!r) { toast(S.model === 'search' ? 'nothing here' : 'nothing here; n creates a session'); return; }
+    if (r.kind === 'machine') { goMachine(r.mach); return; }
+    goRow(r, S.sel === ownRow()); }
+  function goMachine(m) {
+    if (m && !machineLive(m)) { rtoast(notConnected(m)); return; }
+    const r = headerTarget(m); if (!r) { toast(`no tmux session on ${nameOf(m)}`); return; }
+    const own = ownRow(); goRow(r, own >= 0 && sameRow(ROWS_CACHE[own], identity(r)));
+  }
+  function goRow(r, own) {
     if (appMode() && r.kind !== 'project') { goInside(r); return; }
     if (r.s && r.s.machine) { goRemote(r); return; }
-    if (S.sel === ownRow()) { rpage('here the popup closes: this is the session you are in'); return; }
+    if (own) { rpage('here the popup closes: this is the session you are in'); return; }
     if (r.kind === 'agent') jumpTo(r.a); else if (r.kind === 'pane') rpage(`here taw switches the client to ${r.s.name}, selects window ${r.win} and pane ${r.pidx}, and the popup closes`); else if (r.kind === 'session') rpage(`here taw switches the client to ${r.s.name} and the popup closes`); else if (r.kind === 'worktree') rpage(`here taw opens the session ${r.wt.session} in the worktree and the popup closes; next time it is a session of its own`); else if (r.kind === 'project') createAt(r.path); }
   function dropSession(x, parked) { S.agents = S.agents.filter(a => a.session !== x.id); S.windows = S.windows.filter(w => w.s !== x.id); S.sessions = S.sessions.filter(y => y !== x); if (parked && x.wtOf && S.sessions.some(y => y.id === x.wtOf)) S.worktrees.push({ s: x.wtOf, branch: x.branch, session: x.name, open: false }); }
   function groupClose(s, lead, wts, justThis) { const names = wts.map(x => x.name), shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '); S.overlay = { type: 'confirm', choice: true, message: `${lead} It has ${wts.length} worktree session${wts.length > 1 ? 's' : ''} open (${shown}). Close them too?`, onYes: () => { const all = wts.concat(s); all.forEach(x => dropSession(x, false)); toast(`closed ${s.name} and its ${wts.length} worktree session${wts.length === 1 ? '' : 's'}`); }, onNo: justThis }; }
@@ -1149,7 +1192,7 @@
   const agentNameProblem = (a, v) => agentNameError(v) || (S.agents.some(x => x !== a && x.machine === a.machine && x.named && x.kind === v) ? `another agent is already named '${v}'` : null);
   const badName = v => !v ? 'a name is needed' : /[.:]/.test(v) ? 'tmux would rewrite "." and ":" to "_", so pick a name without them' : null;
   const A = {
-    killPane() { if (remoteAct('close')) return; const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'agent' || r.kind === 'pane') { const win = rowWin(r), pidx = r.kind === 'agent' ? r.a.pidx : r.pidx, w = winOf(r.s.id, win), last = w.cmds.length === 1; const target = `${r.s.name}:${win}` + (last ? '' : `.${pidx}`); const what = r.kind === 'agent' ? r.a.kind : whatOf(r); const killIt = () => { removePane(r.s.id, win, pidx); }; const sessionLast = last && S.windows.filter(x => x.s === r.s.id).length === 1; const wts = sessionLast ? S.sessions.filter(x => x.wtOf === r.s.id) : []; const closes = sessionLast ? " It is the session's last pane, so the session closes with it." : last ? " It is the window's last pane, so the window closes too." : ''; if (wts.length) groupClose(r.s, `kill-pane ${target} (${what})?${closes}`, wts, killIt); else S.overlay = { type: 'confirm', message: `kill-pane ${target} (${what})?${closes}`, onYes: killIt }; } else if (r.kind === 'session') {
+    killPane() { const h0 = cur(); if (h0 && h0.kind === 'machine') { headerKill(h0.mach); return; } if (remoteAct('close')) return; const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'agent' || r.kind === 'pane') { const win = rowWin(r), pidx = r.kind === 'agent' ? r.a.pidx : r.pidx, w = winOf(r.s.id, win), last = w.cmds.length === 1; const target = `${r.s.name}:${win}` + (last ? '' : `.${pidx}`); const what = r.kind === 'agent' ? r.a.kind : whatOf(r); const killIt = () => { removePane(r.s.id, win, pidx); }; const sessionLast = last && S.windows.filter(x => x.s === r.s.id).length === 1; const wts = sessionLast ? S.sessions.filter(x => x.wtOf === r.s.id) : []; const closes = sessionLast ? " It is the session's last pane, so the session closes with it." : last ? " It is the window's last pane, so the window closes too." : ''; if (wts.length) groupClose(r.s, `kill-pane ${target} (${what})?${closes}`, wts, killIt); else S.overlay = { type: 'confirm', message: `kill-pane ${target} (${what})?${closes}`, onYes: killIt }; } else if (r.kind === 'session') {
       const wts = S.sessions.filter(x => x.wtOf === r.s.id);
       if (!wts.length) S.overlay = { type: 'confirm', message: `kill-session ${r.s.name}?`, onYes: () => { dropSession(r.s, true); } };
       else groupClose(r.s, `kill-session ${r.s.name}?`, wts, () => { dropSession(r.s, false); });
@@ -1159,16 +1202,16 @@
       S.overlay = { type: 'confirm', strict: true, message: `git will not remove ${r.wt.branch}: it has modified or untracked files. remove anyway? uncommitted changes are lost`, onYes: () => gone() };
     } }; },
     renameWindow() { const r = cur(); const win = r && rowWin(r); if (win === null || win === undefined) { toast('r on a header renames the session'); return; } const w = winOf(r.s.id, win); S.overlay = { type: 'prompt', title: `rename-window ${r.s.name}:${win}`, q: w.name, onSubmit: v => { const e = badName(v); if (e) { S.overlay.error = e; return false; } w.name = v; } }; },
-    rename() { if (remoteAct('rename')) return; const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'agent') { S.overlay = { type: 'menu', title: `rename what? ${r.s.name}:${where(r.s.id, r.a.win, r.a.pidx)}`, sel: 0, items: [ { key: 'w', label: `the window  (now "${winOf(r.s.id, r.a.win).name}")`, act: A.renameWindow }, { key: 'a', label: `the agent  (taw label, now "${r.a.kind}"; also the CLI handle)`, act: A.nameAgent } ] }; return; } if (r.kind === 'pane') { A.renameWindow(); return; } if (r.kind === 'session') { A.renameSession(); return; } toast('a closed worktree keeps its branch name'); },
+    rename() { if (cur() && cur().kind === 'machine') { toast(NEEDS_ROW('r')); return; } if (remoteAct('rename')) return; const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'agent') { S.overlay = { type: 'menu', title: `rename what? ${r.s.name}:${where(r.s.id, r.a.win, r.a.pidx)}`, sel: 0, items: [ { key: 'w', label: `the window  (now "${winOf(r.s.id, r.a.win).name}")`, act: A.renameWindow }, { key: 'a', label: `the agent  (taw label, now "${r.a.kind}"; also the CLI handle)`, act: A.nameAgent } ] }; return; } if (r.kind === 'pane') { A.renameWindow(); return; } if (r.kind === 'session') { A.renameSession(); return; } toast('a closed worktree keeps its branch name'); },
     renameSession() { const r = cur(); if (!r) return; S.overlay = { type: 'prompt', title: `rename-session ${r.s.name}`, q: r.s.name, onSubmit: v => { const e = badName(v) || (S.sessions.some(s => s !== r.s && s.name === v) ? `duplicate session: ${v}` : null); if (e) { S.overlay.error = e; return false; } r.s.name = v; r.s.renamed = true; } }; },
     nameAgent() { const r = cur(); if (!r || r.kind !== 'agent') { toast('only an agent row has an agent to name'); return; } S.overlay = { type: 'prompt', title: `name agent (taw label for ${r.a.kind}, not a tmux rename)`, q: '', onSubmit: v => { const e = agentNameProblem(r.a, v); if (e) { S.overlay.error = e; return false; } r.a.kind = v; r.a.named = true; toast(`renamed agent to ${v}`); } }; },
     newSession() { S.overlay = { type: 'picker', q: '', sel: 0, cands: [] }; },
-    newWorktree() { if (remoteAct('worktree')) return; const r = cur(); if (!r || r.kind === 'project') return; const label = r.s.name; S.overlay = { type: 'prompt', title: `new worktree in ${label}: branch`, q: '', onSubmit: v => { rpage(`here taw makes the worktree ~/.tmux-agent-wizard/worktrees/${wtFolder(r.s, v)} on a new branch ${v}, opens its session, and the popup closes`); } }; },
+    newWorktree() { if (cur() && cur().kind === 'machine') { toast(NEEDS_ROW('w')); return; } if (remoteAct('worktree')) return; const r = cur(); if (!r || r.kind === 'project') return; const label = r.s.name; S.overlay = { type: 'prompt', title: `new worktree in ${label}: branch`, q: '', onSubmit: v => { rpage(`here taw makes the worktree ~/.tmux-agent-wizard/worktrees/${wtFolder(r.s, v)} on a new branch ${v}, opens its session, and the popup closes`); } }; },
     settings() { S.overlay = { type: 'settings' }; },
     pasteImage() { const r = cur(); if (!r || r.kind !== 'agent') { toast('only an agent row takes an image'); return; } const m = r.s.machine; if (m && !machineLive(m)) { rtoast(notConnected(m)); return; } if (r.a.state === 'blocked') { (m ? rtoast : toast)('the agent is waiting on a question: answer it, then paste the image'); return; } const pane = m ? r.a.pane.slice(m.length) : r.a.pane; if (m) rtoast(`pasting the image into ${m}:${pane}`); else toast(`pasting the image into ${pane}`); setTimeout(() => { if (m) rtoast(`image pasted into ${pane} on ${m}`); else toast(`image pasted into ${pane}`); draw(); }, 900); },
     help() { S.overlay = { type: 'help' }; },
   };
-  function contextMenu() { const r = cur(); if (!r || r.kind === 'project') return; const items = [];
+  function contextMenu() { const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'machine') { toast(NEEDS_ROW('the menu')); return; } const items = [];
     items.push({ key: 'Enter', label: 'go', act: go });
     if (r.kind !== 'worktree') items.push({ key: 'r', label: r.kind === 'agent' ? 'rename (window or agent)' : r.kind === 'pane' ? 'rename the window' : 'rename the session', act: A.rename });
     items.push({ key: 'x', label: r.kind === 'session' ? 'close the session (kill-session)' : r.kind === 'worktree' ? 'remove the worktree' : 'close this pane (kill-pane)', act: A.killPane });
@@ -1202,8 +1245,8 @@
     return true;
   }
   const DEPTHS = ['sessions', 'agents', 'all'];
-  const identity = r => !r ? null : r.kind === 'session' ? { kind: 'session', s: r.s } : r.kind === 'agent' ? { kind: 'agent', s: r.s, a: r.a } : r.kind === 'pane' ? { kind: 'pane', s: r.s, win: r.win, pidx: r.pidx } : r.kind === 'project' ? { kind: 'project', path: r.path } : { kind: 'worktree', s: r.s, wt: r.wt };
-  const sameRow = (r, id) => id && r.kind === id.kind && r.s === id.s && (id.kind === 'session' || (id.kind === 'agent' && r.a === id.a) || (id.kind === 'pane' && r.win === id.win && r.pidx === id.pidx) || (id.kind === 'worktree' && r.wt === id.wt) || (id.kind === 'project' && r.path === id.path));
+  const identity = r => !r ? null : r.kind === 'machine' ? { kind: 'machine', mach: r.mach } : r.kind === 'session' ? { kind: 'session', s: r.s } : r.kind === 'agent' ? { kind: 'agent', s: r.s, a: r.a } : r.kind === 'pane' ? { kind: 'pane', s: r.s, win: r.win, pidx: r.pidx } : r.kind === 'project' ? { kind: 'project', path: r.path } : { kind: 'worktree', s: r.s, wt: r.wt };
+  const sameRow = (r, id) => id && r.kind === id.kind && r.s === id.s && (id.kind === 'session' || (id.kind === 'agent' && r.a === id.a) || (id.kind === 'pane' && r.win === id.win && r.pidx === id.pidx) || (id.kind === 'worktree' && r.wt === id.wt) || (id.kind === 'project' && r.path === id.path) || (id.kind === 'machine' && r.mach === id.mach));
   function keepCursor(change) { const before = identity(cur()); change(); ROWS_CACHE = buildRows(); const find = id => ROWS_CACHE.findIndex(r => sameRow(r, id)); let i = -1; if (S.anchor && S.anchor.kind !== 'session' && before && S.anchor.s === before.s) i = find(S.anchor); if (i < 0) i = find(before); if (i < 0 && before) i = ROWS_CACHE.findIndex(r => r.s === before.s && (S.flat || r.kind === 'session')); if (i >= 0) S.sel = i; else S.sel = Math.min(S.sel, Math.max(0, ROWS_CACHE.length - 1)); S.keptCursor = true; }
   function stepDepth(d) { keepCursor(() => { const i = DEPTHS.indexOf(S.depth); S.depth = DEPTHS[Math.max(0, Math.min(2, i + d))]; }); }
   function toggleFlat() { keepCursor(() => { S.flat = !S.flat; }); }

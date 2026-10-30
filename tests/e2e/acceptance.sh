@@ -4312,6 +4312,7 @@ rm_feed_pid() {
 }
 rm_feed=$(rm_feed_pid)
 rm_track far "$rm_feed"
+rm_toast_gone() { ! rm_has "studio $rm_words (last seen"; }
 rm_attaches() { local n=1 c=0 f; while [ "$n" -le "$(rm_calls)" ]; do f="$rm_dir/calls/$n"; tr '\0' ' ' < "$f" | grep -qF "'machine' 'attach'" && c=$((c+1)); n=$((n+1)); done; echo "$c"; }
 if rm_live "(f) the machine dropping off"; then
   rm_tab_to gardener 4
@@ -4340,19 +4341,38 @@ $(rm_dump)"; rm_dead=1; fi
   # Tab once more, from this Mac's last stop, which is also its first: with studio's rows live it would go to
   # studio's agent, and with them skipped it comes back to this Mac's first stop, the same row. `j` and `k` show
   # where the cursor is, in order, so that the screen has been drawn after the Tab before it is read: `j` goes
-  # down onto the row under this Mac's agent, studio's session (greyed, a row the number key skips and the arrow
-  # keys do not; it is where Enter is pressed next), and `k` goes back up to where Tab left the cursor.
+  # down onto the line under this Mac's agent, studio's name line (the cursor stops on a machine's name line with
+  # `j`, `k`, the arrows and a click; Tab and the number keys pass it), and the next `j` onto studio's session
+  # below it (greyed, a row the number key skips and the arrow keys do not).
   rm_press Tab
   rm_press j
+  rm_wait 2000 rm_selected_has "● studio"
+  check "(f) the cursor goes down from there onto studio's name line, not its session row" "1 0" "$(rm_selected | grep -cF '● studio') $(rm_selected | grep -cF '2   garden')"
+  # Enter on studio's name line, studio away, says the same not-connected words as its rows do (with "(last seen",
+  # which only the toast has), and runs nothing. The toast lives 4 s (TOAST_TTL): it is waited out, so that the
+  # Enter on the session row below says it afresh and is not taken for this one.
+  rm_press Enter
+  if rm_wait 5000 rm_has "studio $rm_words (last seen"; then ok "(f) Enter on studio's name line says studio is not connected"; else bad "(f) Enter on studio's name line says studio is not connected" "the screen was:
+$(rm_dump)"; fi
+  check "(f) ... and attached nothing, from the name line" "$rm_attaches_before" "$(rm_attaches)"
+  if rm_wait 8000 rm_toast_gone; then ok "(f) the toast is gone again"; else bad "(f) the toast is gone again" "the screen was:
+$(rm_dump)"; fi
+  rm_press j
   rm_wait 2000 rm_selected_has "2   garden"
-  check "(f) the cursor goes down from there onto studio's session" "1" "$(rm_selected | grep -cF '2   garden')"
+  check "(f) the next j goes down onto studio's session" "1" "$(rm_selected | grep -cF '2   garden')"
+  rm_press k
+  rm_wait 2000 rm_selected_has "● studio"
   rm_press k
   rm_wait 2000 rm_selected_has claude
   # The row's name part only (the age and the preview beside it change on their own): the same words, and they name claude.
   rm_landed_row=$(rm_row_name "$(rm_selected)")
   check "(f) Tab from this Mac's last stop lands on this Mac's first stop: the same row's name part, word for word, and it is claude's" "1 $rm_mac_row" "$(case "$rm_mac_row" in *claude*) echo 1 ;; *) echo 0 ;; esac) $rm_landed_row"
+  # Two `j` again, the cursor on studio's session row for the Enter.
+  rm_press j
+  rm_wait 2000 rm_selected_has "● studio"
   rm_press j
   rm_wait 2000 rm_selected_has "2   garden"
+  check "(f) the cursor is on studio's session row before the Enter" "1" "$(rm_selected | grep -cF '2   garden')"
   # Enter on a greyed row says the not-connected words (with "(last seen", which only the toast has), and runs nothing.
   rm_press Enter
   if rm_wait 5000 rm_has "studio $rm_words (last seen"; then ok "(f) Enter on a greyed row says studio is not connected"; else bad "(f) Enter on a greyed row says studio is not connected" "the screen was:

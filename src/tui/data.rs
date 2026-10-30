@@ -183,8 +183,9 @@ pub struct Snapshot {
     /// open` before the popup exists), never from the environment: `display-popup -E` does
     /// not give its command the invoking pane's `$TMUX_PANE`.
     pub own_pane: Option<String>,
-    /// The session the popup's client is showing (`own_pane`'s session, else the first
-    /// attached one), as a session id. Drawn as `*` on its header.
+    /// The session the popup's client is showing, as a session id: the client's own `#{client_session}` when `build`
+    /// could read it and the session is listed, else `own_pane`'s session, else the session a client attached to
+    /// last. Drawn as `*` on its header.
     pub current_session: Option<String>,
     /// The session to go back to: the client's `#{client_last_session}` when `build` could
     /// read it, else the most recently attached session other than the current one
@@ -655,8 +656,10 @@ fn build_with(
     let mut snapshot = build_from(&panes, &sessions, &windows, origin, &|path| git.get(path));
     snapshot.view = view;
     snapshot.view_error = view_error;
-    // The client's own idea of "last session" beats the timestamps when it can be read:
-    // it is per client, so two screens each go back to their own place.
+    // The client's own idea of its session and its "last session" beat the pane and the timestamps when they can
+    // be read: they are per client, so two screens each show their own place and go back to it. The client's
+    // session comes first because with grouped sessions a pane is listed once per session of its group, and the
+    // first of them can be another session than the one the client is in.
     if pane_theme.is_some() {
         snapshot.client_theme = said.as_deref().and_then(parse_pane_theme);
     } else if let Some(said) = said {
@@ -666,6 +669,10 @@ fn build_with(
             snapshot.current_session.as_deref(),
             cfg.theme.auto_switch,
         );
+        if let Some(here) = read.current_session {
+            snapshot.previous_session = previous_session(&sessions, Some(here.as_str()));
+            snapshot.current_session = Some(here);
+        }
         if let Some(previous) = read.previous_session {
             snapshot.previous_session = Some(previous);
         }
@@ -674,9 +681,12 @@ fn build_with(
     Ok((snapshot, sessions))
 }
 
-/// What one question to the popup's client answers: its last session and, when asked, its theme.
+/// What one question to the popup's client answers: its session, its last session and, when asked, its theme.
 #[derive(Debug, PartialEq, Eq)]
 struct ClientRead {
+    /// `#{client_session}` as a session id: `None` when there is no resolvable client, the answer is empty, or it
+    /// names a session that is not in the list.
+    current_session: Option<String>,
     /// `#{client_last_session}` as a session id: `None` when there is no resolvable client, the
     /// option is empty, it names a session that is gone, or it names the current session (tmux
     /// reports the current one as "last" right after a fresh attach).
@@ -686,27 +696,33 @@ struct ClientRead {
     theme: Option<String>,
 }
 
-/// The question to the popup's client for `#{client_last_session}`, and `#{client_theme}` when `with_theme`: its
-/// name and the format, asked in the call that reads the list, so a popup that follows the terminal's light or
-/// dark mode makes no further process each tick.
+/// The question to the popup's client for `#{client_session}` and `#{client_last_session}`, and `#{client_theme}`
+/// first when `with_theme`: its name and the format, asked in the call that reads the list, so a popup that follows
+/// the terminal's light or dark mode, or knows its client's session, makes no further process each tick. The fields
+/// are split by a tab: tmux keeps spaces in a session's name but writes a tab in it as `\t`, so no name holds one.
 ///
 /// The popup's client is `client`, the one its launcher named, and read by name; with none
 /// (a `taw ui` typed in a pane) it is picked from those attached, by hand. Both are per client,
 /// so with two screens on one session it is the popup's own screen that counts, and the first
-/// client the server lists is the wrong one half the time. Without `with_theme` the question is
-/// the one it always was, `#{client_last_session}` alone. `None` when no client can be found.
+/// client the server lists is the wrong one half the time. `None` when no client can be found.
 fn ask_client(t: &Tmux, client: Option<&str>, with_theme: bool) -> Option<(String, &'static str)> {
     let client = match client {
         Some(named) => named.to_string(),
         None => crate::cli::common::resolve_client(t).ok()?,
     };
     let format = if with_theme {
-        "#{client_theme} #{client_last_session}"
+        CLIENT_FORMAT_WITH_THEME
     } else {
-        "#{client_last_session}"
+        CLIENT_FORMAT
     };
     Some((client, format))
 }
+
+/// [`ask_client`]'s question: the client's session, a tab, its last session.
+const CLIENT_FORMAT: &str = "#{client_session}\t#{client_last_session}";
+
+/// [`CLIENT_FORMAT`] after the client's theme and a tab.
+const CLIENT_FORMAT_WITH_THEME: &str = "#{client_theme}\t#{client_session}\t#{client_last_session}";
 
 /// `#{client_theme}` of the client tmux finds for the caller, for `taw app`, which has no client of its own. `-t
 /// <pane>` does not choose it: tmux takes the pane named by the caller's `TMUX_PANE`, which is the app's own pane,
@@ -730,35 +746,38 @@ fn parse_pane_theme(said: &str) -> Option<String> {
     Some(said.trim().to_string()).filter(|theme| !theme.is_empty())
 }
 
-/// [`ask_client`]'s answer, as tmux printed it: the theme first (one word, empty on a tmux that
-/// has none) when it was asked for, then the last session's name, which may hold spaces.
+/// [`ask_client`]'s answer, as tmux printed it, its fields split by tabs: the theme first (one word, empty on a tmux
+/// that has none) when it was asked for, then the client's session's name and the last session's name, each of which
+/// may hold spaces. `current` is the session the popup is in by its own pane (or the one attached last), which the
+/// client's session replaces when it is listed; the last session is never the current one.
 fn parse_client_read(
     said: &str,
     sessions: &[SessionInfo],
     current: Option<&str>,
     with_theme: bool,
 ) -> ClientRead {
-    let (theme, name) = if with_theme {
-        let said = said.trim_end_matches(['\n', '\r']);
-        let (theme, name) = said.split_once(' ').unwrap_or((said, ""));
-        (
-            Some(theme.trim().to_string()).filter(|t| !t.is_empty()),
-            name,
-        )
+    let mut fields = said.trim_end_matches(['\n', '\r']).split('\t');
+    let theme = if with_theme {
+        fields
+            .next()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
     } else {
-        (None, said)
-    };
-    let name = name.trim();
-    let previous_session = if name.is_empty() {
         None
-    } else {
-        sessions
-            .iter()
-            .find(|s| s.session_name == name)
-            .map(|s| s.session_id.clone())
-            .filter(|id| Some(id.as_str()) != current)
     };
+    let id_of = |name: Option<&str>| {
+        name.filter(|name| !name.is_empty()).and_then(|name| {
+            sessions
+                .iter()
+                .find(|s| s.session_name == name)
+                .map(|s| s.session_id.clone())
+        })
+    };
+    let current_session = id_of(fields.next());
+    let here = current_session.as_deref().or(current);
+    let previous_session = id_of(fields.next()).filter(|id| Some(id.as_str()) != here);
     ClientRead {
+        current_session,
         previous_session,
         theme,
     }
@@ -868,40 +887,101 @@ mod tests {
         vec![session("main", 0), session("work space", 1)]
     }
 
-    /// What the client's one answer holds: the theme first, then the last session's name (which may hold spaces).
+    /// What the client's one answer holds, split by tabs: the theme first, then its session's name and its last
+    /// session's name (each of which may hold spaces).
     #[test]
-    fn the_clients_answer_is_its_theme_then_its_last_session() {
+    fn the_clients_answer_is_its_theme_then_its_session_then_its_last_session() {
         let sessions = two_sessions();
-        let work = sessions[1].session_id.clone();
+        let (main, work) = (
+            sessions[0].session_id.clone(),
+            sessions[1].session_id.clone(),
+        );
         for (said, theme) in [
-            ("dark work space\n", "dark"),
-            ("light work space", "light"),
-            ("unknown work space", "unknown"),
+            ("dark\tmain\twork space\n", "dark"),
+            ("light\tmain\twork space", "light"),
+            ("unknown\tmain\twork space", "unknown"),
         ] {
             let read = parse_client_read(said, &sessions, None, true);
             assert_eq!(read.theme.as_deref(), Some(theme), "{said:?}");
+            assert_eq!(
+                read.current_session.as_deref(),
+                Some(main.as_str()),
+                "{said:?}"
+            );
             assert_eq!(
                 read.previous_session.as_deref(),
                 Some(work.as_str()),
                 "{said:?}"
             );
         }
-        // tmux before 3.6 expands the format to nothing: no theme, and the session is still read.
-        let old = parse_client_read(" work space\n", &sessions, None, true);
+        // tmux before 3.6 expands the theme to nothing: no theme, and the sessions are still read.
+        let old = parse_client_read("\twork space\tmain\n", &sessions, None, true);
         assert_eq!(old.theme, None);
-        assert_eq!(old.previous_session.as_deref(), Some(work.as_str()));
-        // No last session: a theme and nothing else.
-        let alone = parse_client_read("dark \n", &sessions, None, true);
+        assert_eq!(old.current_session.as_deref(), Some(work.as_str()));
+        assert_eq!(old.previous_session.as_deref(), Some(main.as_str()));
+        // No last session: a theme, the session and nothing else.
+        let alone = parse_client_read("dark\twork space\t\n", &sessions, None, true);
         assert_eq!(
-            (alone.theme.as_deref(), alone.previous_session),
-            (Some("dark"), None)
+            (
+                alone.theme.as_deref(),
+                alone.current_session.as_deref(),
+                alone.previous_session
+            ),
+            (Some("dark"), Some(work.as_str()), None)
         );
-        // The current session is never the one to go back to.
-        let current = parse_client_read("dark work space", &sessions, Some(work.as_str()), true);
+        // The current session is never the one to go back to: the client's own, or the one passed when the client
+        // named none.
+        let current = parse_client_read("dark\twork space\twork space", &sessions, None, true);
         assert_eq!(current.previous_session, None);
-        // Not asked for: the answer is the session's name alone, as it was.
-        let plain = parse_client_read("work space\n", &sessions, None, false);
-        assert_eq!((plain.theme, plain.previous_session), (None, Some(work)));
+        let passed = parse_client_read("dark\t\twork space", &sessions, Some(work.as_str()), true);
+        assert_eq!(
+            (passed.current_session, passed.previous_session),
+            (None, None)
+        );
+        // Not asked for: the answer starts with the session's name.
+        let plain = parse_client_read("main\twork space\n", &sessions, None, false);
+        assert_eq!(
+            (plain.theme, plain.current_session, plain.previous_session),
+            (None, Some(main), Some(work))
+        );
+        // Nothing at all (no client answered): nothing read.
+        assert_eq!(
+            parse_client_read("", &sessions, None, false),
+            ClientRead {
+                current_session: None,
+                previous_session: None,
+                theme: None
+            }
+        );
+    }
+
+    /// A client whose session is not in the list (it went between the list and the question) names no current
+    /// session, so the popup's own pane stands; its last session is still read, against that pane's session.
+    #[test]
+    fn a_client_naming_a_session_not_listed_leaves_the_current_one_to_the_pane() {
+        let sessions = two_sessions();
+        let (main, work) = (
+            sessions[0].session_id.clone(),
+            sessions[1].session_id.clone(),
+        );
+        let read = parse_client_read(
+            "gone one\twork space",
+            &sessions,
+            Some(main.as_str()),
+            false,
+        );
+        assert_eq!(read.current_session, None);
+        assert_eq!(read.previous_session, Some(work.clone()));
+        let same = parse_client_read(
+            "gone one\twork space",
+            &sessions,
+            Some(work.as_str()),
+            false,
+        );
+        assert_eq!(
+            same.previous_session, None,
+            "the pane's session is the current one"
+        );
     }
 
     /// `taw app` asks the client that shows its pane, by the pane, once; an empty answer (an old tmux) is none.
@@ -944,23 +1024,26 @@ mod tests {
         )
     }
 
-    /// The popup's client is asked by name, for its theme and its last session together; the question is the
-    /// old one, `#{client_last_session}` alone, when `auto_switch` is off. Asking starts no process when the
-    /// client is named: the question joins the call that reads the list.
+    /// The popup's client is asked by name, for its theme, its session and its last session together, split by
+    /// tabs; without the theme when `auto_switch` is off. Asking starts no process when the client is named: the
+    /// question joins the call that reads the list.
     #[test]
-    fn the_client_is_asked_for_its_theme_and_its_last_session_in_one_question() {
+    fn the_client_is_asked_for_its_theme_and_its_sessions_in_one_question() {
         let dir = tempfile::tempdir().unwrap();
         let (t, log) = stand_in(dir.path(), "light work space");
         assert_eq!(
             ask_client(&t, Some("/dev/ttys009"), true),
             Some((
                 "/dev/ttys009".to_string(),
-                "#{client_theme} #{client_last_session}"
+                "#{client_theme}\t#{client_session}\t#{client_last_session}"
             ))
         );
         assert_eq!(
             ask_client(&t, Some("/dev/ttys009"), false),
-            Some(("/dev/ttys009".to_string(), "#{client_last_session}"))
+            Some((
+                "/dev/ttys009".to_string(),
+                "#{client_session}\t#{client_last_session}"
+            ))
         );
         assert!(!log.exists(), "a process was started to ask");
     }
@@ -1178,17 +1261,20 @@ mod tests {
 
         assert_eq!(
             asked,
-            Some(("/dev/ttys021".to_string(), "#{client_last_session}"))
+            Some((
+                "/dev/ttys021".to_string(),
+                "#{client_session}\t#{client_last_session}"
+            ))
         );
         assert!(
             calls(&log).is_empty(),
             "a client was picked from a listing: {:?}",
             calls(&log)
         );
-        let got = parse_client_read("main", &sessions, Some("$9"), false).previous_session;
+        let got = parse_client_read("\tmain", &sessions, Some("$9"), false).previous_session;
         assert_eq!(got.as_deref(), Some("$4"), "main, by its name");
         assert_eq!(
-            parse_client_read("main", &sessions, Some("$4"), false).previous_session,
+            parse_client_read("\tmain", &sessions, Some("$4"), false).previous_session,
             None
         );
     }
@@ -1204,7 +1290,10 @@ mod tests {
 
         assert_eq!(
             asked,
-            Some(("/dev/ttys001".to_string(), "#{client_last_session}"))
+            Some((
+                "/dev/ttys001".to_string(),
+                "#{client_session}\t#{client_last_session}"
+            ))
         );
         let calls = calls(&log);
         assert!(

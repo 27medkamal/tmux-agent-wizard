@@ -820,6 +820,85 @@ fn the_previous_session_is_the_one_the_popups_own_client_came_from() {
     );
 }
 
+/// The `*` session is the one the popup's client is in at the read (`#{client_session}`), over the session of the
+/// pane the popup was opened from: Enter on this Mac goes to whatever its screen is attached to. The client's session
+/// has a space in its name, which the answer keeps; the `-` session is the client's own last one.
+#[test]
+fn the_current_session_is_the_popups_clients_over_its_own_panes() {
+    let s = Server::start();
+    let t = &s.0;
+    for name in ["pane-here", "client here"] {
+        t.run_ok(&["new-session", "-d", "-s", name, "/bin/sh"])
+            .unwrap();
+    }
+    let client = Client::attach(t, "pane-here");
+    t.run_ok(&["switch-client", "-c", &client.name, "-t", "=client here"])
+        .unwrap();
+    let id_of = |name: &str| t.display(&format!("={name}:"), "#{session_id}").unwrap();
+    let pane = t
+        .list_panes()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.session_name == "pane-here")
+        .expect("its one pane");
+    let cfg = Config::default();
+    let git = GitWorker::new(Duration::from_secs(2));
+
+    let snap = data::build(t, &cfg, &git, Some(&pane.pane_id), Some(&client.name)).unwrap();
+
+    assert_eq!(snap.own_pane.as_deref(), Some(pane.pane_id.as_str()));
+    assert_eq!(
+        (snap.current_session, snap.previous_session),
+        (Some(id_of("client here")), Some(id_of("pane-here"))),
+        "the client's session is current, and the one it came from is the one to go back to"
+    );
+}
+
+/// With grouped sessions a pane is listed once per session of its group, the first of them first: the popup opened
+/// from that pane on a client in the second session of the group is in the second, as its client says, not in the
+/// session the pane is listed under first.
+#[test]
+fn in_a_group_the_current_session_is_the_clients_not_the_panes_first_listed() {
+    let s = Server::start();
+    let t = &s.0;
+    t.run_ok(&["new-session", "-d", "-s", "group-a", "/bin/sh"])
+        .unwrap();
+    t.run_ok(&["new-session", "-d", "-t", "group-a", "-s", "group-b"])
+        .unwrap();
+    let client = Client::attach(t, "group-b");
+    let id_of = |name: &str| t.display(&format!("={name}:"), "#{session_id}").unwrap();
+    // The server's own first session, `api`, is not in the group.
+    let panes: Vec<_> = t
+        .list_panes()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.session_name.starts_with("group-"))
+        .collect();
+    assert_eq!(
+        panes
+            .iter()
+            .map(|p| (p.session_name.as_str(), p.pane_id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("group-a", panes[0].pane_id.as_str()),
+            ("group-b", panes[0].pane_id.as_str())
+        ],
+        "the one pane, listed under each session of its group, the first first"
+    );
+    let cfg = Config::default();
+    let git = GitWorker::new(Duration::from_secs(2));
+
+    let by_name = data::build(t, &cfg, &git, Some(&panes[0].pane_id), Some(&client.name)).unwrap();
+    let by_hand = data::build(t, &cfg, &git, Some(&panes[0].pane_id), None).unwrap();
+
+    assert_eq!(by_name.current_session, Some(id_of("group-b")));
+    assert_eq!(
+        by_hand.current_session,
+        Some(id_of("group-b")),
+        "a `taw ui` typed in the pane asks the client it picks"
+    );
+}
+
 /// A session a real client attached to carries the time tmux says it was attached at (`#{session_last_attached}`),
 /// and one nobody attached to carries none: the row's `last_attached` is what a machine's header goes by to pick the
 /// session used last.

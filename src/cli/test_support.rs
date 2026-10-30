@@ -214,6 +214,7 @@ case "$1" in
         if [ -n "$n" ]; then printf '%s\t{client_pid}\t%%5\t{tty}\n' "$n"; else printf '\t\t%%5\t\n'; fi ;;
       *client_pid*) echo '{client_pid} %5' ;;
       '#{{client_name}}') {name} ;;
+      '#{{client_session}}'*'#{{client_last_session}}') printf '\tmain\n' ;;
       '#{{client_last_session}}') echo main ;;
       '#{{client_theme}}') echo dark ;;
       '#{{pane_id}}') echo '%5' ;;

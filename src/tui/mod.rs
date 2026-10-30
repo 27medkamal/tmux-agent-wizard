@@ -144,9 +144,10 @@ pub fn run(
     follow_theme(cfg, paths, taw_bin, &mut app, &mut shown);
     // taw's bar on the status line of the session the popup was opened from: `taw ui open`
     // put it up and takes it down; the popup keeps its counts fresh by writing the bar's
-    // text, never the line itself. Only while the origin pane is in the snapshot, whose
-    // session is the one the launcher swapped — without it `current_session` falls back to
-    // any attached session. Fixed for the popup's life, like the launcher's restore.
+    // text, never the line itself. Only while the origin pane is in the snapshot: then
+    // `current_session` is the client's session (the one the launcher swapped, read by its
+    // `display-message -p #{session_id}`) or the pane's; without it, it falls back to the
+    // session attached last. Fixed for the popup's life, like the launcher's restore.
     let bar_session = app
         .snap
         .own_pane

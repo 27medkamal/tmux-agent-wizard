@@ -892,6 +892,9 @@ fn in_a_group_the_current_session_is_the_clients_not_the_panes_first_listed() {
     let by_hand = data::build(t, &cfg, &git, Some(&panes[0].pane_id), None).unwrap();
 
     assert_eq!(by_name.current_session, Some(id_of("group-b")));
+    // The session to go back to keeps its rule against the client's session: group-b is the only one ever
+    // attached and the current one, so there is none, where the pane's first session would have made it group-b.
+    assert_eq!(by_name.previous_session, None);
     assert_eq!(
         by_hand.current_session,
         Some(id_of("group-b")),

@@ -309,6 +309,42 @@ fn await_state(server: &Server, pane: &str, writer: &mut std::io::PipeWriter, wa
     }
 }
 
+/// Waits until `pane` shows the whole of the fake agent's screen `screen` (a file in
+/// `tests/fixtures/screens`), every row of it and nothing else. The fake redraws by clearing the
+/// pane and then printing the screen: a read between the two finds a blank pane under the new title,
+/// which matches no rule, and an agent only its hint names that was not working is `unknown` on it.
+/// A test that pins the state an event comes from waits here after each signal, before it feeds the
+/// watcher the output that makes it read the pane.
+fn await_drawn(server: &Server, pane: &str, screen: &str) {
+    let file = format!(
+        "{}/tests/fixtures/screens/{screen}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let want: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    let rows = || -> Vec<String> {
+        let mut rows: Vec<String> = server
+            .0
+            .capture_pane(pane, false)
+            .unwrap()
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .collect();
+        while rows.last().is_some_and(|row| row.is_empty()) {
+            rows.pop();
+        }
+        rows
+    };
+    assert!(
+        poll_until(SETTLE, || rows() == want),
+        "the fake agent never drew {screen}: the pane shows {:?}",
+        rows()
+    );
+}
+
 /// What the watcher leaves on a pane where Claude sits idle at its prompt, so a watcher
 /// started on it takes up from there, with no startup grace. The fake agent is `bash` to
 /// tmux, so the hint is what names it Claude.
@@ -2198,13 +2234,16 @@ fn a_decided_done_written_as_the_pane_comes_into_view(
     let heard = tmp.path().join("hooks-heard.txt");
     let (watcher, mut writer) = watch_through(&server, &pane, shim, &paths, &heard);
 
+    // The watcher reads the pane only when it is fed output: each screen is whole before it is.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "working"),
         "never reached working (state {:?})",
         server.option(&pane, "@agent_state")
     );
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     let after = DoneWriteFiles::in_dir(tmp.path()).after_fed(&mut writer);
     let heard = heard_after_the_done(&heard, &mut writer, watcher.thread().id());
     drop(writer);

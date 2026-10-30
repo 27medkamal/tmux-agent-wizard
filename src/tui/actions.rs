@@ -164,6 +164,28 @@ pub fn exec(
     action: &Action,
     client: Option<&str>,
 ) -> anyhow::Result<Outcome> {
+    exec_at(
+        t,
+        cfg,
+        paths,
+        taw_bin,
+        action,
+        client,
+        &dirs::home_dir().unwrap_or_default(),
+    )
+}
+
+/// [`exec`] with the home folder the popup carries ([`crate::tui::app::App::home`]): the run loop passes it, so a
+/// folder a session keeps as `~/notes` is the same one the picker listed.
+pub fn exec_at(
+    t: &Tmux,
+    cfg: &Config,
+    paths: &Paths,
+    taw_bin: &Path,
+    action: &Action,
+    client: Option<&str>,
+    home: &Path,
+) -> anyhow::Result<Outcome> {
     Ok(match action {
         Action::Jump {
             session,
@@ -230,7 +252,7 @@ pub fn exec(
         }
         Action::KillGroup { session } => kill_group(t, cfg, paths, taw_bin, session, client),
         Action::Doorway { machine, id } => doorway(t, client, taw_bin, machine, id),
-        Action::OpenProject { path } => return Ok(open_project(t, cfg, client, path)),
+        Action::OpenProject { path } => return Ok(open_project(t, cfg, client, path, home)),
         Action::NewRemoteSession { machine, .. } => {
             Outcome::toast(crate::machine::words::read_only(machine))
         }
@@ -291,12 +313,16 @@ pub struct Landing {
 /// attach. Whatever the popup would select on the way (the window and the pane of a [`Action::Jump`]) is
 /// selected here, so the attach lands on it. `Err` is the toast's words, and nothing is attached.
 /// An action that is no landing has nowhere to go.
+///
+/// `home` is the home folder the app carries ([`crate::tui::app::App::home`]), which a folder kept as `~/notes` is
+/// read against.
 pub fn land(
     t: &Tmux,
     cfg: &Config,
     paths: &Paths,
     taw_bin: &Path,
     action: &Action,
+    home: &Path,
 ) -> Result<Landing, String> {
     match action {
         Action::Jump {
@@ -320,8 +346,7 @@ pub fn land(
             note: None,
         }),
         Action::OpenProject { path } => {
-            let home = dirs::home_dir().unwrap_or_default();
-            let made = crate::session::create::open_or_create(t, cfg, path, &home)
+            let made = crate::session::create::open_or_create(t, cfg, path, home)
                 .map_err(|e| failure_toast(&e))?;
             Ok(named(t, &made.session_name, collision_note(&made)))
         }
@@ -796,9 +821,8 @@ fn enter_worktree(t: &Tmux, client: Option<&str>, session: &str, done: String) -
 /// The collision note rides in front of a failed switch the way the worktree verbs' note
 /// does: when the proposed name had to grow to dodge one, a popup left open by a failed
 /// switch says which session it made, not just why it could not go there.
-fn open_project(t: &Tmux, cfg: &Config, client: Option<&str>, path: &str) -> Outcome {
-    let home = dirs::home_dir().unwrap_or_default();
-    let outcome = match crate::session::create::open_or_create(t, cfg, path, &home) {
+fn open_project(t: &Tmux, cfg: &Config, client: Option<&str>, path: &str, home: &Path) -> Outcome {
+    let outcome = match crate::session::create::open_or_create(t, cfg, path, home) {
         Ok(outcome) => outcome,
         Err(e) => return Outcome::toast(failure_toast(&e)),
     };
@@ -1702,6 +1726,7 @@ mod tests {
             &crate::plugin::tests_support::test_paths(dir.path()),
             Path::new("/nonexistent/taw"),
             action,
+            dir.path(),
         )
     }
 
@@ -1783,6 +1808,7 @@ mod tests {
             &Action::OpenProject {
                 path: project.display().to_string(),
             },
+            dir.path(),
         )
         .unwrap();
 
@@ -1822,6 +1848,7 @@ mod tests {
             &Action::OpenProject {
                 path: project.display().to_string(),
             },
+            dir.path(),
         )
         .unwrap();
         let note = landing.note.expect("a note for the name that changed");
@@ -1861,6 +1888,7 @@ mod tests {
                 &Action::OpenWorktree {
                     workspace: workspace.into(),
                 },
+                dir.path(),
             )
             .unwrap()
             .note
@@ -1932,6 +1960,7 @@ mod tests {
                 workspace: "w3".into(),
                 branch: "feature".into(),
             },
+            dir.path(),
         )
         .unwrap();
 

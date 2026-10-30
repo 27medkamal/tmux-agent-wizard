@@ -227,28 +227,39 @@ fn a_directory_with_a_session_is_switched_to_and_no_second_one_is_made() {
     );
 }
 
-/// A folder with a session tmux keeps under another spelling of it (through a symlink, `via/notes` for
-/// `projects/notes`): the session's name, its path as tmux keeps it, and the popup over the server with `n`
-/// pressed and the folder's own path typed into the picker.
-fn n_on_a_folder_kept_through_a_link<'a>(
+/// How tmux keeps the path of the session a test makes for a folder.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// Through a symlink: `via/notes` for `projects/notes`.
+    ThroughALink,
+    /// With a tilde: `~/notes` for the `notes` folder of the test's own home. tmux does not expand it.
+    WithATilde,
+}
+
+/// A folder with a session tmux keeps under another spelling of it (see [`Kept`]): the session's name, its path as
+/// tmux keeps it, and the popup over the server with `n` pressed and the folder's own path typed into the
+/// picker. The home is the test's own (`app.home`), never the real one.
+fn n_on_a_folder_kept_as<'a>(
     tmp: &tempfile::TempDir,
     cfg: &'a mut Option<Config>,
+    kept: Kept,
 ) -> (Server, App<'a>, String) {
     let home = dir(tmp, "home");
     let projects = dir(tmp, "projects");
-    let notes = dir(tmp, "projects/notes");
-    std::os::unix::fs::symlink(&projects, tmp.path().join("via")).unwrap();
-    let via = tmp.path().join("via/notes");
+    let (notes, spelling) = match kept {
+        Kept::ThroughALink => {
+            let notes = dir(tmp, "projects/notes");
+            std::os::unix::fs::symlink(&projects, tmp.path().join("via")).unwrap();
+            (
+                notes,
+                tmp.path().join("via/notes").to_str().unwrap().to_string(),
+            )
+        }
+        Kept::WithATilde => (dir(tmp, "home/notes"), "~/notes".to_string()),
+    };
     let s = Server::start("main", &home);
-    s.0.run_ok(&[
-        "new-session",
-        "-d",
-        "-s",
-        "scratch",
-        "-c",
-        via.to_str().unwrap(),
-    ])
-    .unwrap();
+    s.0.run_ok(&["new-session", "-d", "-s", "scratch", "-c", &spelling])
+        .unwrap();
     let scratch =
         s.0.list_sessions()
             .unwrap()
@@ -256,7 +267,7 @@ fn n_on_a_folder_kept_through_a_link<'a>(
             .find(|session| session.session_name == "scratch")
             .expect("the session was made");
     // Positive half: tmux keeps the spelling it was given, so the folder is only found as a folder.
-    assert_eq!(Path::new(&scratch.session_path), via);
+    assert_eq!(scratch.session_path, spelling);
     let cfg = cfg.insert(self::cfg(&projects));
     let snap = data::build(
         &s.0,
@@ -274,19 +285,27 @@ fn n_on_a_folder_kept_through_a_link<'a>(
     (s, app, scratch.session_id)
 }
 
-/// `n` in the popup on a folder whose session tmux keeps under another spelling goes to that session: no
-/// second one is made, and the popup's client is moved there.
-#[test]
-fn n_in_the_popup_on_a_folder_whose_session_is_kept_through_a_link_goes_to_it() {
+/// `n` in the popup on the folder: no second session is made, and the popup's client is moved to the one there.
+fn n_in_the_popup_goes_to_the_session_kept_as(kept: Kept) {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = None;
-    let (s, mut app, _) = n_on_a_folder_kept_through_a_link(&tmp, &mut cfg);
+    let (s, mut app, _) = n_on_a_folder_kept_as(&tmp, &mut cfg, kept);
     // A real client on the test server, as the popup has one, so the switch can move it.
     let _client = Client::attach(&s.0, "main");
     assert_eq!(client_session(&s.0), "main", "the client starts elsewhere");
 
     let open = app.on_key(key(KeyCode::Enter)).expect("Enter opens it");
-    let outcome = exec(&s.0, cfg.as_ref().unwrap(), &open);
+    let home = app.home.clone();
+    let outcome = actions::exec_at(
+        &s.0,
+        cfg.as_ref().unwrap(),
+        &Paths::from_env(),
+        Path::new("/nonexistent/taw"),
+        &open,
+        None,
+        &home,
+    )
+    .expect("exec reports failure as a toast, never as an error");
 
     assert_eq!(session_names(&s.0), ["main", "scratch"], "{outcome:?}");
     // No toast at all, so no `duplicate` one either.
@@ -299,19 +318,20 @@ fn n_in_the_popup_on_a_folder_whose_session_is_kept_through_a_link_goes_to_it() 
 }
 
 /// The same `n` in taw app lands in that session (the app's own way in, [`actions::land`]), and makes none.
-#[test]
-fn n_in_the_app_on_a_folder_whose_session_is_kept_through_a_link_lands_in_it() {
+fn n_in_the_app_lands_in_the_session_kept_as(kept: Kept) {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = None;
-    let (s, mut app, scratch_id) = n_on_a_folder_kept_through_a_link(&tmp, &mut cfg);
+    let (s, mut app, scratch_id) = n_on_a_folder_kept_as(&tmp, &mut cfg, kept);
 
     let open = app.on_key(key(KeyCode::Enter)).expect("Enter opens it");
+    let home = app.home.clone();
     let landing = actions::land(
         &s.0,
         cfg.as_ref().unwrap(),
         &Paths::from_env(),
         Path::new("/nonexistent/taw"),
         &open,
+        &home,
     )
     .expect("a landing, no failure");
 
@@ -321,6 +341,26 @@ fn n_in_the_app_on_a_folder_whose_session_is_kept_through_a_link_lands_in_it() {
         landing.target
     );
     assert_eq!(session_names(&s.0), ["main", "scratch"]);
+}
+
+#[test]
+fn n_in_the_popup_on_a_folder_whose_session_is_kept_through_a_link_goes_to_it() {
+    n_in_the_popup_goes_to_the_session_kept_as(Kept::ThroughALink);
+}
+
+#[test]
+fn n_in_the_app_on_a_folder_whose_session_is_kept_through_a_link_lands_in_it() {
+    n_in_the_app_lands_in_the_session_kept_as(Kept::ThroughALink);
+}
+
+#[test]
+fn n_in_the_popup_on_a_folder_whose_session_is_kept_with_a_tilde_goes_to_it() {
+    n_in_the_popup_goes_to_the_session_kept_as(Kept::WithATilde);
+}
+
+#[test]
+fn n_in_the_app_on_a_folder_whose_session_is_kept_with_a_tilde_lands_in_it() {
+    n_in_the_app_lands_in_the_session_kept_as(Kept::WithATilde);
 }
 
 /// A directory that is not there any more is a toast and creates nothing: the list is read

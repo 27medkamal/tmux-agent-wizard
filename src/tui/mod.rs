@@ -347,7 +347,7 @@ fn perform(
         pasting.press(tmux, paths, pane, |words| app.toast(words));
         return Ok(false);
     }
-    let outcome = actions::exec(tmux, cfg, paths, taw_bin, action, client)?;
+    let outcome = actions::exec_at(tmux, cfg, paths, taw_bin, action, client, &app.home)?;
     let done = finish(
         tmux, cfg, paths, machines, git, app, action, outcome, origin, client,
     );

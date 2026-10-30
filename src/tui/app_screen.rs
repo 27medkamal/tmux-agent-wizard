@@ -937,7 +937,7 @@ impl Feed<'_> {
             }
             // The landing may make a session or a worktree first: the screen says so before it starts.
             screen.loading(&app.theme, &landing_words(&app.snap, action));
-            match actions::land(self.tmux, self.cfg, self.paths, taw_bin, action) {
+            match actions::land(self.tmux, self.cfg, self.paths, taw_bin, action, &app.home) {
                 // What the landing made (a session, a worktree) is in the list when it is back: going in
                 // shows it, so it is not read a second time here.
                 Ok(landing) => self.go_in(app, screen, landing)?,
@@ -951,7 +951,9 @@ impl Feed<'_> {
             }
             return Ok(());
         }
-        let outcome = actions::exec(self.tmux, self.cfg, self.paths, taw_bin, action, None)?;
+        let outcome = actions::exec_at(
+            self.tmux, self.cfg, self.paths, taw_bin, action, None, &app.home,
+        )?;
         if let Some(toast) = outcome.toast {
             app.toast(toast);
         }

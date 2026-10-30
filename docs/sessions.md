@@ -138,10 +138,13 @@ leaves them alone. Whether a project is already running is decided by comparing
 `session_path`, never by comparing names, so a session you renamed by hand is still
 found. The one exception is a pre-create hook that chooses a name; see "Create hooks".
 
-In `directory` mode two projects can want the same name. The second one takes the
-shortest suffix of its path that no same-named session shares: opening `~/oss/api`
-while `~/work/api` is running as `api` proposes `oss/api`. The picker shows the
-proposed name before you commit to it.
+Two projects can want the same name, and the second one then gets another in every
+mode. In `directory` mode it takes the shortest suffix of its path that no same-named
+session shares: opening `~/oss/api` while `~/work/api` is running as `api` proposes
+`oss/api`. When no suffix is free, and in `short-path` mode, it falls back to the full
+path. When the full path is taken too, and in `full-path` mode, a number goes on the
+end: `-2`, then `-3`, and so on. The picker shows the proposed name before you commit
+to it.
 
 A name you type yourself (at a rename prompt, or as a path) is refused only where
 tmux itself would refuse or rewrite it: empty, containing `.` or `:`, or duplicating a

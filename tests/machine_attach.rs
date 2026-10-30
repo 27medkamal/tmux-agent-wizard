@@ -486,14 +486,14 @@ fn an_attach_shows_no_way_back_message_on_the_machines_own_status_line() {
     status_row_is_the_sessions_own(&machine, &terminal, &typed, "garden");
 }
 
-/// The bound on the status row showing the session's own `[name]` once the machine lists the client: well
-/// inside the 4 s the old message covered the whole status line for.
-const STATUS_ROW_BOUND: Duration = Duration::from_millis(2000);
+/// The bound on the status row showing the session's own `[name]` once the machine lists the client: the
+/// usual 20 s of a positive wait, since the gate runs at a load of 30 to 48.
+const STATUS_ROW_BOUND: Duration = Duration::from_secs(20);
 
 /// Waits (20 s) until the machine's tmux lists a client on `session`, which no message on the status line can
 /// hide; then, within [`STATUS_ROW_BOUND`], the terminal's status row (its last line with text) must show
-/// `[session]` and never the old words. A message sent with the attach covers that row from the start, so the
-/// row would show the words, or nothing of the session's, for the whole bound.
+/// `[session]`, and every sample on the way (one each 50 ms) must not show the old words. A message sent with
+/// the attach covers that row for 4 s from the start, so a sample lands inside it.
 fn status_row_is_the_sessions_own(
     machine: &Server,
     terminal: &Server,

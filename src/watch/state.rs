@@ -1758,7 +1758,8 @@ pub fn seen_written(to: AgentState, foreground: bool) -> Option<bool> {
 pub struct Update {
     /// Every option an occupant owns is dropped (`store::clear_agent`).
     pub clear: bool,
-    /// `@agent_state` and the rule written with it (`store::write_state`).
+    /// `@agent_state` and the rule written with it (`store::write_decided_state`, or `store::write_exit`
+    /// for the state an agent leaves with).
     pub state: Option<(AgentState, Option<String>)>,
     /// A state a hook reported, and what the completion rule makes of it: `(reported, written)`,
     /// written over it with the hook still the source, and only while the pane still holds what

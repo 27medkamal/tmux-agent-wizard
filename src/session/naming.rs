@@ -79,8 +79,9 @@ pub fn base_name(tilde_path: &str, mode: NameMode) -> String {
 }
 
 /// The folder a session's `session_path` names, as a folder and not as a string: a leading `~`
-/// expanded against `home` (tmux keeps `new-session -c ~/x` as `~/x`, unexpanded), then symlinks,
-/// `.`/`..` and a slash at the end resolved where the folder exists. Where it does not, the
+/// expanded against `home` (tmux keeps `new-session -c ~/x` as `~/x`, unexpanded), then, for an absolute
+/// path, symlinks, `.`/`..` and a slash at the end resolved where the folder exists; a relative
+/// path or `~user/x` is kept as spelled. Where it does not, the
 /// expanded path as it is, so two spellings that are the same string still compare equal. Every
 /// place that asks whether a session runs in a folder compares what this gives.
 pub fn folder_of(session_path: &Path, home: &Path) -> PathBuf {
@@ -88,6 +89,11 @@ pub fn folder_of(session_path: &Path, home: &Path) -> PathBuf {
         Some(text) => expand_tilde(text, home),
         None => session_path.to_path_buf(),
     };
+    // Only an absolute path names one folder: a relative one (or `~user/x`, which is not
+    // expanded) would be resolved against taw's own folder, which says nothing of the session's.
+    if !expanded.is_absolute() {
+        return expanded;
+    }
     std::fs::canonicalize(&expanded).unwrap_or(expanded)
 }
 
@@ -326,6 +332,28 @@ mod tests {
         assert_eq!(
             p.collision.as_deref(),
             Some("\"api\" is taken by ~/work/api")
+        );
+    }
+
+    #[test]
+    fn folder_of_compares_a_relative_path_and_a_user_tilde_as_spelled() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("src")).unwrap();
+        // `src` exists in the folder the tests run from; a session whose path is the string `src`
+        // is not in that folder.
+        assert!(Path::new("src").is_dir());
+        assert_eq!(
+            folder_of(Path::new("src"), home.path()),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            folder_of(Path::new("~user/src"), home.path()),
+            PathBuf::from("~user/src")
+        );
+        // `~/src` is still expanded and resolved.
+        assert_eq!(
+            folder_of(Path::new("~/src"), home.path()),
+            std::fs::canonicalize(home.path().join("src")).unwrap()
         );
     }
 }

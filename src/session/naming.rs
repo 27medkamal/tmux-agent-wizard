@@ -108,47 +108,46 @@ pub struct Proposed {
 
 /// The session name to propose for `tilde_path` under `mode`, given the sessions already
 /// running. A collision is another entry with the same proposed name and a *different*
-/// path (the same path is the same session, not a clash). Only `NameMode::Directory` ever
-/// resolves one, by trying progressively longer path suffixes (2, 3, … segments below
-/// `~/`) until one is free, falling back to the full path if none is; the other modes
-/// report no collision even where one nominally exists, since their name already is (or
-/// stands in for) the full path.
+/// path (the same path is the same session, not a clash). Every mode resolves one, so a
+/// folder with no session never gets a name tmux would refuse as a duplicate:
+/// `NameMode::Directory` tries progressively longer path suffixes (2, 3, ... segments below
+/// `~/`), then the full path; `NameMode::ShortPath` tries the full path; when that is taken
+/// too (and in `NameMode::FullPath`, whose name already is the full path, after tmux's
+/// `.` and `:` swaps), the full path with `-2`, `-3` and so on, the first that is free.
 pub fn session_name_for(tilde_path: &str, mode: NameMode, existing: &[Existing]) -> Proposed {
     let want = base_name(tilde_path, mode);
-    let clash = existing
-        .iter()
-        .find(|s| s.name == want && s.path != tilde_path);
-    let Some(clash) = clash else {
+    let taken = |name: &str| {
+        existing
+            .iter()
+            .find(|s| s.name == name && s.path != tilde_path)
+    };
+    let Some(clash) = taken(&want) else {
         return Proposed {
             name: want,
             collision: None,
         };
     };
-    if mode != NameMode::Directory {
-        return Proposed {
-            name: want,
-            collision: None,
-        };
-    }
     let why = format!("\"{want}\" is taken by {}", clash.path);
-    let stripped = tilde_path.strip_prefix("~/").unwrap_or(tilde_path);
-    let parts: Vec<&str> = stripped.split('/').collect();
-    let mut n = 2;
-    while n <= parts.len() {
-        let candidate = tmux_name(&parts[parts.len() - n..].join("/"));
-        if !existing
-            .iter()
-            .any(|s| s.name == candidate && s.path != tilde_path)
-        {
-            return Proposed {
-                name: candidate,
-                collision: Some(why),
-            };
+    let full = base_name(tilde_path, NameMode::FullPath);
+    let mut longer = Vec::new();
+    if mode == NameMode::Directory {
+        let stripped = tilde_path.strip_prefix("~/").unwrap_or(tilde_path);
+        let parts: Vec<&str> = stripped.split('/').collect();
+        for n in 2..=parts.len() {
+            longer.push(tmux_name(&parts[parts.len() - n..].join("/")));
         }
-        n += 1;
     }
+    if mode != NameMode::FullPath {
+        longer.push(full.clone());
+    }
+    let numbered = (2..).map(|n| format!("{full}-{n}"));
+    let name = longer
+        .into_iter()
+        .chain(numbered)
+        .find(|candidate| taken(candidate).is_none())
+        .expect("the numbered names never run out");
     Proposed {
-        name: tmux_name(tilde_path),
+        name,
         collision: Some(why),
     }
 }
@@ -221,7 +220,7 @@ mod tests {
         assert_eq!(
             session_name_for("~/oss/api", NameMode::FullPath, &ex).name,
             "~/oss/api"
-        ); // cannot collide
+        ); // another name: no clash
 
         assert_eq!(
             session_name_for("~/work/api", NameMode::Directory, &ex).collision,
@@ -271,6 +270,62 @@ mod tests {
         assert_eq!(
             expand_tilde("/etc/foo", home),
             std::path::PathBuf::from("/etc/foo")
+        );
+    }
+
+    fn clash(name: &str, path: &str) -> Existing {
+        Existing {
+            name: name.into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn a_short_path_name_held_by_another_folder_falls_back_to_the_full_path() {
+        let ex = vec![clash("~/co/api", "~/code/api")];
+        let p = session_name_for("~/conf/api", NameMode::ShortPath, &ex);
+        assert_eq!(p.name, "~/conf/api");
+        assert_eq!(
+            p.collision.as_deref(),
+            Some("\"~/co/api\" is taken by ~/code/api")
+        );
+        // The full path held as well: the first free numbered name.
+        let ex = vec![
+            clash("~/co/api", "~/code/api"),
+            clash("~/conf/api", "/elsewhere"),
+        ];
+        assert_eq!(
+            session_name_for("~/conf/api", NameMode::ShortPath, &ex).name,
+            "~/conf/api-2"
+        );
+    }
+
+    #[test]
+    fn a_full_path_name_held_by_another_folder_after_tmux_swaps_gets_a_number() {
+        let ex = vec![clash("~/a_b", "~/a_b")];
+        let p = session_name_for("~/a.b", NameMode::FullPath, &ex);
+        assert_eq!(p.name, "~/a_b-2");
+        assert_eq!(p.collision.as_deref(), Some("\"~/a_b\" is taken by ~/a_b"));
+        let ex = vec![clash("~/a_b", "~/a_b"), clash("~/a_b-2", "~/a:b")];
+        assert_eq!(
+            session_name_for("~/a.b", NameMode::FullPath, &ex).name,
+            "~/a_b-3"
+        );
+        // The folder's own session under that name is no clash.
+        assert_eq!(
+            session_name_for("~/a_b", NameMode::FullPath, &ex).collision,
+            None
+        );
+    }
+
+    #[test]
+    fn a_directory_name_whose_every_fallback_is_held_gets_a_number() {
+        let ex = vec![clash("api", "~/work/api"), clash("~/api", "~/a_pi")];
+        let p = session_name_for("~/api", NameMode::Directory, &ex);
+        assert_eq!(p.name, "~/api-2");
+        assert_eq!(
+            p.collision.as_deref(),
+            Some("\"api\" is taken by ~/work/api")
         );
     }
 }

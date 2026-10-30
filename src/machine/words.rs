@@ -208,19 +208,6 @@ pub const GO_USAGE: &str = "--go takes last, a pane of this machine as in %7, a 
 /// attach --new`: a new tmux session on a machine that has none. It is no tmux id, so it cannot be taken for one.
 pub const NEW_ID: &str = "new";
 
-/// What a machine's tmux shows on the status line of a client the app attached, for [`BACK_HINT_MS`]: how to get
-/// back to the taw list. tmux fills in the machine's own prefix (`C-b`, as tmux names it) and the first key of the
-/// plugin's `@agent-wizard` option (`A` by default) when it draws the message, so it is right on that machine
-/// whatever it has set, and for a session that has just been started. Where the plugin is not loaded in that tmux
-/// (`@agent-wizard` unset: only the release binary, a server started before the plugin, a tmux.conf without its
-/// line) there is no such key, and the words name the prefix and `d`, the detach that brings the list back too.
-/// The far tmux still decides between the two, when it draws the message.
-pub const BACK_HINT: &str =
-    "#{?@agent-wizard,#{prefix} + #{s/ .*//r:@agent-wizard},#{prefix} + d}: back to the taw list";
-
-/// How long [`BACK_HINT`] stays on the status line, in milliseconds as tmux's `display-message -d` takes it.
-pub const BACK_HINT_MS: &str = "4000";
-
 /// The row of a connected machine that has no tmux session, the one place to press Enter on.
 pub const NO_SESSION_ROW: &str = "no tmux session here: Enter starts one";
 

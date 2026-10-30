@@ -222,10 +222,10 @@ fn attach(ctx: &Ctx, target: Option<&str>, holder: &str) -> anyhow::Result<Outpu
 
 /// The tmux command `taw machine attach` becomes: `attach-session` on `target`, or with none (`--new`)
 /// `new-session` with no name, run in `home` when it is known (tmux starts it in the folder it is run from,
-/// which is the home folder after an ssh login, and `home` makes that certain), and then `display-message` of
-/// [`words::BACK_HINT`].
+/// which is the home folder after an ssh login, and `home` makes that certain). Nothing follows it: the machine's
+/// status line says nothing of the way back to the list.
 fn far_command(tmux: &crate::tmux::Tmux, target: Option<&str>, home: Option<&Path>) -> Command {
-    let mut command = match target {
+    match target {
         Some(target) => super::open::attach_to(tmux, target),
         None => {
             let mut command = tmux.command();
@@ -235,17 +235,7 @@ fn far_command(tmux: &crate::tmux::Tmux, target: Option<&str>, home: Option<&Pat
             }
             command
         }
-    };
-    // The same tmux invocation goes on once the client is attached (`attach-session ... \; display-message`): the
-    // way back to the list, on the status line for a few seconds.
-    command.args([
-        ";",
-        "display-message",
-        "-d",
-        words::BACK_HINT_MS,
-        words::BACK_HINT,
-    ]);
-    command
+    }
 }
 
 /// The home folder of the user this runs as, from `$HOME`.
@@ -844,25 +834,18 @@ mod new_session_tests {
         assert_eq!(attach.get_current_dir(), None);
     }
 
-    /// Both ways of attaching end with the way back: `; display-message -d 4000 '<words>'`.
+    /// Neither way of attaching shows anything on the machine's status line: the command line is the one tmux
+    /// command and nothing after it (no `; display-message`, which once said the way back for 4 s at every attach).
     #[test]
-    fn both_commands_carry_the_way_back_to_the_list() {
+    fn neither_command_shows_a_message_on_the_machines_status_line() {
         let tmux = Tmux::from_env();
-        for target in [None, Some("%3")] {
+        for (target, verb) in [(None, "new-session"), (Some("%3"), "attach-session")] {
             let args = words_of(&far_command(&tmux, target, None));
-            let tail: Vec<&str> = args
-                .iter()
-                .rev()
-                .take(5)
-                .rev()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(
-                tail,
-                [";", "display-message", "-d", "4000", words::BACK_HINT],
+            assert!(args.contains(&verb.to_string()), "{args:?}");
+            assert!(
+                !args.iter().any(|a| a == ";" || a == "display-message"),
                 "{args:?}"
             );
         }
-        assert!(words::BACK_HINT.ends_with(": back to the taw list"));
     }
 }

@@ -657,8 +657,8 @@ fn the_attach_guardrails_are_documented() {
     }
 }
 
-/// A connected machine with no tmux session has its own row, Enter on it starts one, every attach says the
-/// way back on the machine's own status line, and a doorway app says back to tmux where it said quit.
+/// A connected machine with no tmux session has its own row, Enter on it starts one, the machine's own status line
+/// says nothing of the way back, and a doorway app says back to tmux where it said quit.
 #[test]
 fn the_docs_say_what_a_machine_with_no_tmux_session_shows_and_the_way_back_on_attach() {
     let machines = flat(&read("docs/machines.md"));
@@ -670,8 +670,6 @@ fn the_docs_say_what_a_machine_with_no_tmux_session_shows_and_the_way_back_on_at
         "that number key puts the cursor on it, as a session's number does",
         "`Tab` passes it by",
         "studio has no tmux session now: Enter on its row starts one",
-        "for 4 s on the status line of that machine's tmux",
-        "C-b + A: back to the taw list",
         "In such an app every word that would say quit says `back to tmux`",
         "With no other machine listed, nothing names this machine",
         "or a machine and new as in studio:new",
@@ -681,6 +679,10 @@ fn the_docs_say_what_a_machine_with_no_tmux_session_shows_and_the_way_back_on_at
             "docs/machines.md never says {needle:?}"
         );
     }
+    assert!(
+        !machines.contains("back to the taw list"),
+        "docs/machines.md still says a message shows on the machine's status line"
+    );
     let cli = flat(&read("docs/cli.md"));
     for needle in ["`taw machine attach --new`", "`taw app --go studio:new`"] {
         assert!(cli.contains(needle), "docs/cli.md never says {needle:?}");

@@ -469,26 +469,38 @@ fn new_without_a_terminal_says_so_and_ends_2() {
     );
 }
 
-/// The machine's own tmux says how to get back to the list on the attached client's status line, with its own
-/// prefix and the plugin's key (tmux fills both in), for a target and for `--new` alike.
+/// The words that were once on the machine's status line for 4 s after every attach (the owner's ruling, 30 Oct:
+/// never shown).
+const OLD_BACK_WORDS: &str = "back to the taw list";
+
+/// The machine's own tmux shows no message on the attached client's status line: the session's own status line
+/// is drawn, and nothing says how to get back to the list, for a target and for `--new` alike.
 #[test]
-fn an_attach_says_how_to_get_back_to_the_list_on_the_machines_own_status_line() {
+fn an_attach_shows_no_way_back_message_on_the_machines_own_status_line() {
     let machine = machine();
     let terminal = terminal();
     machine.tmux_ok(&["set-option", "-g", "@agent-wizard", "A"]);
-    let prefix = machine.tmux_ok(&["show-options", "-gv", "prefix"]);
-    let words = format!("{} + A: back to the taw list", prefix.trim());
     let pane = machine.pane_of("garden");
 
     let typed = type_attach(&terminal, &machine, &pane, "mac-1");
 
-    expect_screen(&terminal, &typed, &words, |screen| screen.contains(&words));
+    expect_screen(&terminal, &typed, "the machine's session", |screen| {
+        screen.contains("[garden]")
+    });
+    // The message came with the attach, in the same tmux command line: the status line drawn is the moment it
+    // would have shown. A second look after a while is given too.
+    std::thread::sleep(Duration::from_millis(500));
+    let screen = screen(&terminal);
+    assert!(
+        !screen.contains(OLD_BACK_WORDS),
+        "{screen}\n{}",
+        typed.said(&terminal)
+    );
 }
 
-/// The same for the session `--new` starts, on a machine whose tmux had to be started: the prefix is read when
-/// the message is drawn, so nothing had to be asked of a server that was not there.
+/// The same for the session `--new` starts, on a machine whose tmux had to be started.
 #[test]
-fn a_new_session_says_how_to_get_back_to_the_list_too() {
+fn a_new_session_shows_no_way_back_message_either() {
     let machine = machine();
     let terminal = terminal();
     machine.tmux_ok(&["kill-server"]);
@@ -502,9 +514,14 @@ fn a_new_session_says_how_to_get_back_to_the_list_too() {
 
     let typed = type_attach_new(&terminal, &machine, "mac-1");
 
-    // The plugin is not loaded on this server, so it has no popup key: the words name its prefix and `d`, the key
-    // that does bring the list back there (they used to name an empty key, `C-b + :`).
-    expect_screen(&terminal, &typed, "the way back", |screen| {
-        screen.contains("C-b + d: back to the taw list")
+    expect_screen(&terminal, &typed, "the new session", |screen| {
+        screen.contains("[0]")
     });
+    std::thread::sleep(Duration::from_millis(500));
+    let screen = screen(&terminal);
+    assert!(
+        !screen.contains(OLD_BACK_WORDS),
+        "{screen}\n{}",
+        typed.said(&terminal)
+    );
 }

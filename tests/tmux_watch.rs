@@ -2068,7 +2068,7 @@ fn watch_through(
     (watcher, writer)
 }
 
-/// What the hooks of [`agent_event_hooks`] heard of the agent events, once `agent.done` is among them
+/// What the hooks of [`agent_event_hooks`] heard of the agent events, sorted, once `agent.done` is among them
 /// and two more reads have come: what is announced after the `done` is in it too.
 fn heard_after_the_done(heard: &Path, writer: &mut std::io::PipeWriter) -> Vec<String> {
     let lines = || -> Vec<String> {
@@ -2089,7 +2089,10 @@ fn heard_after_the_done(heard: &Path, writer: &mut std::io::PipeWriter) -> Vec<S
         let _ = writer.flush();
         std::thread::sleep(Duration::from_millis(400));
     }
-    lines()
+    // Sorted: each hook runs in a process of its own, and two of them can append in either order.
+    let mut heard = lines();
+    heard.sort();
+    heard
 }
 
 /// A Claude the watcher reads from its screen finishes its turn behind the user's back, and the user
@@ -2148,7 +2151,7 @@ fn a_decided_done_is_not_written_over_a_pane_the_user_switched_to_after_the_read
     );
     assert_eq!(
         heard,
-        ["agent.working working/idle", "agent.done done/working"],
+        ["agent.done done/working", "agent.working working/idle"],
         "what the hooks heard"
     );
 }
@@ -2164,7 +2167,7 @@ fn a_decided_done_is_written_over_a_pane_still_out_of_view_at_the_write() {
     );
     assert_eq!(
         heard,
-        ["agent.working working/idle", "agent.done done/working"],
+        ["agent.done done/working", "agent.working working/idle"],
         "what the hooks heard"
     );
 }

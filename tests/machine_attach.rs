@@ -479,22 +479,61 @@ const OLD_BACK_WORDS: &str = "back to the taw list";
 fn an_attach_shows_no_way_back_message_on_the_machines_own_status_line() {
     let machine = machine();
     let terminal = terminal();
-    machine.tmux_ok(&["set-option", "-g", "@agent-wizard", "A"]);
     let pane = machine.pane_of("garden");
 
     let typed = type_attach(&terminal, &machine, &pane, "mac-1");
 
-    expect_screen(&terminal, &typed, "the machine's session", |screen| {
-        screen.contains("[garden]")
-    });
-    // The message came with the attach, in the same tmux command line: the status line drawn is the moment it
-    // would have shown. A second look after a while is given too.
-    std::thread::sleep(Duration::from_millis(500));
-    let screen = screen(&terminal);
+    status_row_is_the_sessions_own(&machine, &terminal, &typed, "garden");
+}
+
+/// The bound on the status row showing the session's own `[name]` once the machine lists the client: well
+/// inside the 4 s the old message covered the whole status line for.
+const STATUS_ROW_BOUND: Duration = Duration::from_millis(2000);
+
+/// Waits (20 s) until the machine's tmux lists a client on `session`, which no message on the status line can
+/// hide; then, within [`STATUS_ROW_BOUND`], the terminal's status row (its last line with text) must show
+/// `[session]` and never the old words. A message sent with the attach covers that row from the start, so the
+/// row would show the words, or nothing of the session's, for the whole bound.
+fn status_row_is_the_sessions_own(
+    machine: &Server,
+    terminal: &Server,
+    typed: &Typed,
+    session: &str,
+) {
     assert!(
-        !screen.contains(OLD_BACK_WORDS),
-        "{screen}\n{}",
-        typed.said(&terminal)
+        wait_for(
+            || machine
+                .tmux(&["list-clients", "-F", "#{client_session}"])
+                .is_ok_and(|out| out.lines().any(|line| line == session)),
+            Duration::from_secs(20)
+        ),
+        "the machine never listed a client on {session}:\n{}",
+        typed.said(terminal)
+    );
+    let tag = format!("[{session}]");
+    let start = std::time::Instant::now();
+    let mut row = String::new();
+    while start.elapsed() < STATUS_ROW_BOUND {
+        let shown = screen(terminal);
+        row = shown
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !row.contains(OLD_BACK_WORDS),
+            "{shown}\n{}",
+            typed.said(terminal)
+        );
+        if row.contains(&tag) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "the status row never showed {tag} within {STATUS_ROW_BOUND:?}, last: {row:?}\n{}",
+        typed.said(terminal)
     );
 }
 
@@ -514,14 +553,5 @@ fn a_new_session_shows_no_way_back_message_either() {
 
     let typed = type_attach_new(&terminal, &machine, "mac-1");
 
-    expect_screen(&terminal, &typed, "the new session", |screen| {
-        screen.contains("[0]")
-    });
-    std::thread::sleep(Duration::from_millis(500));
-    let screen = screen(&terminal);
-    assert!(
-        !screen.contains(OLD_BACK_WORDS),
-        "{screen}\n{}",
-        typed.said(&terminal)
-    );
+    status_row_is_the_sessions_own(&machine, &terminal, &typed, "0");
 }

@@ -237,9 +237,10 @@ impl Tmux {
     /// tells `no server running` from the rest ([`no_server`]) as it did.
     ///
     /// `client` is `Some((name, format))` to read `format` for that client at the end of the same call (the
-    /// popup's last session and theme). A client that is gone expands to nothing in tmux 3.6, and a tmux that
-    /// failed on it instead costs only that answer: the markers before it are all there, and the listing is read
-    /// from them.
+    /// popup's last session and theme). tmux 3.6b answers a `-c` that names a client that is gone with the fields
+    /// of a client that is attached (exit 0), not with nothing; the popup's own client goes only with the popup,
+    /// which takes no keys after it, so nothing acts on that answer. A tmux that fails on it instead costs only
+    /// that answer: the markers before it are all there, and the listing is read from them.
     pub fn read_listing(&self, client: Option<(&str, &str)>) -> anyhow::Result<Listing> {
         self.read_listing_asking(client.map(|(name, format)| ("-c", name, format)))
     }

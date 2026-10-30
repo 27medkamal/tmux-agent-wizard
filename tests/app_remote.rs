@@ -144,10 +144,16 @@ fn press(term: &Server, keys: &[&str]) {
 /// The row of the list the cursor is on, as plain text: the line of the screen drawn with the selection's
 /// background (the theme's own, fixed by the default), or empty.
 fn selected_row(term: &Server) -> String {
+    selected_line(term).1
+}
+
+/// The screen line the cursor is on, counted from the top, with its plain text: `(None, "")` when no line is drawn
+/// with the selection's background.
+fn selected_line(term: &Server) -> (Option<usize>, String) {
     let styled = term
         .tmux(&["capture-pane", "-p", "-e", "-t", &term.pane()])
         .unwrap_or_default();
-    for line in styled.lines() {
+    for (y, line) in styled.lines().enumerate() {
         if line.contains("48;2;69;71;90m") {
             let mut plain = String::new();
             let mut chars = line.chars();
@@ -162,10 +168,10 @@ fn selected_row(term: &Server) -> String {
                     plain.push(c);
                 }
             }
-            return plain;
+            return (Some(y), plain);
         }
     }
-    String::new()
+    (None, String::new())
 }
 
 /// Puts the cursor on the row that shows `needle`: `2` is studio's session, then `j` a row at a time, each step
@@ -1643,13 +1649,16 @@ fn enter_on_the_row_of_a_machine_with_no_tmux_starts_a_session_there() {
         row.contains("studio") && row.contains('\u{2501}') && !row.contains(words::NO_SESSION_ROW)
     };
     for _ in 0..12 {
-        let row = selected_row(&rig.term);
+        let (y, row) = selected_line(&rig.term);
         if on_header(&row) {
             break;
         }
         press(&rig.term, &["j"]);
+        // Each step waits for the cursor's line to move (or to be the header the walk is after), not for the
+        // row's text to change: a redraw that rewrites the row in place cannot let a second `j` through.
         expect(&rig, "the cursor moving down a row", || {
-            selected_row(&rig.term) != row
+            let (now, text) = selected_line(&rig.term);
+            on_header(&text) || (now.is_some() && now != y)
         });
     }
     expect(&rig, "the cursor on studio's header", || {

@@ -1433,6 +1433,34 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_view_context_is_the_session_attached_last_when_no_pane_is_known() {
+        let mut docs = session("docs", 0);
+        let mut notes = session("notes", 0);
+        docs.session_attached = 1;
+        notes.session_attached = 1;
+        docs.session_last_attached = 1_700_000_100;
+        notes.session_last_attached = 1_700_000_300;
+        notes.active_window_id = "@2".to_string();
+        let panes = [pane("docs", 0, 0, None), pane("notes", 0, 0, None)];
+        let sessions = [docs.clone(), notes.clone()];
+        // No pane known, and a pane tmux no longer has: the session attached last, in its active window, not the
+        // first attached one.
+        for origin in [None, Some("%99")] {
+            let snap = build_from(&panes, &sessions, &[], origin, &no_git);
+            assert_eq!(
+                snap.current.workspace_id,
+                Some(ids::workspace_id(&notes.session_id)),
+                "origin {origin:?}"
+            );
+            assert_eq!(
+                snap.current.tab_id,
+                Some(ids::tab_id(&notes.session_id, "@2")),
+                "origin {origin:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_context_in_the_clients_session_uses_the_active_window_when_the_pane_is_not_there() {
         let mut docs = session("docs", 0);
         let mut notes = session("notes", 0);

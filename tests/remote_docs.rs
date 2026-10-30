@@ -750,3 +750,38 @@ fn the_docs_say_the_far_n_opens_that_machines_picker_and_an_older_taw_is_told_to
         "docs/keys.md never says what n does on another machine's row"
     );
 }
+
+/// A machine's header: the keys that stop on it are the ones the list has, and Enter there goes where the
+/// docs say (the popup's own session, the session used last, the first on an older taw, a refusal when away).
+#[test]
+fn the_docs_say_where_the_cursor_stops_on_a_machines_header_and_where_enter_there_goes() {
+    let machines = flat(&read("docs/machines.md"));
+    for needle in [
+        "The cursor stops on a header as on any row (`j`, `k`, the arrows, a click)",
+        "Enter on this machine's header goes into the session the popup's own client is in now, in the popup, and into the session attached last, in the app.",
+        "Enter on another machine's header goes into the session used last on that machine",
+        "a machine whose taw is older than 0.1.5 does not say, so there it goes into the first session",
+        "A machine that is away says it is not connected, as Enter on its rows does.",
+        "Typing a machine's name leaves the cursor on its header",
+        "The filter finds a header by the machine's name and by its words",
+    ] {
+        assert!(
+            machines.contains(needle),
+            "the machines page never says {needle:?}"
+        );
+    }
+    assert!(
+        !machines.contains("the page keys, `g`, `G`"),
+        "the list has no page keys and no g or G"
+    );
+    let keys = flat(&read("docs/keys.md"));
+    for needle in [
+        "in the popup, this machine's is the session the popup's own client is in now",
+        "a machine's header is found by the machine's name and by the words it says beside it",
+        "those words bring none of the machine's rows, while its name finds every row under it",
+        "A header's counts, its dot and its rule are not matched.",
+        "a machine's header is a stop like any row",
+    ] {
+        assert!(keys.contains(needle), "docs/keys.md never says {needle:?}");
+    }
+}

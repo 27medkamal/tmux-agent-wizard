@@ -2397,6 +2397,8 @@ mod tests {
             "#{@agent_claude_flags}",
             "#{@agent_error}",
             "#{@agent_error_message}",
+            "#{@agent_unread}",
+            "#{@agent_worked}",
         ];
         assert_eq!(OPTION_FORMATS, expected);
     }
@@ -2428,6 +2430,8 @@ mod tests {
             "[\"--effort\",\"max\",\"--model\",\"x\"]",
             "1790800000123 rate_limit",
             "API Error: 429 rate limited",
+            "1700000000",
+            "1",
         ];
         assert_eq!(fields.len(), OPTION_FORMATS.len());
         let record = parse_record(&fields);
@@ -2472,6 +2476,8 @@ mod tests {
                 message: "API Error: 429 rate limited".to_string(),
             })
         );
+        assert_eq!(record.unread_since, Some(1_700_000_000));
+        assert!(record.worked);
     }
 
     #[test]
@@ -2597,7 +2603,7 @@ mod tests {
 
     #[test]
     fn parse_record_ignores_an_unparseable_state_rather_than_panicking() {
-        let mut fields = [""; 22];
+        let mut fields = [""; 24];
         fields[1] = "sleeping"; // not a valid AgentState
         let record = parse_record(&fields);
         assert_eq!(record.state, None);

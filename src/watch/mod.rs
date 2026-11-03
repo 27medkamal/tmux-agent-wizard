@@ -4418,6 +4418,7 @@ mod tests {
             "",
             "",
             "",
+            "",
             "3.6b:1",
         ]
         .join("\t");
@@ -4559,6 +4560,7 @@ mod tests {
             "0",                        // alternate_on
             "1790800000123456790",      // @agent_report_stamp
             "1790800000",               // @agent_state_since
+            "1790800001",               // @agent_unread
             "1790800000500 rate_limit", // @agent_error
             "API Error: Rate limited",  // @agent_error_message
             "",                         // @agent_container
@@ -4569,7 +4571,9 @@ mod tests {
         .join("\t");
         let o = Observation::parse(&line, "screen text".to_string(), "4;1;40", None).unwrap();
         assert_eq!(o.report_stamp, "1790800000123456790");
+        // Read so a done `taw unseen` marked is kept over a read in view: the since and the mark.
         assert_eq!(o.observed.prev.state_since, Some(1_790_800_000));
+        assert_eq!(o.observed.prev.unread_since, Some(1_790_800_001));
         assert_eq!(
             o.observed.prev.error,
             Some(store::ErrorMark::new(
@@ -4660,7 +4664,7 @@ mod tests {
     fn parses_a_display_line_for_a_pane_with_no_agent() {
         let line = [
             "zsh", "", "0", "0", "", "", "", "", "", "one", "0", "", "", "", "", "", "", "", "",
-            "", "", "0", "0", "", "", "", "", "", "", "", "",
+            "", "", "0", "0", "", "", "", "", "", "", "", "", "",
         ]
         .join("\t");
         let o = Observation::parse(&line, String::new(), "", None).unwrap();
@@ -4692,7 +4696,8 @@ mod tests {
         let line = |focus: &str| {
             [
                 "claude", "", "1", "1", "", "manifest", "working", "0", "claude", "one", "0", "",
-                "", "", "", "", "", "", "", "", "", "0", "0", "", "", "", "", "", "", "", focus,
+                "", "", "", "", "", "", "", "", "", "0", "0", "", "", "", "", "", "", "", "",
+                focus,
             ]
             .join("\t")
         };
@@ -4716,7 +4721,7 @@ mod tests {
     fn the_label_falls_back_from_display_to_name_to_kind() {
         let with_name = [
             "claude", "", "0", "0", "", "", "", "", "claude", "s", "0", "", "rev", "", "", "", "",
-            "", "", "", "", "", "0", "", "", "", "", "", "", "", "0",
+            "", "", "", "", "", "0", "", "", "", "", "", "", "", "", "0",
         ]
         .join("\t");
         assert_eq!(
@@ -4727,7 +4732,7 @@ mod tests {
         );
         let bare = [
             "claude", "", "0", "0", "", "", "", "", "claude", "s", "0", "", "", "", "", "", "", "",
-            "", "", "", "", "0", "", "", "", "", "", "", "", "0",
+            "", "", "", "", "0", "", "", "", "", "", "", "", "", "0",
         ]
         .join("\t");
         assert_eq!(
@@ -4775,6 +4780,7 @@ mod tests {
             "0",               // alternate_on
             "",                // @agent_report_stamp
             "",                // @agent_state_since
+            "",                // @agent_unread
             "",                // @agent_error
             "",                // @agent_error_message
             "",                // @agent_container
@@ -4840,6 +4846,7 @@ mod tests {
             "0",        // alternate_on
             "",         // @agent_report_stamp
             "",         // @agent_state_since
+            "",         // @agent_unread
             "",         // @agent_error
             "",         // @agent_error_message
             "",         // @agent_container

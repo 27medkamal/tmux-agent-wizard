@@ -1129,6 +1129,47 @@ fn claude_status_names_a_stop_failure_key_that_is_not_a_list_instead_of_saying_t
     assert!(now.note().unwrap().contains("hooks.StopFailure"));
 }
 
+/// A message with a command substitution, backticks, quotes and a second line reaches taw as one
+/// argument, the first line as it was, and nothing in it is run.
+#[test]
+fn claude_stop_failure_passes_a_message_with_shell_words_as_one_argument_and_runs_none_of_it() {
+    let rig = ClaudeRig::installed();
+    let made = rig.config.path().join("made-by-the-message");
+    let first = format!("$(touch {}) `id` \"q\"", made.display());
+    let payload = serde_json::json!({
+        "hook_event_name": "StopFailure",
+        "error": "rate_limit",
+        "last_assistant_message": format!("{first}\nsecond"),
+    })
+    .to_string();
+
+    let argv = rig.fail("shell-words", &payload, "failure", &[]);
+    assert_flag(&argv, "--kind", "rate_limit");
+    let messages: Vec<&String> = argv.iter().filter(|a| a.starts_with("--message")).collect();
+    assert_eq!(messages, [&format!("--message={first}")], "{argv:?}");
+    assert!(!argv.iter().any(|a| a.contains("second")), "{argv:?}");
+    assert!(!made.exists(), "the message ran a command");
+}
+
+/// An install over a settings file whose `hooks.StopFailure` is an object refuses, and leaves the
+/// file byte for byte.
+#[test]
+fn claude_install_over_a_stop_failure_object_refuses_and_leaves_the_file_as_it_was() {
+    let _g = lock();
+    let config = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _config_env = EnvGuard::set("CLAUDE_CONFIG_DIR", config.path());
+    let _home_env = EnvGuard::set("HOME", home.path());
+    let settings = config.path().join("settings.json");
+    let original = r#"{"hooks":{"StopFailure":{}}}"#;
+    fs::write(&settings, original).unwrap();
+
+    let refused = install("claude", &home.path().join("taw-bin-placeholder"));
+    let err = refused.expect_err("the install took a StopFailure object");
+    assert!(format!("{err:#}").contains("StopFailure"), "{err:#}");
+    assert_eq!(fs::read(&settings).unwrap(), original.as_bytes());
+}
+
 /// The hook run as StopFailure reports the error's kind and the first line of Claude's message
 /// with `report-error`, and nothing else: no `report-agent`.
 #[test]

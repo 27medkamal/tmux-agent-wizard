@@ -5,6 +5,8 @@
 # SessionStart: Grok imports Claude's settings.json and may not honour the matcher of the
 # installed hook (see claude.rs). Inside a sandbox (TAW_REPORT_FILE set) it writes the session's
 # input to that file instead, and writes nothing when TAW_REPORT_AGENT names another agent.
+# Run with `failure` by the StopFailure entry, it records a turn that ended on an API error with
+# `taw pane report-error`, outside a sandbox only, and leaves the state to taw.
 #
 # installed by: taw integration install {{AGENT}}
 # managed by taw; reinstalling or updating the integration overwrites this file.
@@ -12,7 +14,7 @@
 # Requires python3 (used for JSON parsing, matching upstream herdr behaviour).
 #
 # TAW_INTEGRATION_AGENT={{AGENT}}
-# TAW_INTEGRATION_VERSION=5
+# TAW_INTEGRATION_VERSION=6
 
 set -eu
 
@@ -48,7 +50,7 @@ fi
 [ -n "${TMUX_PANE:-}" ] || exit 0
 [ -x "$TAW_BIN" ] || exit 0
 case "$action" in
-  session) ;;
+  session | failure) ;;
   *) exit 0 ;;
 esac
 command -v python3 >/dev/null 2>&1 || exit 0
@@ -59,7 +61,7 @@ trap 'rm -f "$hook_input_file"' EXIT HUP INT TERM
 head -c 65536 >"$hook_input_file" 2>/dev/null || true
 
 TAW_BIN="$TAW_BIN" TAW_AGENT_NAME="$TAW_AGENT" TAW_PANE_ID="$TMUX_PANE" \
-TAW_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
+TAW_HOOK_ACTION="$action" TAW_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
 import json
 import os
 import subprocess
@@ -97,6 +99,55 @@ if "CURSOR_VERSION" in os.environ or "cursor_version" in hook_input:
     raise SystemExit(0)
 
 hook_event_name = str(hook_input.get("hook_event_name") or "")
+
+# The kinds of a StopFailure's `error` that are recorded: the matcher of the installed entry
+# (claude.rs STOP_FAILURE_MATCHER), every kind but max_output_tokens. Any other is dropped.
+STOP_FAILURE_KINDS = ("rate_limit", "overloaded", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error", "invalid_request", "model_not_found", "server_error", "cloud_credential_error", "unknown")
+
+
+def first_line(value):
+    if not isinstance(value, str):
+        return None
+    for line in value.splitlines():
+        if line.strip():
+            return line.strip()
+    return None
+
+
+# Run by the StopFailure entry: a turn ended on an API error after Claude's own retries. Only a
+# genuine StopFailure payload is reported, and not under Grok, which runs Claude's hooks too.
+# report-error records the kind and the first line of what Claude said, and nothing else: the
+# state still comes from the screen.
+if os.environ.get("TAW_HOOK_ACTION") == "failure":
+    if hook_event_name != "StopFailure" or "GROK_SESSION_ID" in os.environ:
+        raise SystemExit(0)
+    error_kind = hook_input.get("error")
+    if not isinstance(error_kind, str) or error_kind not in STOP_FAILURE_KINDS:
+        raise SystemExit(0)
+    message = first_line(hook_input.get("last_assistant_message")) or first_line(
+        hook_input.get("error_details")
+    )
+    args = [
+        taw_bin, "pane", "report-error", pane_id,
+        "--source", "integration:" + agent,
+        "--agent", agent,
+        "--kind", error_kind,
+    ]
+    # One word with the flag, so a message that starts with a dash is still the message.
+    if message:
+        args.append("--message=" + message)
+    args += ["--seq", str(time.time_ns())]
+    try:
+        subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        pass
+    raise SystemExit(0)
 # Only a genuine SessionStart payload is ever reported. This also covers SubagentStop (a
 # completion event for a *subagent* turn, which can fire after the main turn has already
 # stopped and must never revive/relabel an idle pane) and anything Grok's imported copy

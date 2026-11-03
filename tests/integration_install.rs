@@ -276,7 +276,7 @@ fn claude_install_writes_files_with_version_marker() {
     let script = claude_script_path(home.path());
     assert!(script.is_file());
     let contents = fs::read_to_string(&script).unwrap();
-    assert!(contents.contains("# TAW_INTEGRATION_VERSION=5"));
+    assert!(contents.contains("# TAW_INTEGRATION_VERSION=6"));
 
     let settings = home.path().join("settings.json");
     let value: serde_json::Value =
@@ -362,10 +362,10 @@ fn claude_status_before_install_during_and_after_uninstall() {
     install("claude", &taw_bin).expect("install");
     let during = status("claude").expect("status");
     assert!(during.installed);
-    assert_eq!(during.version, Some(5));
+    assert_eq!(during.version, Some(6));
     assert_eq!(
         during.current,
-        Some(5),
+        Some(6),
         "what an install writes is what this build writes"
     );
     assert!(!during.outdated(), "a fresh install is not outdated");
@@ -851,6 +851,340 @@ fn claude_cursor_embedded_payload_field_invokes_nothing() {
     assert!(
         !record.exists(),
         "a cursor_version hook payload must never invoke taw"
+    );
+}
+
+// ---- Claude's StopFailure: a turn that ends on an API error ---------------------------------
+
+/// The kinds Claude 2.1.316 puts in a StopFailure payload's `error` that taw reports: every one
+/// but `max_output_tokens`, which Claude itself does not count as a failure.
+const CLAUDE_REPORTED_ERRORS: [&str; 12] = [
+    "rate_limit",
+    "overloaded",
+    "authentication_failed",
+    "oauth_org_not_allowed",
+    "account_on_hold",
+    "verification_required",
+    "billing_error",
+    "invalid_request",
+    "model_not_found",
+    "server_error",
+    "cloud_credential_error",
+    "unknown",
+];
+
+const CLAUDE_STOP_FAILURE_JSON: &str = r#"{"session_id":"abc","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"StopFailure","error":"rate_limit","error_details":"429 too many requests","last_assistant_message":"\n   \n  API Error: 429 rate limited  \nretry later"}"#;
+
+/// A Claude install into a config folder and a HOME of its own, both temporary, with a fake
+/// `taw` that records its arguments.
+struct ClaudeRig {
+    _g: MutexGuard<'static, ()>,
+    _config_env: EnvGuard,
+    _home_env: EnvGuard,
+    config: tempfile::TempDir,
+    _home: tempfile::TempDir,
+    _bin: tempfile::TempDir,
+}
+
+impl ClaudeRig {
+    fn installed() -> ClaudeRig {
+        let g = lock();
+        let config = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let config_env = EnvGuard::set("CLAUDE_CONFIG_DIR", config.path());
+        let home_env = EnvGuard::set("HOME", home.path());
+        let fake_taw = write_fake_taw(bin.path());
+        install("claude", &fake_taw).expect("install");
+        ClaudeRig {
+            _g: g,
+            _config_env: config_env,
+            _home_env: home_env,
+            config,
+            _home: home,
+            _bin: bin,
+        }
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.config.path().join("settings.json")
+    }
+
+    fn settings_json(&self) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(self.settings()).unwrap()).unwrap()
+    }
+
+    /// Runs the installed hook as Claude's StopFailure entry does, and returns what the fake
+    /// `taw` was called with (empty when it was not called). `name` keeps each run's record apart.
+    fn fail(&self, name: &str, payload: &str, action: &str, env: &[(&str, &str)]) -> Vec<String> {
+        let record = self.config.path().join(format!("record-{name}.txt"));
+        run_script(
+            &claude_script_path(self.config.path()),
+            Some("%1"),
+            payload.as_bytes(),
+            &record,
+            &[action],
+            env,
+        );
+        read_record(&record)
+    }
+}
+
+/// The install adds a StopFailure entry beside the SessionStart one: it runs the same script
+/// with `failure`, and its matcher takes every API error Claude names but `max_output_tokens`.
+#[test]
+fn claude_install_adds_a_stop_failure_entry_for_every_api_error_but_max_output_tokens() {
+    let rig = ClaudeRig::installed();
+    let value = rig.settings_json();
+    let script = claude_script_path(rig.config.path());
+
+    assert_eq!(value["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    let entries = value["hooks"]["StopFailure"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no StopFailure entry: {value}"));
+    assert_eq!(entries.len(), 1, "{value}");
+    assert_eq!(
+        entries[0],
+        serde_json::json!({
+            "matcher": format!("^({})$", CLAUDE_REPORTED_ERRORS.join("|")),
+            "hooks": [{
+                "type": "command",
+                "command": format!("bash '{}' failure", script.display()),
+                "timeout": 10
+            }]
+        })
+    );
+
+    let pattern = regex::Regex::new(entries[0]["matcher"].as_str().unwrap()).unwrap();
+    for kind in CLAUDE_REPORTED_ERRORS {
+        assert!(pattern.is_match(kind), "{kind}");
+    }
+    for kind in ["max_output_tokens", "", "rate_limit_extra", "xunknown"] {
+        assert!(!pattern.is_match(kind), "{kind}");
+    }
+}
+
+/// Uninstall takes out both entries and leaves the user's own hooks, a StopFailure one among
+/// them, as they were.
+#[test]
+fn claude_uninstall_takes_out_both_entries_and_keeps_the_users_own_hooks() {
+    let _g = lock();
+    let config = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _config_env = EnvGuard::set("CLAUDE_CONFIG_DIR", config.path());
+    let _home_env = EnvGuard::set("HOME", home.path());
+    let settings = config.path().join("settings.json");
+    let original = r#"{"hooks":{"StopFailure":[{"matcher":"rate_limit","hooks":[{"type":"command","command":"echo mine","timeout":3}]}],"Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]}}"#;
+    fs::write(&settings, original).unwrap();
+
+    install("claude", &home.path().join("taw-bin-placeholder")).expect("install");
+    let installed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    let stop_failure = installed["hooks"]["StopFailure"].as_array().unwrap();
+    assert_eq!(stop_failure.len(), 2, "{installed}");
+    assert_eq!(stop_failure[0]["hooks"][0]["command"], "echo mine");
+    assert!(
+        stop_failure[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" failure")
+    );
+    assert_eq!(
+        installed["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "echo stop"
+    );
+    assert_eq!(
+        installed["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1
+    );
+
+    // A change of the user's after the install: uninstall can no longer give the bytes back, so
+    // it takes out taw's two entries and keeps the rest.
+    let mut edited = installed.clone();
+    edited["model"] = serde_json::json!("opus");
+    fs::write(&settings, serde_json::to_string(&edited).unwrap()).unwrap();
+    uninstall("claude").expect("uninstall");
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(original).unwrap();
+    expected["model"] = serde_json::json!("opus");
+    assert_eq!(after, expected);
+}
+
+/// A reinstall over a version 5 install (a SessionStart entry and no StopFailure one) adds the
+/// StopFailure entry once, however often it runs, and `status` says until then to reinstall.
+#[test]
+fn claude_reinstall_over_a_version_5_install_adds_stop_failure_once() {
+    let rig = ClaudeRig::installed();
+    let script = claude_script_path(rig.config.path());
+    let mut value = rig.settings_json();
+    value["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("StopFailure");
+    fs::write(
+        rig.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    let v5 = fs::read_to_string(&script)
+        .unwrap()
+        .replace("# TAW_INTEGRATION_VERSION=6", "# TAW_INTEGRATION_VERSION=5");
+    fs::write(&script, v5).unwrap();
+
+    let before = status("claude").expect("status");
+    assert_eq!(before.version, Some(5));
+    assert!(before.outdated());
+
+    for _ in 0..2 {
+        install("claude", &rig.config.path().join("taw-bin-placeholder")).expect("install");
+    }
+    let after = rig.settings_json();
+    assert_eq!(
+        after["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1,
+        "{after}"
+    );
+    assert_eq!(
+        after["hooks"]["StopFailure"].as_array().unwrap().len(),
+        1,
+        "{after}"
+    );
+    let now = status("claude").expect("status");
+    assert_eq!(now.version, Some(6));
+    assert_eq!(now.incomplete, None);
+    assert!(!now.outdated());
+}
+
+/// A settings file with taw's SessionStart entry and no StopFailure one (taken out by hand, or
+/// by another tool) is incomplete: `status` names StopFailure and says to reinstall.
+#[test]
+fn claude_status_says_to_reinstall_when_the_stop_failure_entry_is_missing() {
+    let rig = ClaudeRig::installed();
+    assert_eq!(status("claude").expect("status").incomplete, None);
+
+    let mut value = rig.settings_json();
+    value["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("StopFailure");
+    fs::write(
+        rig.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+
+    let now = status("claude").expect("status");
+    match &now.incomplete {
+        Some(taw::integration::Incomplete::Reinstall(words)) => {
+            assert!(words.contains("StopFailure"), "{words}");
+            assert!(words.contains("taw integration install claude"), "{words}");
+        }
+        other => panic!("not a reinstall: {other:?}"),
+    }
+    assert!(now.outdated());
+    assert!(now.note().unwrap().contains("StopFailure"));
+
+    // Without the SessionStart entry either, nothing of taw's is in the file to complete.
+    value["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("SessionStart");
+    fs::write(
+        rig.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status("claude").expect("status").incomplete, None);
+}
+
+/// The hook run as StopFailure reports the error's kind and the first line of Claude's message
+/// with `report-error`, and nothing else: no `report-agent`.
+#[test]
+fn claude_stop_failure_reports_the_error_kind_and_the_first_line_of_the_message() {
+    let rig = ClaudeRig::installed();
+
+    let argv = rig.fail("message", CLAUDE_STOP_FAILURE_JSON, "failure", &[]);
+    assert_eq!(&argv[0..3], &["pane", "report-error", "%1"], "{argv:?}");
+    assert_flag(&argv, "--source", "integration:claude");
+    assert_flag(&argv, "--agent", "claude");
+    assert_flag(&argv, "--kind", "rate_limit");
+    assert!(
+        argv.iter()
+            .any(|a| a == "--message=API Error: 429 rate limited"),
+        "{argv:?}"
+    );
+    assert_seq_present(&argv);
+
+    // No message of its own: the first line of error_details. Neither: no --message at all.
+    let details = r#"{"hook_event_name":"StopFailure","error":"server_error","last_assistant_message":" \n","error_details":"-500 internal\nmore"}"#;
+    let argv = rig.fail("details", details, "failure", &[]);
+    assert_flag(&argv, "--kind", "server_error");
+    assert!(
+        argv.iter().any(|a| a == "--message=-500 internal"),
+        "{argv:?}"
+    );
+    let bare = r#"{"hook_event_name":"StopFailure","error":"unknown"}"#;
+    let argv = rig.fail("bare", bare, "failure", &[]);
+    assert_flag(&argv, "--kind", "unknown");
+    assert!(!argv.iter().any(|a| a.starts_with("--message")), "{argv:?}");
+}
+
+/// A run of the hook that reports nothing: its name, payload, action and environment.
+type FailureCase<'a> = (&'a str, &'a str, &'a str, Vec<(&'a str, &'a str)>);
+
+/// The hook reports nothing for `max_output_tokens` or a kind outside the list, for a
+/// subagent's payload, for Cursor's embedded Claude, under Grok, inside a sandbox, or when the
+/// action and the event do not go together. Each run is set against the one that reports.
+#[test]
+fn claude_stop_failure_reports_nothing_where_it_is_not_claudes_own_api_error() {
+    let rig = ClaudeRig::installed();
+    let report_file = rig.config.path().join("sandbox-report.json");
+    let report = report_file.to_string_lossy().into_owned();
+
+    // The positive run first: the same rig reports this payload.
+    let reported = rig.fail("positive", CLAUDE_STOP_FAILURE_JSON, "failure", &[]);
+    assert_eq!(&reported[0..2], &["pane", "report-error"], "{reported:?}");
+
+    let with = |field: &str| CLAUDE_STOP_FAILURE_JSON.replacen('{', &format!("{{{field},"), 1);
+    let output_limit = CLAUDE_STOP_FAILURE_JSON.replace("rate_limit", "max_output_tokens");
+    let new_kind = CLAUDE_STOP_FAILURE_JSON.replace("rate_limit", "future_kind");
+    let subagent = with(r#""agent_id":"sub""#);
+    let cursor = with(r#""cursor_version":"1.2.3""#);
+    let session = CLAUDE_STOP_FAILURE_JSON.replace("StopFailure", "SessionStart");
+    let cases: [FailureCase; 9] = [
+        ("output-limit", &output_limit, "failure", vec![]),
+        ("new-kind", &new_kind, "failure", vec![]),
+        ("subagent", &subagent, "failure", vec![]),
+        ("cursor-payload", &cursor, "failure", vec![]),
+        (
+            "cursor-env",
+            CLAUDE_STOP_FAILURE_JSON,
+            "failure",
+            vec![("CURSOR_VERSION", "1")],
+        ),
+        (
+            "grok",
+            CLAUDE_STOP_FAILURE_JSON,
+            "failure",
+            vec![("GROK_SESSION_ID", "g-1")],
+        ),
+        (
+            "sandbox",
+            CLAUDE_STOP_FAILURE_JSON,
+            "failure",
+            vec![("TAW_REPORT_FILE", &report)],
+        ),
+        ("as-session", CLAUDE_STOP_FAILURE_JSON, "session", vec![]),
+        ("session-event", &session, "failure", vec![]),
+    ];
+    for (name, payload, action, env) in cases {
+        let argv = rig.fail(name, payload, action, &env);
+        assert!(argv.is_empty(), "{name}: taw was called with {argv:?}");
+    }
+    assert!(
+        !report_file.exists(),
+        "a sandboxed StopFailure wrote its report file"
     );
 }
 

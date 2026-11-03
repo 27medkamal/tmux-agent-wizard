@@ -1348,9 +1348,24 @@ fn upsert_hook_entry_of(
     container: HookContainer,
     event: &str,
     needle: &Needle,
-    mut entry: Value,
+    entry: Value,
     word: Option<&str>,
 ) -> Result<()> {
+    upsert_hook_entry_spelled(root, container, event, needle, entry, word, None).map(|_| ())
+}
+
+/// [`upsert_hook_entry_of`], where `fallback` is how the path word is spelled when the event
+/// holds no hook of taw's spelled from the home folder (another event's entry had it so). It
+/// returns the path word as this event's hook of taw's spelled it, when it was.
+fn upsert_hook_entry_spelled(
+    root: &mut Value,
+    container: HookContainer,
+    event: &str,
+    needle: &Needle,
+    mut entry: Value,
+    word: Option<&str>,
+    fallback: Option<&str>,
+) -> Result<Option<String>> {
     let label = container_label(container);
     let slot = event_map(root, container)?
         .entry(event)
@@ -1365,10 +1380,16 @@ fn upsert_hook_entry_of(
                 respell(&mut entry, written, spelled);
             }
             arr.insert(found.at.min(arr.len()), entry);
+            Ok(found.word)
         }
-        None => arr.push(entry),
+        None => {
+            if let (Some(written), Some(spelled)) = (word, fallback) {
+                respell(&mut entry, written, spelled);
+            }
+            arr.push(entry);
+            Ok(None)
+        }
     }
-    Ok(())
 }
 
 /// Replace `written` with `spelled` in every string of `value`.
@@ -1770,23 +1791,65 @@ pub(crate) fn plan_json_hook(
     })
 }
 
-/// [`plan_json_hook`] for an agent whose hook runner is a shell (Claude's), whose `entry` names
+/// [`plan_json_hooks`] for an agent whose hook runner is a shell (Claude's), whose entries name
 /// the script as `word`. A hook of the config that names the script as `~/...`, `$HOME/...` or
-/// `${HOME}/...` is taw's, and the install writes `entry` in its place with the path word as it
-/// was spelled there.
-pub(crate) fn plan_json_hook_in_shell(
+/// `${HOME}/...` is taw's, and the install writes the event's entry in its place with the path
+/// word as it was spelled there; an event that has no entry of taw's yet gets the spelling the
+/// first one found had, so a dotfiles file that spells the script `~/...` keeps one spelling.
+/// Every event is planned in the one edit, so nothing is written until all of them are settled.
+pub(crate) fn plan_json_hooks_in_shell(
     config_path: &Path,
     sidecar_path: &Path,
     container: HookContainer,
-    event: &str,
     needle: &str,
-    entry: Value,
+    entries: Vec<(&str, Value)>,
     word: &str,
 ) -> Result<ConfigEdit> {
     let needle = Needle::for_shell(needle);
     plan_json_edit(config_path, sidecar_path, |root| {
-        upsert_hook_entry_of(root, container, event, &needle, entry, Some(word))
+        let mut spelled: Option<String> = None;
+        for (event, entry) in entries {
+            let found = upsert_hook_entry_spelled(
+                root,
+                container,
+                event,
+                &needle,
+                entry,
+                Some(word),
+                spelled.as_deref(),
+            )?;
+            if spelled.is_none() {
+                spelled = found;
+            }
+        }
+        Ok(())
     })
+}
+
+/// Which of `events` hold a hook of taw's in the JSON config at `config_path`, for an agent
+/// whose hook runner is a shell (Claude's), found as [`plan_json_hooks_in_shell`] finds them.
+/// Nothing is written. A config that is not there, cannot be read or does not parse holds none;
+/// a hook that cannot be told from taw's counts as taw's, so it is not reported missing.
+pub(crate) fn json_hook_events_in_shell<'a>(
+    config_path: &Path,
+    container: HookContainer,
+    needle: &str,
+    events: &[&'a str],
+) -> Vec<&'a str> {
+    let Ok(bytes) = fs::read(config_path) else {
+        return Vec::new();
+    };
+    let Ok(root) = parse_json_or_empty(&bytes, config_path) else {
+        return Vec::new();
+    };
+    let needle = Needle::for_shell(needle);
+    events
+        .iter()
+        .copied()
+        .filter(|event| {
+            strip_hook_entries_of(&mut root.clone(), container, event, &needle).unwrap_or(true)
+        })
+        .collect()
 }
 
 /// [`plan_json_hook`] for several `(event, entry)` pairs at once, all sharing one
@@ -1817,20 +1880,20 @@ pub(crate) fn uninstall_json_hook(
     uninstall_json_hooks(config_path, sidecar_path, container, needle, &[event])
 }
 
-/// Reverse of [`plan_json_hook_in_shell`].
-pub(crate) fn uninstall_json_hook_in_shell(
+/// Reverse of [`plan_json_hooks_in_shell`].
+pub(crate) fn uninstall_json_hooks_in_shell(
     config_path: &Path,
     sidecar_path: &Path,
     container: HookContainer,
-    event: &str,
     needle: &str,
+    events: &[&str],
 ) -> Result<()> {
     uninstall_json_hooks_of(
         config_path,
         sidecar_path,
         container,
         Needle::for_shell(needle),
-        &[event],
+        events,
     )
 }
 

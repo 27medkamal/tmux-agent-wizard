@@ -164,6 +164,19 @@ fn assert_reported_session(argv: &[String]) {
     );
 }
 
+/// The StopFailure entries an install adds beside a SessionStart entry whose command is
+/// `session_command`: one, running the same script, spelled the same way, with `failure`.
+fn stop_failure_entries(session_command: &str) -> Value {
+    json!([{
+        "matcher": "^(rate_limit|overloaded|authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|billing_error|invalid_request|model_not_found|server_error|cloud_credential_error|unknown)$",
+        "hooks": [{
+            "type": "command",
+            "command": session_command.replace(" session", " failure"),
+            "timeout": 10
+        }]
+    }])
+}
+
 fn read_json(path: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -310,7 +323,10 @@ fn an_install_over_an_entry_spelled_from_the_home_folder_adds_nothing_and_leaves
             json!([other, mine]),
             "{spelling}"
         );
-        assert_eq!(after, seeded, "{spelling}");
+        // The one entry an install adds is StopFailure's, with the path spelled as the user's.
+        let mut expected = seeded.clone();
+        expected["hooks"]["StopFailure"] = stop_failure_entries(spelling);
+        assert_eq!(after, expected, "{spelling}");
         // Byte for byte: the entry is written out as it was read.
         assert_eq!(
             serde_json::to_string(&after["hooks"]["SessionStart"][1]).unwrap(),
@@ -851,7 +867,9 @@ fn an_install_with_no_hooks_folder_yet_over_a_dotfiles_entry_leaves_one_entry() 
 
         install("claude", &taw).unwrap();
 
-        assert_eq!(read_json(&settings), seeded, "{spelling}");
+        let mut expected = seeded.clone();
+        expected["hooks"]["StopFailure"] = stop_failure_entries(spelling);
+        assert_eq!(read_json(&settings), expected, "{spelling}");
         assert!(m.home.join(".claude/hooks/taw-agent-state.sh").exists());
 
         uninstall("claude").unwrap();

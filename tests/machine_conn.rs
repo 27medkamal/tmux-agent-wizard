@@ -1754,15 +1754,23 @@ fn the_lease_goes_out_on_time_while_the_input_has_a_long_queue() {
 // A shared ssh connection that is stuck (herdr #5252): the stand-in's stuck master says nothing through its
 // control socket while a connection of its own works (`StandIn::stick_master`).
 
+/// What a look at a shared connection that may be stuck is given in these tests: 3 s, of which the shared
+/// connection has the first 300 ms alone, so that the check on a connection of its own keeps 2.7 s, however
+/// loaded the machine is (the stand-in runs five processes for it). The look of a stuck master takes the
+/// whole bound.
+const LOOK: Duration = Duration::from_secs(3);
+const LOOK_HEAD_START: Duration = Duration::from_millis(300);
+
 /// A timing in which a feed that says nothing is quiet after 3 s (a real feed pings every 5 s, so a test
-/// that reads what comes after a hello does it at once) and a shared connection is given 1 s to answer.
+/// that reads what comes after a hello does it at once) and a shared connection is given [`LOOK`] to answer.
 /// What a look that is not to be cancelled is given.
 static NO_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn stuck_timing() -> Timing {
     Timing {
         quiet: Duration::from_secs(3),
-        probe: Duration::from_secs(1),
+        probe: LOOK,
+        probe_head_start: LOOK_HEAD_START,
         ..Timing::default()
     }
 }
@@ -1923,7 +1931,8 @@ fn a_feed_that_fails_on_the_machine_is_not_retried_and_the_shared_connection_is_
             &stand_in.bin,
             &paths,
             Timing {
-                probe: Duration::from_secs(1),
+                probe: LOOK,
+                probe_head_start: LOOK_HEAD_START,
                 ..Timing::default()
             },
         ),
@@ -1943,7 +1952,8 @@ fn a_feed_that_fails_on_the_machine_is_not_retried_and_the_shared_connection_is_
             &stand_in.bin,
             &paths,
             Timing {
-                probe: Duration::from_secs(1),
+                probe: LOOK,
+                probe_head_start: LOOK_HEAD_START,
                 needs_you_retry: Duration::from_millis(500),
                 ..Timing::default()
             },
@@ -2021,8 +2031,8 @@ fn a_call_that_may_have_reached_the_machine_is_never_run_again_and_the_next_call
         &ssh_bin,
         &paths,
         &machine("studio"),
-        Duration::from_secs(1),
-        ssh::head_start(Duration::from_secs(1)),
+        LOOK,
+        LOOK_HEAD_START,
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2140,8 +2150,8 @@ fn a_stuck_master_that_does_not_answer_the_request_to_end_has_its_socket_taken_a
         &ssh_bin,
         &paths,
         &machine("studio"),
-        Duration::from_secs(1),
-        ssh::head_start(Duration::from_secs(1)),
+        LOOK,
+        LOOK_HEAD_START,
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2192,8 +2202,8 @@ fn a_stuck_master_is_told_to_stop_when_the_users_ssh_config_says_control_master_
             &ssh_bin,
             &paths,
             &machine("studio"),
-            Duration::from_secs(3),
-            ssh::head_start(Duration::from_secs(3)),
+            LOOK,
+            LOOK_HEAD_START,
             &NO_CANCEL,
         );
         assert_eq!(found, Master::Retired, "{value}");
@@ -2228,7 +2238,8 @@ fn a_feed_whose_taw_crashes_on_the_machine_is_not_a_reason_to_look_at_the_shared
     let dir = tempfile::tempdir().unwrap();
     let paths = app_paths(dir.path());
     let timing = Timing {
-        probe: Duration::from_secs(1),
+        probe: LOOK,
+        probe_head_start: LOOK_HEAD_START,
         ..Timing::default()
     };
     // A first, good connection makes the shared one.
@@ -2278,8 +2289,8 @@ fn ending_a_shared_connection_that_refuses_new_sessions_does_not_cut_the_session
         &ssh_bin,
         &paths,
         &machine("studio"),
-        Duration::from_secs(2),
-        ssh::head_start(Duration::from_secs(2)),
+        LOOK,
+        LOOK_HEAD_START,
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2324,8 +2335,8 @@ fn a_shared_connection_replaced_while_it_is_looked_at_is_left_alone_and_the_next
         &ssh_bin,
         &paths,
         &machine("studio"),
-        Duration::from_secs(1),
-        ssh::head_start(Duration::from_secs(1)),
+        LOOK,
+        LOOK_HEAD_START,
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Replaced);

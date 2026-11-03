@@ -2589,6 +2589,11 @@ fn recorded_in_turn(mark: &store::ErrorMark, turn: Option<&str>) -> bool {
 
 /// Whether the pane's error mark is older than the `working` state written after it: a hook that
 /// landed late, which the next read takes off.
+///
+/// The mark is compared with `@agent_state_since`, the time taw wrote the working state, and with
+/// no other clock: for an agent read from the screen, such as Claude, that is the only clock a turn
+/// has, and a fresh error's hook starts at the turn's end, long after the watcher first wrote
+/// working, so its mark is newer and is kept.
 fn stale_error(prev: &AgentRecord) -> bool {
     match (&prev.error, prev.state, prev.state_since) {
         (Some(error), Some(AgentState::Working), Some(since)) => {
@@ -8842,6 +8847,33 @@ mod tests {
                 "{to}"
             );
         }
+    }
+
+    #[test]
+    fn a_mark_from_a_long_turns_end_is_kept_and_is_the_error_at_the_prompt() {
+        // Working since the second 2000, the turn ran ten minutes, and its hook marked the error
+        // at its end: newer than the working state, so kept by the reads of the spinner.
+        let late = || {
+            let mut record = with_error(working_turn(), 2_600_000);
+            record.state_since = Some(2_000);
+            record
+        };
+        let o = observed("claude", WORKING, late());
+        let decision = decide_on(&o);
+        assert_eq!(update(&late(), &decision).unset_error, None);
+        let o = observed("claude", IDLE, late());
+        let decision = decide_on(&o);
+        assert!(
+            matches!(
+                decision,
+                Decision::Transition {
+                    to: AgentState::Error,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        assert_eq!(update(&late(), &decision).unset_error, None);
     }
 
     #[test]

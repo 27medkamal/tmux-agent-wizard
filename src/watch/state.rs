@@ -2147,14 +2147,61 @@ fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> 
         .unwrap_or_default()
 }
 
-/// The last line above an agent's input box that is something the agent said: not a
-/// blank, not box chrome and not a line of the agent's own interface.
+/// The last line above an agent's input box that is something the agent said since the
+/// user's last message: not a blank, not box chrome, not a line of the agent's own
+/// interface, not a tool call's header (`⏺ Read(src/parser.rs)`) and not its folded output
+/// (`… +12 lines (ctrl+o to expand)`). The walk up stops at the user's own message (`❯ fix
+/// the parser`, drawn in the first column), so a turn interrupted before the agent said
+/// anything has nothing to say rather than the user's words.
 fn last_said_line(text: &str) -> Option<String> {
-    text.lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !is_chrome_line(line) && !is_interface_line(line))
-        .map(str::to_string)
+    for raw in text.lines().rev() {
+        if is_user_message_line(raw) {
+            return None;
+        }
+        let line = raw.trim();
+        if line.is_empty()
+            || is_chrome_line(line)
+            || is_interface_line(line)
+            || is_tool_header_line(line)
+            || is_folded_output_line(line)
+        {
+            continue;
+        }
+        return Some(line.to_string());
+    }
+    None
+}
+
+/// True for a line of the transcript that is the user's own message: Claude draws it in
+/// the first column after its caret (`❯ fix the parser`, `> fix the parser` before 2.1),
+/// where its own reply lines start with `⏺` or are indented.
+fn is_user_message_line(line: &str) -> bool {
+    line.starts_with("\u{276f} ") || line.starts_with("> ")
+}
+
+/// True for the header Claude draws for a tool call, `⏺ Read(src/parser.rs)` or
+/// `● Bash(cargo test)`: the tool's name, a capital and then letters or digits, right
+/// before a bracket.
+fn is_tool_header_line(line: &str) -> bool {
+    let Some(rest) = line
+        .strip_prefix(['\u{23fa}', '\u{25cf}'])
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    rest.split_once('(').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// True for the line Claude draws in place of a tool's output it folded away:
+/// `… +12 lines (ctrl+o to expand)`.
+fn is_folded_output_line(line: &str) -> bool {
+    line.strip_prefix('\u{2026}')
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix('+'))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// True for a (trimmed) line an agent draws as its interface rather than as something it
@@ -2170,7 +2217,10 @@ fn is_interface_line(line: &str) -> bool {
     if line.starts_with('\u{23bf}') || line.starts_with(['\u{23f5}', '\u{23f8}']) {
         return true;
     }
-    if HINTS.iter().any(|hint| line.contains(hint)) {
+    // A hint line starts with its hint; the footer lines that carry one after other text
+    // start with a mode glyph or a vim mode, above and below. A reply line that names one
+    // (`⏺ Press shift+tab to cycle back`) is what Claude said.
+    if HINTS.iter().any(|hint| line.starts_with(hint)) {
         return true;
     }
     if let Some(mode) = line.strip_prefix("-- ")
@@ -7040,6 +7090,64 @@ mod tests {
         ] {
             assert!(!is_interface_line(line), "{line:?} is what Claude said");
         }
+    }
+
+    #[test]
+    fn a_done_detail_keeps_a_reply_line_that_names_a_footer_hint() {
+        // The hint check dropped any line that held a hint anywhere, so Claude's only line
+        // was lost and the body was empty.
+        let rule = "\u{2500}".repeat(70);
+        let said = "\u{23fa} Done. Press shift+tab to cycle back to normal mode if you want.";
+        let screen = format!("{said}\n\n{rule}\n\u{276f} \n{rule}\n  ? for shortcuts\n");
+        assert_eq!(done_detail_of(&screen), said);
+    }
+
+    #[test]
+    fn a_done_detail_is_never_the_users_message_a_tool_header_or_folded_output() {
+        let rule = "\u{2500}".repeat(70);
+        let screen_with = |transcript: &str| {
+            format!("{transcript}\n\n{rule}\n\u{276f} \n{rule}\n  ? for shortcuts\n")
+        };
+        // A turn interrupted before Claude said anything: the user's own message was the body.
+        let interrupted = "\u{276f} fix the parser\n  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        assert_eq!(done_detail_of(&screen_with(interrupted)), "");
+        // Interrupted after a tool call: the tool's header was the body.
+        let after_a_tool = "\u{276f} fix the parser\n\n\u{23fa} Read(src/parser.rs)\n  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        assert_eq!(done_detail_of(&screen_with(after_a_tool)), "");
+        // A turn ending on folded tool output: the fold line was the body.
+        let folded = "\u{276f} run the suite\n\n\u{23fa} I will run the suite.\n\n\u{25cf} Bash(cargo test)\n  \u{23bf}  running 12 tests\n     \u{2026} +12 lines (ctrl+o to expand)";
+        assert_eq!(
+            done_detail_of(&screen_with(folded)),
+            "\u{23fa} I will run the suite."
+        );
+        // What Claude said in an earlier turn is not this turn's body either.
+        let earlier = "\u{23fa} Fixed the lexer.\n\n\u{276f} now the parser\n  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        assert_eq!(done_detail_of(&screen_with(earlier)), "");
+    }
+
+    #[test]
+    fn tool_headers_and_folded_output_are_told_from_replies() {
+        for line in [
+            "\u{23fa} Read(src/parser.rs)",
+            "\u{25cf} Bash(cargo test --quiet)",
+            "\u{23fa} Update(src/lib.rs)",
+        ] {
+            assert!(is_tool_header_line(line), "{line:?} is a tool header");
+        }
+        for line in [
+            "\u{23fa} The parser (and its tests) pass.",
+            "\u{23fa} Done (with the lexer too).",
+            "Read(src/parser.rs)",
+        ] {
+            assert!(!is_tool_header_line(line), "{line:?} is not a tool header");
+        }
+        assert!(is_folded_output_line(
+            "\u{2026} +12 lines (ctrl+o to expand)"
+        ));
+        assert!(!is_folded_output_line("\u{2026} and then the suite passed"));
+        assert!(is_user_message_line("\u{276f} fix the parser"));
+        assert!(is_user_message_line("> fix the parser"));
+        assert!(!is_user_message_line("  > a quote in a reply"));
     }
 
     #[test]

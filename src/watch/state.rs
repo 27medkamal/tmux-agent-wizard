@@ -2247,7 +2247,9 @@ fn is_tool_header_line(line: &str) -> bool {
 /// True for the start of the header Claude draws for a tool call: after `⏺` or `●`, the
 /// tool's name, a capital and then letters or digits, right before a bracket
 /// (`⏺ Read(src/parser.rs`), or an MCP tool's `server - tool (MCP)`, bare or before a
-/// bracket (`⏺ github - create_issue (MCP)(title: "parser")`).
+/// bracket (`⏺ github - create_issue (MCP)(title: "parser")`). Either name of an MCP tool
+/// may hold spaces: Claude draws the tool's title (`github - Open new issue (MCP)`), and a
+/// server can be named like `claude.ai Slack`.
 fn is_tool_header_start(line: &str) -> bool {
     let Some(rest) = line
         .strip_prefix(['\u{23fa}', '\u{25cf}'])
@@ -2257,12 +2259,9 @@ fn is_tool_header_start(line: &str) -> bool {
     };
     if let Some((tool, after)) = rest.split_once(" (MCP)")
         && (after.is_empty() || after.starts_with('('))
-        && tool.split_once(" - ").is_some_and(|(server, name)| {
-            !server.is_empty()
-                && !name.is_empty()
-                && !server.contains(char::is_whitespace)
-                && !name.contains(char::is_whitespace)
-        })
+        && tool
+            .split_once(" - ")
+            .is_some_and(|(server, name)| !server.trim().is_empty() && !name.trim().is_empty())
     {
         return true;
     }
@@ -7261,6 +7260,32 @@ mod tests {
             "\u{276f} run the suite\n\n\u{23fa} Bash(cargo test --manifest-path crates/parser/Cargo.toml --all-features\n      --quiet)\n{interrupted}"
         );
         assert_eq!(done_detail_of(&screen_with_an_empty_box(&wrapped)), "");
+    }
+
+    #[test]
+    fn a_done_detail_is_never_an_mcp_header_whose_names_hold_spaces() {
+        // Claude Code 2.1.316 names an MCP tool `${server} - ${title} (MCP)`: the title is
+        // the tool's own title (words with spaces) or its name, a server may be named like
+        // `claude.ai Slack`, and the stub before a login is `complete authentication`.
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        let headers = [
+            "\u{23fa} github - Open new issue (MCP)(owner: \"me\", title: \"parser\")",
+            "\u{23fa} claude.ai Slack - slack_search_channels (MCP)(query: \"launch\")",
+            "\u{23fa} github - complete authentication (MCP)(callback_url: \"x\")",
+            "\u{23fa} claude.ai Slack - Search channels (MCP)",
+        ];
+        for header in headers {
+            assert!(is_tool_header_line(header), "{header:?} is a tool header");
+            let transcript = format!("\u{276f} file the parser bug\n\n{header}\n{interrupted}");
+            assert_eq!(
+                done_detail_of(&screen_with_an_empty_box(&transcript)),
+                "",
+                "{header}"
+            );
+        }
+        // A sentence that names an MCP tool is still something Claude said.
+        let said = "\u{23fa} Ask the claude.ai Slack - Search channels (MCP) tool.";
+        assert!(!is_tool_header_line(said), "{said:?} is a reply");
     }
 
     #[test]

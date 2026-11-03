@@ -2022,6 +2022,7 @@ fn a_call_that_may_have_reached_the_machine_is_never_run_again_and_the_next_call
         &paths,
         &machine("studio"),
         Duration::from_secs(1),
+        ssh::head_start(Duration::from_secs(1)),
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2066,13 +2067,16 @@ fn a_healthy_shared_connection_is_left_alone_and_a_command_that_reached_the_mach
     let ssh_bin = Ssh {
         bin: stand_in.bin.clone(),
     };
-    // The bound a look is given by default, so that the shared connection has its whole head start alone.
+    // The bound a look is given by default, and a head start far longer than the one it is given by default
+    // (1 s): a healthy shared connection answers within it however loaded the machine is, so no connection
+    // of its own is started and the count of them below is a fact and not a race.
     let look = || {
         ssh::retire_stuck_master(
             &ssh_bin,
             &paths,
             &machine("studio"),
             ssh::PROBE_BOUND,
+            Duration::from_secs(5),
             &NO_CANCEL,
         )
     };
@@ -2137,6 +2141,7 @@ fn a_stuck_master_that_does_not_answer_the_request_to_end_has_its_socket_taken_a
         &paths,
         &machine("studio"),
         Duration::from_secs(1),
+        ssh::head_start(Duration::from_secs(1)),
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2188,6 +2193,7 @@ fn a_stuck_master_is_told_to_stop_when_the_users_ssh_config_says_control_master_
             &paths,
             &machine("studio"),
             Duration::from_secs(3),
+            ssh::head_start(Duration::from_secs(3)),
             &NO_CANCEL,
         );
         assert_eq!(found, Master::Retired, "{value}");
@@ -2273,6 +2279,7 @@ fn ending_a_shared_connection_that_refuses_new_sessions_does_not_cut_the_session
         &paths,
         &machine("studio"),
         Duration::from_secs(2),
+        ssh::head_start(Duration::from_secs(2)),
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Retired);
@@ -2318,6 +2325,7 @@ fn a_shared_connection_replaced_while_it_is_looked_at_is_left_alone_and_the_next
         &paths,
         &machine("studio"),
         Duration::from_secs(1),
+        ssh::head_start(Duration::from_secs(1)),
         &NO_CANCEL,
     );
     assert_eq!(found, Master::Replaced);

@@ -36,6 +36,10 @@ pub struct Timing {
     /// to connect (both at once, under this one bound), when a machine is looked at after it stopped
     /// answering.
     pub probe: Duration,
+    /// How long that look gives the shared connection alone before a connection of its own is started
+    /// beside it (see [`ssh::head_start`]); a test of a healthy shared connection makes it long, so that
+    /// a slow machine does not start the second one.
+    pub probe_head_start: Duration,
     /// How long a connection has to last for a later drop to start again from the short waits.
     pub settle: Duration,
 }
@@ -48,6 +52,7 @@ impl Default for Timing {
             needs_you_retry: Duration::from_secs(30),
             max_wait: Duration::from_secs(120),
             probe: ssh::PROBE_BOUND,
+            probe_head_start: ssh::head_start(ssh::PROBE_BOUND),
             settle: Duration::from_secs(60),
         }
     }
@@ -763,6 +768,7 @@ impl Conn {
                 &self.ctx.paths,
                 &self.machine,
                 self.ctx.timing.probe,
+                self.ctx.timing.probe_head_start,
                 &self.stopping,
             ) == Master::Retired
         {

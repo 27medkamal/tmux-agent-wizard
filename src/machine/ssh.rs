@@ -196,6 +196,12 @@ pub const PROBE_BOUND: Duration = Duration::from_secs(10);
 /// it). A tenth of the bound when that is less, so that a connection of its own keeps most of the bound.
 const HEAD_START: Duration = Duration::from_secs(1);
 
+/// The head start a look with `bound` is given when none is told: [`HEAD_START`], or a tenth of the bound
+/// when that is less (see [`super::conn::Timing::probe_head_start`]).
+pub fn head_start(bound: Duration) -> Duration {
+    HEAD_START.min(bound / 10)
+}
+
 /// Looks at the shared connection of `m` after a call through it came to nothing at the connection
 /// level (the feed said nothing for the quiet time, or ssh itself gave up): when a command through the
 /// shared connection does not come back within `bound` but one on a connection of its own does, the
@@ -205,7 +211,8 @@ const HEAD_START: Duration = Duration::from_secs(1);
 /// connection instead of every call waiting out the dead one.
 ///
 /// The command through the shared connection is started alone, and the one on a connection of its own
-/// only when the first has not answered within a head start (see [`HEAD_START`]) or has failed; both are
+/// only when the first has not answered within `head_start` (see [`head_start`], the value of
+/// [`super::conn::Timing::probe_head_start`]) or has failed; both are
 /// given one `bound` between them, so a look at a healthy master opens no connection of its own and a
 /// machine that is down costs one check and not two. The only command ever run on the machine is `exit`, which does nothing
 /// there. What the caller was running is never run again: a call that may have reached the machine
@@ -225,6 +232,7 @@ pub fn retire_stuck_master(
     paths: &Paths,
     m: &Machine,
     bound: Duration,
+    head_start: Duration,
     cancel: &AtomicBool,
 ) -> Master {
     // SAFETY: getuid has no preconditions and cannot fail.
@@ -239,6 +247,7 @@ pub fn retire_stuck_master(
             uid,
         },
         bound,
+        head_start,
         cancel,
     )
 }
@@ -249,6 +258,7 @@ fn retire_stuck_master_in(
     m: &Machine,
     places: &Places,
     bound: Duration,
+    head_start: Duration,
     cancel: &AtomicBool,
 ) -> Master {
     if cancel.load(Ordering::Acquire) {
@@ -276,7 +286,6 @@ fn retire_stuck_master_in(
     fresh.arg(&m.ssh).arg("exit");
     // Settled when the shared one answered (healthy), the one of its own failed (down, or the shared one
     // answers too: either way nothing is done), or both have ended.
-    let head_start = HEAD_START.min(bound / 10);
     let cmds = vec![(mux, Duration::ZERO), (fresh, head_start)];
     let Some(ended) = run_together(cmds, bound, cancel, |ended| {
         ended[0] == Some(true) || ended[1] == Some(false) || ended.iter().all(Option::is_some)
@@ -2044,6 +2053,24 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(found, Master::Down);
         assert!(pin.current());
+    }
+
+    #[test]
+    fn a_look_gives_the_shared_connection_one_second_alone_or_a_tenth_of_a_shorter_bound() {
+        assert_eq!(head_start(PROBE_BOUND), Duration::from_secs(1));
+        assert_eq!(head_start(Duration::from_secs(60)), Duration::from_secs(1));
+        assert_eq!(
+            head_start(Duration::from_secs(3)),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            head_start(Duration::from_secs(1)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            crate::machine::conn::Timing::default().probe_head_start,
+            Duration::from_secs(1)
+        );
     }
 
     #[test]

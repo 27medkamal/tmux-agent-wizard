@@ -354,6 +354,28 @@ fn an_install_over_an_entry_spelled_from_the_home_folder_adds_nothing_and_leaves
     }
 }
 
+/// A file whose only entry of taw's is a StopFailure one spelled from the home folder (`~`): the
+/// install adds SessionStart's entry in the same spelling, and leaves the StopFailure one as it is.
+#[test]
+fn an_install_over_only_a_stop_failure_entry_spelled_from_the_home_folder_spells_session_start_so()
+{
+    let _g = lock();
+    let m = machine();
+    fs::create_dir_all(m.home.join(".claude/hooks")).unwrap();
+    let taw = m.home.join("bin/taw");
+    fake_taw_at(&taw);
+    let spelled = "bash ~/.claude/hooks/taw-agent-state.sh session";
+    let failure = stop_failure_entries(spelled);
+    let settings = m.home.join(".claude/settings.json");
+    let seeded = json!({"hooks": {"StopFailure": failure.clone()}});
+    fs::write(&settings, serde_json::to_string_pretty(&seeded).unwrap()).unwrap();
+
+    install("claude", &taw).unwrap();
+
+    assert_eq!(session_start_commands(&settings), vec![spelled.to_string()]);
+    assert_eq!(read_json(&settings)["hooks"]["StopFailure"], failure);
+}
+
 #[test]
 fn an_install_over_the_two_entries_the_old_install_left_keeps_one_spelled_from_the_home_folder() {
     let _g = lock();

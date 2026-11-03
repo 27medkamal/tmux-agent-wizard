@@ -1795,7 +1795,8 @@ pub(crate) fn plan_json_hook(
 /// the script as `word`. A hook of the config that names the script as `~/...`, `$HOME/...` or
 /// `${HOME}/...` is taw's, and the install writes the event's entry in its place with the path
 /// word as it was spelled there; an event that has no entry of taw's yet gets the spelling the
-/// first one found had, so a dotfiles file that spells the script `~/...` keeps one spelling.
+/// first one found had, in whichever event, so a dotfiles file that spells the script `~/...`
+/// keeps one spelling.
 /// Every event is planned in the one edit, so nothing is written until all of them are settled.
 pub(crate) fn plan_json_hooks_in_shell(
     config_path: &Path,
@@ -1807,9 +1808,25 @@ pub(crate) fn plan_json_hooks_in_shell(
 ) -> Result<ConfigEdit> {
     let needle = Needle::for_shell(needle);
     plan_json_edit(config_path, sidecar_path, |root| {
+        // The spelling is looked for in every event first, on a copy, so it carries from a later
+        // event's entry to an earlier event that has none, as well as forward.
         let mut spelled: Option<String> = None;
+        for (event, entry) in &entries {
+            if spelled.is_some() {
+                break;
+            }
+            spelled = upsert_hook_entry_spelled(
+                &mut root.clone(),
+                container,
+                event,
+                &needle,
+                entry.clone(),
+                Some(word),
+                None,
+            )?;
+        }
         for (event, entry) in entries {
-            let found = upsert_hook_entry_spelled(
+            upsert_hook_entry_spelled(
                 root,
                 container,
                 event,
@@ -1818,9 +1835,6 @@ pub(crate) fn plan_json_hooks_in_shell(
                 Some(word),
                 spelled.as_deref(),
             )?;
-            if spelled.is_none() {
-                spelled = found;
-            }
         }
         Ok(())
     })

@@ -1344,9 +1344,12 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
         .0
         .set_pane_option(&pane, "@agent_kind_hint", "claude")
         .unwrap();
+    // Every tmux call the watcher makes, one line each: the end of the error has to ride in the call
+    // that writes the next turn.
+    let (counting, calls) = counting_tmux(&server, tmp.path());
     let (reader, mut writer) = std::io::pipe().unwrap();
     let watcher = {
-        let t = server.0.clone();
+        let t = counting;
         let (cfg, paths, pane) = (cfg.clone(), paths.clone(), pane.clone());
         let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
         std::thread::spawn(move || {
@@ -1421,13 +1424,26 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
     assert_eq!(server.option(&pane, "@agent_state"), "error");
     assert_eq!(lines(), before, "an idle read over the error fired a hook");
 
-    // The next turn ends it, the record with it.
+    // The next turn ends it, the record with it, in the one call that writes the turn.
     signal(&agent_pid, "-USR1");
     await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     assert!(fired("agent.working working/error"), "{:?}", lines());
     assert_eq!(server.option(&pane, "@agent_error"), "");
     assert_eq!(server.option(&pane, "@agent_error_message"), "");
+    let log = std::fs::read_to_string(&calls).unwrap();
+    let turns: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("@agent_state working"))
+        .collect();
+    let next_turn = turns.last().expect("no call wrote working");
+    assert!(
+        ["@agent_error", "@agent_error_message"]
+            .iter()
+            .all(|option| next_turn.split_whitespace().any(|word| word == *option)),
+        "the error was not taken off in the call that wrote the next turn: {next_turn}"
+    );
+
     drop(writer);
     assert!(poll_until(SETTLE, || watcher.is_finished()));
     watcher.join().unwrap().unwrap();

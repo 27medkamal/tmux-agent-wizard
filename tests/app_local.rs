@@ -3650,6 +3650,136 @@ fn after_two_moves_in_tmux_going_back_in_keeps_the_last_session_tmux_had() {
     assert_eq!(back.trim(), other, "switch-client -l goes back to it");
 }
 
+/// The pid of the app's client `name`, from the server's list of clients.
+fn pid_of_client(mac: &Server, name: &str) -> u32 {
+    clients_of(mac)
+        .into_iter()
+        .find(|(_, client, _)| client == name)
+        .map(|(pid, _, _)| pid)
+        .expect("the app's client is listed")
+}
+
+/// Makes a session `name` in the server's work folder.
+fn new_session(mac: &Server, name: &str) {
+    mac.tmux_ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        name,
+        "-c",
+        &mac.work_dir().display().to_string(),
+    ]);
+}
+
+/// Presses the popup key in the app's client, then Enter on `session` in the list (by the filter), and returns the new
+/// client's name once it is on `session`.
+fn back_to_the_list_and_into(mac: &Server, term: &Server, name: &str, session: &str) -> String {
+    let pid = pid_of_client(mac, name);
+    press(term, &["F5"]);
+    expect_terminal(term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains(session)
+    });
+    enter_on(mac, term, pid, session)
+}
+
+/// Enter on `session` in the list (by the filter): the new client's name once it is on `session`.
+fn enter_on(mac: &Server, term: &Server, old: u32, session: &str) -> String {
+    let keys: Vec<String> = format!("/{session}").chars().map(String::from).collect();
+    press(term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(term, &["Enter"]);
+    let (_, name, now, _) = new_client_sessions(mac, old);
+    assert_eq!(now, session, "Enter went into {session}");
+    expect_terminal(term, "the session's status line", |screen| {
+        screen.contains(&format!("[{session}]"))
+    });
+    name
+}
+
+/// Presses prefix + L in the terminal, the inner tmux's own key (`switch-client -l`), and waits until the client
+/// `name` is on `session`: a client with no last session stays where it is ("Can't find last session").
+fn prefix_l_lands_in(mac: &Server, term: &Server, name: &str, session: &str) {
+    press(term, &["C-b", "L"]);
+    let mut now = String::new();
+    let landed = wait_for(
+        || {
+            now = inner(mac)
+                .run(&["display-message", "-p", "-c", name, "#{session_name}"])
+                .unwrap_or_default();
+            now.trim() == session
+        },
+        Duration::from_secs(20),
+    );
+    assert!(
+        landed,
+        "prefix + L left the client on {:?}, not {session}",
+        now.trim()
+    );
+}
+
+/// The owner's chain: in session A (the one the app went into), the popup key back to the list, Enter on B, and
+/// prefix + L goes back to A.
+#[test]
+fn the_owners_chain_prefix_l_after_the_popup_key_and_enter_goes_back_to_where_you_were() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    two_sessions(&mac);
+    bind_the_popup_key(&mac);
+    let term = terminal(120);
+    type_app(
+        &term,
+        &mac,
+        "app --child",
+        &mac.work_dir().join("err"),
+        &mac.work_dir().join("status"),
+    );
+    expect_terminal(&term, "the list", |screen| screen.contains("2 sessions"));
+    press(&term, &["Enter"]);
+    let (_, name, a) = the_client(&mac, "after Enter");
+    expect_terminal(&term, "the session's status line", |screen| {
+        screen.contains(&format!("[{a}]"))
+    });
+    let _ = the_app(&mac);
+    let b = if a == "one" { "beta" } else { "one" };
+    let name = back_to_the_list_and_into(&mac, &term, &name, b);
+    prefix_l_lands_in(&mac, &term, &name, &a);
+}
+
+/// The owner's chain after two moves inside tmux: the app went into one session, the person moved to the other and
+/// then to A, and from A the popup key, Enter on B, and prefix + L goes back to A.
+#[test]
+fn the_owners_chain_after_two_moves_in_tmux_prefix_l_goes_back_to_where_you_were() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    let term = terminal(120);
+    let (first, _, name) = went_in_and_moved(&mac, &term, "app --child");
+    new_session(&mac, "gamma");
+    mac.tmux_ok(&["switch-client", "-c", &name, "-t", "=gamma"]);
+    expect_terminal(&term, "the status line of A", |screen| {
+        screen.contains("[gamma]")
+    });
+    let name = back_to_the_list_and_into(&mac, &term, &name, &first);
+    prefix_l_lands_in(&mac, &term, &name, "gamma");
+}
+
+/// The owner's chain with A closed meanwhile: from A (moved to in tmux) the popup key, A closes while the list is
+/// shown, Enter on B, and prefix + L goes back to the session A was come to from.
+#[test]
+fn the_owners_chain_with_a_closed_meanwhile_prefix_l_goes_back_to_the_one_before_it() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    let term = terminal(120);
+    let (first, a, name) = went_in_and_moved(&mac, &term, "app --child");
+    new_session(&mac, "gamma");
+    let pid = pid_of_client(&mac, &name);
+    press(&term, &["F5"]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("gamma")
+    });
+    mac.tmux_ok(&["kill-session", "-t", &format!("={a}")]);
+    let name = enter_on(&mac, &term, pid, "gamma");
+    prefix_l_lands_in(&mac, &term, &name, &first);
+}
+
 /// Back on the list by the popup key from the session the app went into, without moving, Enter on that session again
 /// goes through the session the client came to it from: the app used to go through the session itself, a plain attach
 /// with no last session.

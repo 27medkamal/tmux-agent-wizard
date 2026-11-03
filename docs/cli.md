@@ -168,6 +168,9 @@ told from its prompt, and is taken for it. A name that another pane's live agent
 fails the verb with `invalid_argument`, as `agent rename` does, before the wait for the shell and
 before anything is typed; a pane whose own shell is at its prompt holds no live agent, whatever it
 records.
+Without `--state` (or `--until`), `taw agent wait` and `agent prompt --wait` settle on `idle`, `done`,
+`blocked` or `error`: an agent in `error` waits on you as a blocked one does, and a prompt whose turn
+ends on an error returns it rather than waiting out its five seconds.
 `taw agent wait` and `agent prompt --wait` end with `agent_not_running` when the agent has gone
 or another has taken its pane. For an agent started this way, whose pane is named by its hint
 alone, that includes a process that has exited (the pid recorded for it is dead), and for any agent

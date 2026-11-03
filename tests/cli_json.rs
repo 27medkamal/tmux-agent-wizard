@@ -7422,6 +7422,45 @@ fn watch_attach_status_detach_and_seen() {
     assert_eq!(seen["terminal_id"], terminal.as_str(), "{seen}");
     assert_eq!(f.pane_option(&pane, "@agent_seen"), "1");
 
+    // `unseen` answers in the same envelope: an agent that has not finished a turn is not marked,
+    // and the reason says why, with no failure.
+    let refused = f.ok(&["unseen", &pane], "cli:unseen", "ok");
+    assert_eq!(refused["terminal_id"], terminal.as_str(), "{refused}");
+    assert_eq!(refused["marked"], false, "{refused}");
+    assert_eq!(
+        refused["reason"],
+        taw::watch::state::UNSEEN_NO_TURN,
+        "{refused}"
+    );
+    // After a turn, looked at, it is put back to `done` and not seen.
+    for state in ["working", "idle"] {
+        f.ok(
+            &[
+                "pane",
+                "report-agent",
+                &pane,
+                "--source",
+                "test",
+                "--agent",
+                "claude",
+                "--state",
+                state,
+            ],
+            "cli:pane:report-agent",
+            "ok",
+        );
+    }
+    f.ok(&["seen", &pane], "cli:seen", "ok");
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "idle");
+    let marked = f.ok(&["unseen", &pane], "cli:unseen", "ok");
+    assert_eq!(marked["terminal_id"], terminal.as_str(), "{marked}");
+    assert_eq!(marked["marked"], true, "{marked}");
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "done");
+    assert_eq!(f.pane_option(&pane, "@agent_seen"), "0");
+    let (code, env) = f.run(&["unseen", "w9:p99"]);
+    assert_eq!(code, 1, "{env}");
+    assert_eq!(env["error"]["code"], "not_found", "{env}");
+
     // An unknown pane is `not_found`, not a panic — these run from tmux hooks, often
     // just as a pane is going away.
     let (code, env) = f.run(&["seen", "w9:p99"]);

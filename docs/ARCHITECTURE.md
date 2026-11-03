@@ -378,10 +378,13 @@ when the pane closes or the pipe is removed.
    hooks) later turns `done` into `idle`, and so does the next read that finds the pane in
    the foreground. Those focus hooks are `after-select-pane`,
    `after-select-window`, `client-session-changed` and `pane-focus-in`, plus
-   `client-focus-in` on tmux 3.6+. Each runs `taw seen --if-looked-at <pane>`, which marks the pane only
+   `client-focus-in` on tmux 3.6+. Each runs `TAW_SEEN_HOOK=<hook> taw seen --if-looked-at <pane>`, which marks the pane only
    if a client shows it when the job runs (it is the active pane of the active window of the session some client is on):
    a client that is attached to one session and switched to another in one command line, as `taw app`
-   does to go in with a last session, passes through the first, and nobody looked at that one. A note on `pane-focus-in` and tmux 3.6b: it still
+   does to go in with a last session, passes through the first, and nobody looked at that one. `TAW_SEEN_HOOK` names
+   the hook, in a variable an older taw ignores (an argument it does not know would make it mark nothing): a focus hook
+   (`pane-focus-in`, `client-focus-in`, which a popup closing over the pane fires) leaves a `done` that `taw unseen`
+   put back as it is, and selecting the pane, its window or its session marks it seen. A note on `pane-focus-in` and tmux 3.6b: it still
    *fires* there (verified: a terminal regaining focus or a pane being selected runs
    the `seen` hook), it is merely no longer enumerated by bare `show-hooks -g` (a
    cosmetic 3.6 change); queried by name, or driven by an event, it is present and

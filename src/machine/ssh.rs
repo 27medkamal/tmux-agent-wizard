@@ -171,7 +171,8 @@ pub enum Master {
     /// call makes a new connection anyway, and the one there now is left alone.
     Replaced,
     /// The shared connection did not answer and a connection of its own did not either: the machine
-    /// is down, and the shared connection is left as it is.
+    /// is down, and the shared connection is left as it is. Also a stuck one whose socket could be neither
+    /// stopped nor taken away: nothing was changed.
     Down,
     /// The shared connection did not answer and a connection of its own did: the shared one is stuck, and
     /// has been told to take no new sessions (its socket is gone), so that the next call makes a new one.
@@ -281,25 +282,37 @@ fn retire_stuck_master_in(
         return Master::Down;
     }
     let mut stop = probe_command(ssh);
-    stop.args(["-O", "stop"])
+    // As herdr's `shared_control_command`: with `ControlMaster yes` or `ask` (the user's ssh config may say
+    // so), ssh does not hand a control command to the master there but makes a connection of its own,
+    // which never reaches the stuck master.
+    stop.args(["-O", "stop", "-o", "ControlMaster=no"])
         .arg("-o")
         .arg(control_option(&pin.alias));
     stop.arg(&m.ssh);
-    let Some(asked) = run_together(vec![stop], RETIRE_BOUND, cancel, |ended| ended[0].is_some())
-    else {
+    if run_together(vec![stop], RETIRE_BOUND, cancel, |ended| ended[0].is_some()).is_none() {
         return Master::Cancelled;
-    };
+    }
+    settle_stop(&pin)
+}
+
+/// What asking the pinned master to stop came to, by its socket: retired only when the socket is no longer
+/// the pinned one, so that a request that never reached the master (whatever its exit) does not read as
+/// done and send the next call into the same stuck master at once.
+fn settle_stop(pin: &Pin) -> Master {
     if !pin.current() {
         // Gone, as `-O stop` leaves it, or put there again by someone else: either way a new one is made.
         return Master::Retired;
     }
-    if asked[0] != Some(true) {
-        // The master did not take the message, so it is not going to remove its socket. The pinned one
-        // is taken away, so that the next call makes a master of its own; the old one ends when ssh's own
-        // keepalive ends it.
-        pin.take_away();
+    // The master did not take the message (it said no, did not answer, or never got it), so it is not going
+    // to remove its socket. The pinned one is taken away, so that the next call makes a master of its own;
+    // the old one ends when ssh's own keepalive ends it.
+    pin.take_away();
+    if pin.current() {
+        // It could not be taken away: nothing changed, and the next try waits for the backoff.
+        Master::Down
+    } else {
+        Master::Retired
     }
-    Master::Retired
 }
 
 /// A control socket pinned under a second name, a hard link in a folder of its own next to it: what is
@@ -1972,6 +1985,39 @@ mod tests {
         drop(pin);
         assert!(!alias.exists());
         assert!(!alias.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_stop_that_left_the_socket_in_place_is_retired_only_once_the_socket_is_taken_away() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let path = folder.join("ctl");
+        // The request came back and the socket is still the pinned one (it never reached the master): the
+        // socket is taken away, and then it is retired.
+        let first = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        assert_eq!(settle_stop(&pin), Master::Retired);
+        assert!(
+            !path.exists(),
+            "the socket that was not stopped is still there"
+        );
+        drop((pin, first));
+        // Gone already, as `-O stop` leaves it: retired, with nothing more to do.
+        let second = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(settle_stop(&pin), Master::Retired);
+        drop((pin, second));
+        // Still there, and it cannot be taken away: nothing changed, so it is not retired.
+        let _third = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let found = settle_stop(&pin);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found, Master::Down);
+        assert!(pin.current());
     }
 
     #[test]

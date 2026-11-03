@@ -269,6 +269,14 @@ bindir=$dir/far/$dest/bin
 # it goes on; `-O exit` ends it and every session on it (each one's pid is in `sessions/<id>`, and is put in `cut`).
 shared=
 [ -n "$cpath" ] && [ "$cpath" != none ] && shared=1
+# The user's own ssh config (see `StandIn::user_control_master`): a value on the command line comes first, as for ssh.
+if [ -z "$cm" ] && [ -f "$dir/usercm" ]; then read -r cm < "$dir/usercm"; fi
+# As OpenSSH's muxclient(): a socket that is there is used only with ControlMaster no (the default), auto or autoask.
+# With yes or ask, ssh makes a connection of its own instead (it is no master: the path is taken), and a control
+# command is then no control command: what runs is a login shell there.
+if [ -n "$shared" ] && [ -e "$cpath" ]; then
+  case $cm in yes | ask) shared= op= ;; esac
+fi
 state= own= mid=
 read_master() {{
   state= own= mid=
@@ -300,6 +308,7 @@ if [ -n "$op" ]; then
   if [ "$op" = exit ] && [ -n "$mid" ] && [ -f "$dir/sessions/$mid" ]; then
     while read -r p; do kill "$p" 2>/dev/null && echo "$p" >> "$dir/cut"; done < "$dir/sessions/$mid"
   fi
+  [ "$op" = stop ] && echo "$mid" >> "$dir/stopped"
   rm -f "${{own:-$cpath}}"
   echo "Stop listening request sent." >&2
   exit 0
@@ -513,6 +522,21 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
         if deaf {
             std::fs::write(root.join("stuck").join(format!("{destination}.deaf")), "").unwrap();
         }
+    }
+
+    /// From now on, the user's ssh config says `ControlMaster <value>` for every host: a call that gives none on its
+    /// command line takes it.
+    pub fn user_control_master(&self, value: &str) {
+        std::fs::write(self.dir.path().join("usercm"), format!("{value}\n")).unwrap();
+    }
+
+    /// The ids of the masters an `ssh -O stop` reached, in order.
+    pub fn stopped(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("stopped"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// The state of the master whose socket is at `socket` (`healthy`, `stuck`, `deaf` or `full`), empty when

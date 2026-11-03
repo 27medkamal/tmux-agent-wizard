@@ -2150,6 +2150,61 @@ fn a_stuck_master_that_does_not_answer_the_request_to_end_has_its_socket_taken_a
 }
 
 #[test]
+fn a_stuck_master_is_told_to_stop_when_the_users_ssh_config_says_control_master_yes_or_ask() {
+    use taw::machine::ssh::{self, Master};
+    for value in ["yes", "ask"] {
+        let far = FarSide::new("studio");
+        let stand_in = StandIn::new(&[&far]);
+        stand_in.stick_master("studio", false);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = app_paths(dir.path());
+        let mut action = run_action(&stand_in, &paths, &["workspace", "list"]);
+        assert!(common::wait_for(|| !stand_in.calls().is_empty(), WAIT));
+        let socket = control_of(&stand_in.calls()[0]);
+        assert!(
+            common::wait_for(|| stand_in.master_state(&socket) == "stuck", WAIT),
+            "no stuck master"
+        );
+        let _ = action.kill();
+        let _ = action.wait();
+        // `Host *` with `ControlMaster yes` (or `ask`) in the user's ssh config, from now on.
+        stand_in.user_control_master(value);
+        let ssh_bin = Ssh {
+            bin: stand_in.bin.clone(),
+        };
+        let found = ssh::retire_stuck_master(
+            &ssh_bin,
+            &paths,
+            &machine("studio"),
+            Duration::from_secs(1),
+            &NO_CANCEL,
+        );
+        assert_eq!(found, Master::Retired, "{value}");
+        // The request reached the stuck master itself, and started no login shell on the machine: the only
+        // thing that ran there is the `exit` of the check on a connection of its own.
+        assert_eq!(
+            stand_in.stopped().len(),
+            1,
+            "{value}: {:?}",
+            stand_in.calls()
+        );
+        assert_eq!(stand_in.ran(), vec!["exit".to_string()], "{value}");
+        assert!(
+            !socket.exists(),
+            "{value}: the stuck master's socket is still there"
+        );
+        let calls = stand_in.calls();
+        assert!(
+            calls
+                .iter()
+                .filter(|c| is_retire(c))
+                .all(|c| c.iter().any(|w| w == "ControlMaster=no")),
+            "{value}: {calls:?}"
+        );
+    }
+}
+
+#[test]
 fn a_feed_whose_taw_crashes_on_the_machine_is_not_a_reason_to_look_at_the_shared_connection() {
     let far = FarSide::new("studio");
     let stand_in = StandIn::new(&[&far]);

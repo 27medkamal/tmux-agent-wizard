@@ -34,7 +34,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/machine/ssh.rs",
-        10,
+        12,
         "the private control folder (product, four), the folder modes the tests check",
     ),
     (

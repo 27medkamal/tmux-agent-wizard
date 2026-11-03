@@ -482,10 +482,12 @@ pub fn write_state_over(
 /// What an agent's own hook leaves on a pane about itself: the session it reported, where that is
 /// kept, what started that session (the `session_start_source` token), its word that it was the
 /// agent talking (`@agent_reported_kind`), and the command it reported that resumes its session
-/// ([`crate::agent_resume::OPTIONS`]), and the flags its Claude was started with
-/// ([`crate::claude_flags::OPTION`]). All of it is about that agent, so it goes when another takes
-/// the pane (`drop_identity_of_another_agent`, and the watcher's `release_identity`).
-pub const IDENTITY_OPTIONS: [&str; 8] = [
+/// ([`crate::agent_resume::OPTIONS`]), the flags its Claude was started with
+/// ([`crate::claude_flags::OPTION`]), and the error its last turn ended on ([`ERROR_OPTIONS`]). All of
+/// it is about that agent, so it goes when another takes the pane (`drop_identity_of_another_agent`,
+/// and the watcher's `release_identity`), when `taw sandbox` or a container takes it over, and at a
+/// sandbox's end.
+pub const IDENTITY_OPTIONS: [&str; 10] = [
     "@agent_session_id",
     "@agent_session_path",
     "@agent_token_session_start_source",
@@ -494,6 +496,8 @@ pub const IDENTITY_OPTIONS: [&str; 8] = [
     crate::agent_resume::AGENT_OPTION,
     crate::agent_resume::ARGV_OPTION,
     crate::claude_flags::OPTION,
+    ERROR_OPTION,
+    ERROR_MESSAGE_OPTION,
 ];
 
 /// The token `report-agent-session --session-start-source` records, without its prefix: one of
@@ -1782,7 +1786,7 @@ impl Commands {
     /// Drops [`IDENTITY_OPTIONS`] when the pane records an agent and it is not `kind`: what that
     /// agent reported of itself says nothing about the one taking its place, and a session
     /// restored from it would resume the last agent's conversation under this one. Its error
-    /// ([`ERROR_OPTIONS`]) goes too: it was that agent's. Asked of tmux
+    /// ([`ERROR_OPTIONS`]) is among them: it was that agent's. Asked of tmux
     /// itself (`if-shell -F`) so that the answer and the drop are one step of the invocation,
     /// and put before the kind is written, which is what it compares.
     fn drop_identity_of_another_agent(&mut self, pane: &str, kind: &str) {
@@ -1792,7 +1796,6 @@ impl Commands {
         );
         let drops = IDENTITY_OPTIONS
             .iter()
-            .chain(&ERROR_OPTIONS)
             .map(|option| format!("set-option -p -u -t {pane} {option}"))
             .collect::<Vec<_>>()
             .join(" ; ");
@@ -3631,6 +3634,28 @@ mod tests {
                 commands.args().iter().any(|word| word == option),
                 "{option}"
             );
+        }
+    }
+
+    /// The error an agent's last turn ended on ([`ERROR_OPTIONS`]) is that agent's: `taw sandbox`
+    /// typed at the pane's prompt, and the end or the forgetting of a profile mark, take it off with
+    /// the rest of what the last agent reported, so that the sandboxed agent's first read does not
+    /// show the error of the one before it.
+    #[test]
+    fn the_sandbox_start_and_end_take_the_last_agents_error_off() {
+        for commands in [mark_commands("%3", "box", 4242), forget_commands("%3")] {
+            let words = commands.args();
+            for option in ["@agent_error", "@agent_error_message"] {
+                let at = words
+                    .iter()
+                    .position(|word| word == option)
+                    .unwrap_or_else(|| panic!("{option} is not unset in {words:?}"));
+                assert_eq!(
+                    words[at - 5..at - 1],
+                    ["set-option", "-u", "-p", "-t"],
+                    "{option}"
+                );
+            }
         }
     }
 

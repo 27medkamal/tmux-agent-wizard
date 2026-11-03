@@ -704,6 +704,75 @@ fn a_container_that_comes_takes_what_the_last_agent_reported_only_while_the_pane
     );
 }
 
+/// A server whose one pane holds a claude with the error its last turn ended on (`@agent_error` and
+/// its message): the server, the pane and the command in front of it.
+fn pane_with_an_error() -> (Server, String, String) {
+    let s = Server::start();
+    let first = s.0.list_panes().unwrap().remove(0);
+    let pane = first.pane_id;
+    for (option, value) in [
+        ("@agent_error", "1790800000000 rate_limit"),
+        ("@agent_error_message", "429 slow down"),
+        ("@agent_kind", "claude"),
+    ] {
+        s.0.set_pane_option(&pane, option, value).unwrap();
+    }
+    (s, pane, first.pane_current_command)
+}
+
+/// Both options of the error record are off `pane`.
+fn assert_the_error_is_gone(s: &Server, pane: &str) {
+    for option in ["@agent_error", "@agent_error_message"] {
+        assert_eq!(s.0.get_pane_option(pane, option).unwrap(), None, "{option}");
+    }
+}
+
+/// The error an agent's last turn ended on is that agent's, like its session: every clear that takes
+/// the last agent's report off a pane takes it too. First, a container that comes.
+#[test]
+fn a_container_that_comes_takes_the_last_agents_error_off() {
+    let (s, pane, _) = pane_with_an_error();
+    assert!(store::mark_container(&s.0, &pane, "docker", "").unwrap());
+    assert_the_error_is_gone(&s, &pane);
+}
+
+/// The end of a profile mark takes it off.
+#[test]
+fn the_end_of_a_profile_mark_takes_the_last_agents_error_off() {
+    let (s, pane, _) = pane_with_an_error();
+    s.0.set_pane_option(&pane, "@agent_sandbox", "box").unwrap();
+    s.0.set_pane_option(&pane, "@agent_sandbox_pid", "5151")
+        .unwrap();
+    assert!(store::end_sandbox(&s.0, &pane, "box", "5151", "").unwrap());
+    assert_the_error_is_gone(&s, &pane);
+}
+
+/// A start that did not happen takes it off.
+#[test]
+fn a_sandbox_start_that_did_not_happen_takes_the_last_agents_error_off() {
+    let (s, pane, _) = pane_with_an_error();
+    s.0.set_pane_option(&pane, "@agent_sandbox", "box").unwrap();
+    store::forget_sandbox(&s.0, &pane).unwrap();
+    assert_the_error_is_gone(&s, &pane);
+}
+
+/// A restore's line that did not start takes it off.
+#[test]
+fn a_restored_start_that_did_not_happen_takes_the_last_agents_error_off() {
+    let (s, pane, shell) = pane_with_an_error();
+    s.0.set_pane_option(&pane, "@agent_sandbox", "box").unwrap();
+    assert!(store::forget_a_restored_start(&s.0, &pane, "box", &shell).unwrap());
+    assert_the_error_is_gone(&s, &pane);
+}
+
+/// The watcher's drop of what another agent left takes it off.
+#[test]
+fn the_watchers_drop_of_what_another_agent_left_takes_its_error_off() {
+    let (s, pane, _) = pane_with_an_error();
+    assert!(store::drop_identity(&s.0, &pane, "1", "").unwrap());
+    assert_the_error_is_gone(&s, &pane);
+}
+
 #[test]
 fn clear_agent_removes_the_turn_stamp_with_the_agent() {
     // `@agent_turn` is the stamp of the agent's last report of work: it belongs to the agent, and the

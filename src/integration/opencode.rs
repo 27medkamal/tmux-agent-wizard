@@ -36,8 +36,8 @@ use super::opencode_config::{
 };
 use super::{
     ConfigEdit, Incomplete, IntegrationError, Report, Status, TemplateLang, check_config_target,
-    env_dir, home_dir, parse_version_marker, render_template, require_config_dir,
-    write_config_file, xdg_env_dir,
+    home_dir, parse_version_marker, render_template, require_config_dir, write_config_file,
+    xdg_env_dir,
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -61,13 +61,25 @@ const CONFIG_DIR_VAR: &str = "OPENCODE_CONFIG_DIR";
 /// Where OpenCode reads its config: `$OPENCODE_CONFIG_DIR` when it is set and not empty, used
 /// as it stands, else `opencode` under `$XDG_CONFIG_HOME`, else under `~/.config`.
 ///
+/// A relative `$OPENCODE_CONFIG_DIR` is kept relative: OpenCode itself takes the string as it is
+/// (its config code joins the file names onto it and reads them from the working folder it runs
+/// in), so a relative one means the folder it is read from, and taw reads it from the folder taw
+/// runs in. Install, status and uninstall must be run from the same folder, as the OpenCode that
+/// uses it must be; docs/agents.md says so.
+///
 /// Ported from herdr `src/integration/env.rs` `opencode_dir`@2713feb56e (Apache-2.0).
 /// Modifications: the XDG step keeps taw's rule that the variable must be an absolute path.
 fn config_dir() -> Result<PathBuf> {
-    if let Some(dir) = env_dir(CONFIG_DIR_VAR) {
-        return Ok(dir);
+    config_dir_from(&|name| std::env::var_os(name))
+}
+
+/// [`config_dir`] with the environment given as a lookup, so that a test passes it in.
+fn config_dir_from(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+    let dir = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(own) = dir(CONFIG_DIR_VAR) {
+        return Ok(own);
     }
-    match xdg_env_dir("XDG_CONFIG_HOME") {
+    match dir("XDG_CONFIG_HOME").filter(|base| base.is_absolute()) {
         Some(base) => Ok(base.join("opencode")),
         None => Ok(home_dir()?.join(".config").join("opencode")),
     }
@@ -273,4 +285,81 @@ pub(super) fn status() -> Result<Status> {
         current: parse_version_marker(SERVER_TEMPLATE, VERSION_MARKER_PREFIX),
         incomplete,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    /// `config_dir_from` over a fixed environment: nothing here reads or sets the process's own.
+    fn dir_with(env: &[(&str, &str)]) -> PathBuf {
+        let lookup = |name: &str| {
+            env.iter()
+                .find(|(var, _)| *var == name)
+                .map(|(_, value)| OsString::from(value))
+        };
+        config_dir_from(&lookup).expect("a config directory")
+    }
+
+    fn under_home() -> PathBuf {
+        home_dir().unwrap().join(".config").join("opencode")
+    }
+
+    #[test]
+    fn opencode_config_dir_set_is_the_config_dir_as_it_stands() {
+        assert_eq!(
+            dir_with(&[("OPENCODE_CONFIG_DIR", "/own/folder")]),
+            PathBuf::from("/own/folder")
+        );
+    }
+
+    #[test]
+    fn opencode_config_dir_wins_over_xdg_when_both_are_set() {
+        assert_eq!(
+            dir_with(&[
+                ("OPENCODE_CONFIG_DIR", "/own/folder"),
+                ("XDG_CONFIG_HOME", "/xdg"),
+            ]),
+            PathBuf::from("/own/folder")
+        );
+    }
+
+    #[test]
+    fn an_empty_opencode_config_dir_is_ignored_and_xdg_is_used() {
+        assert_eq!(
+            dir_with(&[("OPENCODE_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "/xdg")]),
+            PathBuf::from("/xdg/opencode")
+        );
+    }
+
+    #[test]
+    fn opencode_config_dir_unset_leaves_the_xdg_folder_in_use() {
+        assert_eq!(
+            dir_with(&[("XDG_CONFIG_HOME", "/xdg")]),
+            PathBuf::from("/xdg/opencode")
+        );
+    }
+
+    #[test]
+    fn with_neither_variable_the_config_dir_is_under_the_home() {
+        assert_eq!(dir_with(&[]), under_home());
+        // XDG's own rule: a base that is not a full path is ignored.
+        assert_eq!(
+            dir_with(&[("XDG_CONFIG_HOME", "relative/xdg")]),
+            under_home()
+        );
+    }
+
+    /// OpenCode takes the variable's string as it is, so a relative one stays relative.
+    #[test]
+    fn a_relative_opencode_config_dir_is_kept_relative_as_opencode_keeps_it() {
+        assert_eq!(
+            dir_with(&[
+                ("OPENCODE_CONFIG_DIR", "rel/opencode"),
+                ("XDG_CONFIG_HOME", "/xdg")
+            ]),
+            PathBuf::from("rel/opencode")
+        );
+    }
 }

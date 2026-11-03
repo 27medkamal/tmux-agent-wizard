@@ -53,6 +53,10 @@ over to the pair below. An OpenCode 2 that has never run has no `cli.json` yet, 
 reinstall does would change that: `status` says so in its `note`, and `--outdated-only` leaves
 it out.
 
+OpenCode reads `$OPENCODE_CONFIG_DIR` as it stands, and so does taw: a value that is not a full
+path is a folder under the working folder of whoever reads it, so run `install`, `status` and
+`uninstall` from the folder you start OpenCode in, or give a full path.
+
 Codex asks once to review a new or changed hook (Hooks need review): trust taw's hook there, or
 it never runs and codex sessions are not kept for a restore; taw never writes Codex's trust for you.
 

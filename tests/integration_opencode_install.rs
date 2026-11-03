@@ -9,8 +9,9 @@
 //! is particular to OpenCode is that the configs are JSONC, so a user's comments and trailing
 //! commas have to come through both ways.
 //!
-//! Every test holds [`ENV_LOCK`]: they set `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME` and
-//! `$OPENCODE_CONFIG_DIR`, which are process-global.
+//! Most tests hold [`ENV_LOCK`]: they set `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` and clear
+//! `$OPENCODE_CONFIG_DIR`, which are process-global. The ones about `$OPENCODE_CONFIG_DIR` run
+//! the built `taw` as a child with an environment of its own and set nothing here.
 
 use std::ffi::OsString;
 use std::fs;
@@ -751,28 +752,69 @@ fn plugin_files(dir: &Path) -> bool {
     dir.join("plugins/taw-agent-state.js").is_file() && dir.join("taw-tui-session.js").is_file()
 }
 
+/// `taw integration <verb> opencode` run as a child with an environment of its own: `$HOME`
+/// and the XDG folders under `root`, `$OPENCODE_CONFIG_DIR` as `var` says (`None` leaves it out),
+/// and `cwd` as the working folder. Nothing of this process's environment reaches it, so the
+/// tests that use it set no variable of their own. Its standard output, which must be a success.
+fn taw_in_a_child(root: &Path, verb: &str, var: Option<&str>, cwd: &Path) -> String {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_taw"));
+    command
+        .args(["integration", verb, "opencode"])
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("TAW_CONFIG_DIR", root.join("taw"));
+    if let Some(var) = var {
+        command.env("OPENCODE_CONFIG_DIR", var);
+    }
+    let out = command.output().expect("run taw");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "taw integration {verb} opencode failed: {stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+/// A scratch root with the XDG OpenCode folder and the working folder `cwd` made.
+fn child_root() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let xdg = root.path().join("config/opencode");
+    let cwd = root.path().join("work");
+    for dir in [&xdg, &cwd, &root.path().join("home")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    (root, xdg, cwd)
+}
+
+/// Whether the status the child printed says the integration is installed, and at a path that
+/// starts with `at`.
+fn status_says_installed_at(stdout: &str, at: &Path) -> bool {
+    let text = stdout.replace(' ', "");
+    text.contains("\"installed\":true") && text.contains(&format!("\"path\":\"{}", at.display()))
+}
+
 #[test]
 fn opencode_config_dir_set_is_where_the_install_status_and_uninstall_look() {
-    let _g = lock();
-    let m = machine();
-    let own = m._root.path().join("own-opencode-folder");
+    let (root, xdg, cwd) = child_root();
+    let own = root.path().join("own-opencode-folder");
     fs::create_dir_all(&own).unwrap();
-    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", &own);
+    let var = own.to_str().unwrap();
 
-    m.install();
+    taw_in_a_child(root.path(), "install", Some(var), &cwd);
 
     assert!(
         plugin_files(&own),
         "nothing installed in $OPENCODE_CONFIG_DIR"
     );
-    assert!(!plugin_files(&m.config), "the XDG folder was written too");
-    let seen = status("opencode").expect("status");
-    assert!(seen.installed, "status does not see the install: {seen:?}");
-    assert!(
-        seen.path.starts_with(&own),
-        "status looks elsewhere: {seen:?}"
-    );
-    uninstall("opencode").expect("uninstall");
+    assert!(!plugin_files(&xdg), "the XDG folder was written too");
+    let seen = taw_in_a_child(root.path(), "status", Some(var), &cwd);
+    assert!(status_says_installed_at(&seen, &own), "{seen}");
+    taw_in_a_child(root.path(), "uninstall", Some(var), &cwd);
     assert!(
         !plugin_files(&own),
         "the uninstall left the plugins in $OPENCODE_CONFIG_DIR"
@@ -781,41 +823,51 @@ fn opencode_config_dir_set_is_where_the_install_status_and_uninstall_look() {
 
 #[test]
 fn an_empty_opencode_config_dir_is_ignored_and_xdg_is_used() {
-    let _g = lock();
-    let m = machine();
-    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", Path::new(""));
+    let (root, xdg, cwd) = child_root();
 
-    m.install();
+    taw_in_a_child(root.path(), "install", Some(""), &cwd);
 
-    assert!(plugin_files(&m.config));
+    assert!(plugin_files(&xdg));
+    let seen = taw_in_a_child(root.path(), "status", Some(""), &cwd);
+    assert!(status_says_installed_at(&seen, &xdg), "{seen}");
 }
 
 #[test]
 fn opencode_config_dir_unset_leaves_the_xdg_folder_in_use() {
-    let _g = lock();
-    let m = machine();
+    let (root, xdg, cwd) = child_root();
 
-    m.install();
+    taw_in_a_child(root.path(), "install", None, &cwd);
 
-    assert!(plugin_files(&m.config));
+    assert!(plugin_files(&xdg));
 }
 
+/// A relative `$OPENCODE_CONFIG_DIR` is read from the folder `taw` runs in, as OpenCode reads it
+/// from its own: the same install, status and uninstall from that folder agree, and from
+/// another folder the status does not find it.
 #[test]
-fn opencode_config_dir_wins_over_xdg_when_both_are_set() {
-    let _g = lock();
-    let m = machine();
-    let own = m._root.path().join("elsewhere");
+fn a_relative_opencode_config_dir_is_the_folder_under_the_working_folder() {
+    let (root, xdg, cwd) = child_root();
+    let own = cwd.join("opencode-here");
     fs::create_dir_all(&own).unwrap();
-    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", &own);
-    fs::write(m.path("tui.jsonc"), "{}").unwrap();
+    let elsewhere = root.path().join("home");
 
-    m.install();
+    taw_in_a_child(root.path(), "install", Some("opencode-here"), &cwd);
 
-    assert!(plugin_files(&own));
-    assert!(!plugin_files(&m.config));
-    assert_eq!(
-        m.read("tui.jsonc"),
-        "{}",
-        "the XDG folder's config was edited"
+    assert!(
+        plugin_files(&own),
+        "nothing installed under the working folder"
     );
+    assert!(!plugin_files(&xdg));
+    let seen = taw_in_a_child(root.path(), "status", Some("opencode-here"), &cwd);
+    assert!(
+        status_says_installed_at(&seen, Path::new("opencode-here")),
+        "{seen}"
+    );
+    let lost = taw_in_a_child(root.path(), "status", Some("opencode-here"), &elsewhere);
+    assert!(
+        !lost.replace(' ', "").contains("\"installed\":true"),
+        "{lost}"
+    );
+    taw_in_a_child(root.path(), "uninstall", Some("opencode-here"), &cwd);
+    assert!(!plugin_files(&own));
 }

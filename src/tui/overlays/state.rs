@@ -61,16 +61,16 @@ pub enum RowAction {
 /// What the search preset's help says of the paste-image key once `[keys]` binds it.
 pub const PASTE_IMAGE_HELP: &str = "paste the clipboard's image into the agent";
 
-/// What the default preset's help says on the row of rename, close and the paste-image key (`ctrl-v`: the
-/// clipboard's image into the agent).
 /// The default preset's line for `n`, `w` and `u`.
 pub const NEW_AND_UNREAD_HELP: &str =
-    "new session  \u{b7}  new worktree  \u{b7}  mark unread (done again), or a done one read";
+    "new session  \u{b7}  new worktree  \u{b7}  mark unread / read";
 
 /// What the help says of the mark-unread key ([`RowAction::MarkUnread`]): on its own line in the search preset
 /// once `[keys]` binds it, and after new session and new worktree on theirs in the default preset.
-pub const MARK_UNREAD_HELP: &str = "mark an agent unread (done again), or a done one read";
+pub const MARK_UNREAD_HELP: &str = "mark unread / read";
 
+/// What the default preset's help says on the row of rename, close and the paste-image key (`ctrl-v`: the
+/// clipboard's image into the agent).
 pub const PASTE_IMAGE_ROW_HELP: &str = "rename  \u{b7}  close  \u{b7}  paste image";
 
 /// What an agent row's right-click menu calls the paste-image entry.

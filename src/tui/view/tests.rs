@@ -1987,7 +1987,7 @@ fn the_search_help_with_paste_image_and_mark_unread_bound_still_fits_the_sample_
     let screen = drawn(&mut app, W, H).join("\n");
     for expected in [
         "paste the clipboard's image into the agent",
-        "mark an agent unread (done again), or a done one read",
+        "mark unread / read",
         "next up from anywhere in tmux: what needs you, else every agent",
         "scroll the tree, or the preview under the pointer",
         "tree line: white on each session's open window, blue down your own session",
@@ -2028,7 +2028,7 @@ fn the_help_overlay_groups_the_keys_and_carries_the_legend() {
         "new session  \u{b7}  new worktree",
         // The mark-unread key, on the line of `n` and `w` (no line of its own: the help is as tall as this client).
         "n   w   u",
-        "new session  \u{b7}  new worktree  \u{b7}  mark unread (done again), or a done one read",
+        "new session  \u{b7}  new worktree  \u{b7}  mark unread / read",
         "menu: go, rename, close, new worktree, paste image",
         "waiting on you",
         "a worktree whose session is closed",

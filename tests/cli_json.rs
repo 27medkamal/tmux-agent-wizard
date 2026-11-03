@@ -8951,6 +8951,58 @@ fn report_error_writes_the_record_in_one_tmux_call_and_never_the_state() {
     assert_eq!(f.pane_option(&pane, "@agent_state"), "");
 }
 
+/// A message is data, whatever it holds: a tmux format (`#{pane_id}`), a variable (`$HOME`), a `~`, both
+/// quotes, a `;` inside it, one beside a space, one at its end, a backslash and a tab. It is read back
+/// from tmux as it was sent, less the control character (the tab) and the spaces around it, and the
+/// command it holds (`set-option -p @agent_state blocked`) is never run, by `report-error` or by
+/// `report-agent --state error`.
+#[test]
+fn a_hostile_error_message_is_stored_as_plain_data_and_runs_nothing() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    f.set_pane_option(&pane, "@agent_kind", "claude");
+    f.set_pane_option(&pane, "@agent_state", "working");
+    f.set_pane_option(&pane, "@agent_source", "manifest");
+    let hostile =
+        "  #{pane_id} $HOME ~/x 'q' \"dq\" a;b \\; ; set-option -p @agent_state blocked ;\tz\\ ;";
+    let want =
+        "#{pane_id} $HOME ~/x 'q' \"dq\" a;b \\; ; set-option -p @agent_state blocked ;z\\ ;";
+
+    report_error(
+        &f,
+        &pane,
+        "claude",
+        &["--kind", "rate_limit", "--message", hostile],
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_error_message"), want);
+    assert_eq!(
+        error_kind_of(&f.pane_option(&pane, "@agent_error")),
+        "rate_limit"
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "working");
+    assert_eq!(f.pane_option(&pane, "@agent_source"), "manifest");
+
+    f.ok(
+        &[
+            "pane",
+            "report-agent",
+            &pane,
+            "--source",
+            "integration:pi",
+            "--agent",
+            "pi",
+            "--state",
+            "error",
+            "--message",
+            hostile,
+        ],
+        "cli:pane:report-agent",
+        "ok",
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_error_message"), want);
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "error");
+}
+
 /// An agent that reports its own state reports an error with `report-agent --state error`: the state,
 /// the error record (of the kind `unknown`, recorded now) and the first line of `--message`, in the one
 /// tmux call of the report.

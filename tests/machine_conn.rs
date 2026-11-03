@@ -1756,6 +1756,9 @@ fn the_lease_goes_out_on_time_while_the_input_has_a_long_queue() {
 
 /// A timing in which a feed that says nothing is quiet after 3 s (a real feed pings every 5 s, so a test
 /// that reads what comes after a hello does it at once) and a shared connection is given 1 s to answer.
+/// What a look that is not to be cancelled is given.
+static NO_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn stuck_timing() -> Timing {
     Timing {
         quiet: Duration::from_secs(3),
@@ -1779,7 +1782,13 @@ fn is_fresh_probe(call: &[String]) -> bool {
 }
 
 fn is_retire(call: &[String]) -> bool {
-    call.iter().any(|word| word == "-O")
+    call.windows(2).any(|pair| pair == ["-O", "stop"])
+}
+
+/// An `ssh -O` that is not `stop`: `exit` would end every session on the shared connection.
+fn is_other_control(call: &[String]) -> bool {
+    call.windows(2)
+        .any(|pair| pair[0] == "-O" && pair[1] != "stop")
 }
 
 fn count(stand_in: &StandIn, what: fn(&[String]) -> bool) -> usize {
@@ -1817,9 +1826,14 @@ fn a_stuck_shared_connection_is_ended_and_the_machine_answers_again_within_one_c
         "recovered after {:?}",
         started.elapsed()
     );
-    assert!(
-        !stand_in.master_stuck("studio"),
-        "the stuck master was not ended"
+    // The feed that answered runs on a new master: the stuck one's socket was taken away by `-O stop`.
+    let socket = control_of(&stand_in.calls()[0]);
+    assert_eq!(stand_in.master_state(&socket), "healthy");
+    assert_eq!(
+        count(&stand_in, is_other_control),
+        0,
+        "{:?}",
+        stand_in.calls()
     );
     // One try through the shared connection, one on a connection of its own, one asking the master to end.
     assert_eq!(count(&stand_in, is_mux_probe), 1, "{:?}", stand_in.calls());
@@ -1847,23 +1861,40 @@ fn a_stuck_shared_connection_is_ended_and_the_machine_answers_again_within_one_c
 fn a_machine_that_is_really_down_still_reads_as_not_answering_after_one_check_of_its_own() {
     let far = FarSide::new("studio");
     let stand_in = StandIn::new(&[&far]);
+    // Down while its master is still up and hung (the first minute of an outage): the shared connection says
+    // nothing, and a connection of its own does not connect either, each until it is given up on.
     stand_in.stick_master("studio", false);
-    stand_in.fail_as("studio", Failure::Refused);
+    stand_in.fail_as("studio", Failure::Hang);
     let dir = tempfile::tempdir().unwrap();
     let (tx, mut events) = Events::new();
+    let probe = Duration::from_secs(5);
     let _conn = spawn(
-        ctx(&stand_in.bin, &app_paths(dir.path()), stuck_timing()),
+        ctx(
+            &stand_in.bin,
+            &app_paths(dir.path()),
+            Timing {
+                probe,
+                ..stuck_timing()
+            },
+        ),
         0,
         machine("studio"),
         tx,
     );
     assert_eq!(events.words(false), "not answering, trying again in 1s");
-    // The next try follows the check (the backoff's first wait is none): wait for it, so that what is
-    // counted is the whole of the first drop.
+    let said = Instant::now();
+    // The next try follows the check (the backoff's first wait is shorter than it): wait for it, so that
+    // what is counted is the whole of the first drop.
     assert!(
         common::wait_for(|| count(&stand_in, is_feed) >= 2, WAIT),
         "no second try: {:?}",
         stand_in.calls()
+    );
+    // One check's wait, not two: both are given the one bound at once (one after the other took twice it).
+    let looked = said.elapsed();
+    assert!(
+        looked < probe + Duration::from_millis(3500),
+        "the check took {looked:?} with a bound of {probe:?}"
     );
     assert_eq!(count(&stand_in, is_mux_probe), 1, "{:?}", stand_in.calls());
     assert_eq!(
@@ -1874,7 +1905,8 @@ fn a_machine_that_is_really_down_still_reads_as_not_answering_after_one_check_of
     );
     // Nothing was ended: its own connection failed too, so the shared one is not what is wrong.
     assert_eq!(count(&stand_in, is_retire), 0, "{:?}", stand_in.calls());
-    assert!(stand_in.master_stuck("studio"));
+    let socket = control_of(&stand_in.calls()[0]);
+    assert_eq!(stand_in.master_state(&socket), "stuck");
     assert_eq!(feeds_run(&stand_in), 0);
 }
 
@@ -1912,6 +1944,7 @@ fn a_feed_that_fails_on_the_machine_is_not_retried_and_the_shared_connection_is_
             &paths,
             Timing {
                 probe: Duration::from_secs(1),
+                needs_you_retry: Duration::from_millis(500),
                 ..Timing::default()
             },
         ),
@@ -1920,17 +1953,23 @@ fn a_feed_that_fails_on_the_machine_is_not_retried_and_the_shared_connection_is_
         tx,
     );
     assert_eq!(events.words(false), words::no_taw());
-    // Nothing else is run: not the feed again, and no look at the shared connection (that waits the long
-    // time, as a failure that needs you does).
-    assert_eq!(count(&stand_in, is_feed), 2, "{:?}", stand_in.calls());
-    assert_eq!(count(&stand_in, is_mux_probe), 0, "{:?}", stand_in.calls());
-    assert_eq!(
-        count(&stand_in, is_fresh_probe),
-        0,
+    // The feed is not run again at once: only the next try, after the wait of a failure that needs you,
+    // which starts after anything the drop did. Wait for it, so that a look would have been made by then.
+    assert!(
+        common::wait_for(|| count(&stand_in, is_feed) >= 3, WAIT),
+        "no next try: {:?}",
+        stand_in.calls()
+    );
+    assert_feeds_only(&stand_in);
+}
+
+/// Every call so far was a feed: the shared connection was never looked at.
+fn assert_feeds_only(stand_in: &StandIn) {
+    assert!(
+        stand_in.calls().iter().all(|call| is_feed(call)),
         "{:?}",
         stand_in.calls()
     );
-    assert_eq!(count(&stand_in, is_retire), 0, "{:?}", stand_in.calls());
 }
 
 /// The control socket a call of the stand-in was given.
@@ -1978,8 +2017,13 @@ fn a_call_that_may_have_reached_the_machine_is_never_run_again_and_the_next_call
     let ssh_bin = Ssh {
         bin: stand_in.bin.clone(),
     };
-    let found =
-        ssh::retire_stuck_master(&ssh_bin, &paths, &machine("studio"), Duration::from_secs(1));
+    let found = ssh::retire_stuck_master(
+        &ssh_bin,
+        &paths,
+        &machine("studio"),
+        Duration::from_secs(1),
+        &NO_CANCEL,
+    );
     assert_eq!(found, Master::Retired);
     let starts = |stand_in: &StandIn| {
         stand_in
@@ -2022,8 +2066,15 @@ fn a_healthy_shared_connection_is_left_alone_and_a_command_that_reached_the_mach
     let ssh_bin = Ssh {
         bin: stand_in.bin.clone(),
     };
-    let look =
-        || ssh::retire_stuck_master(&ssh_bin, &paths, &machine("studio"), Duration::from_secs(1));
+    let look = || {
+        ssh::retire_stuck_master(
+            &ssh_bin,
+            &paths,
+            &machine("studio"),
+            Duration::from_secs(1),
+            &NO_CANCEL,
+        )
+    };
     assert_eq!(look(), Master::NotShared);
     assert!(stand_in.calls().is_empty());
     // A command that reaches the machine makes the shared connection.
@@ -2041,8 +2092,15 @@ fn a_healthy_shared_connection_is_left_alone_and_a_command_that_reached_the_mach
         "{:?}",
         stand_in.ran()
     );
+    // The check on a connection of its own was started with it, and ended when the shared one answered.
     assert_eq!(count(&stand_in, is_retire), 0);
-    assert_eq!(count(&stand_in, is_fresh_probe), 0);
+    assert!(count(&stand_in, is_fresh_probe) <= 1);
+    assert!(
+        stand_in
+            .pids()
+            .iter()
+            .all(|pid| !common::owned::alive(*pid))
+    );
 }
 
 #[test]
@@ -2065,9 +2123,216 @@ fn a_stuck_master_that_does_not_answer_the_request_to_end_has_its_socket_taken_a
     let ssh_bin = Ssh {
         bin: stand_in.bin.clone(),
     };
-    let found =
-        ssh::retire_stuck_master(&ssh_bin, &paths, &machine("studio"), Duration::from_secs(1));
+    let found = ssh::retire_stuck_master(
+        &ssh_bin,
+        &paths,
+        &machine("studio"),
+        Duration::from_secs(1),
+        &NO_CANCEL,
+    );
     assert_eq!(found, Master::Retired);
     assert_eq!(count(&stand_in, is_retire), 1, "{:?}", stand_in.calls());
     assert!(!socket.exists(), "the stuck master's socket is still there");
+    // The next call makes a master of its own, and gets through, once.
+    let mut next = run_action(&stand_in, &paths, &["workspace", "list"]);
+    assert!(next.wait().unwrap().success());
+    assert_eq!(stand_in.master_state(&socket), "healthy");
+    assert_eq!(
+        stand_in
+            .ran()
+            .iter()
+            .filter(|line| line.contains("'workspace' 'list'"))
+            .count(),
+        1,
+        "{:?}",
+        stand_in.ran()
+    );
+}
+
+#[test]
+fn a_feed_whose_taw_crashes_on_the_machine_is_not_a_reason_to_look_at_the_shared_connection() {
+    let far = FarSide::new("studio");
+    let stand_in = StandIn::new(&[&far]);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = app_paths(dir.path());
+    let timing = Timing {
+        probe: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    // A first, good connection makes the shared one.
+    let (tx, mut events) = Events::new();
+    let conn = spawn(ctx(&stand_in.bin, &paths, timing), 0, machine("studio"), tx);
+    assert_eq!(events.words(true), words::connected(VERSION));
+    conn.stop();
+    // Now the taw there crashes (status 101): the command failed on the machine, the connection worked.
+    stand_in.fail_as("studio", Failure::Crash);
+    let (tx, mut events) = Events::new();
+    let _conn = spawn(ctx(&stand_in.bin, &paths, timing), 0, machine("studio"), tx);
+    assert_eq!(events.words(false), "not answering, trying again in 1s");
+    // The next try starts after anything the drop did: by then a look would have been made.
+    assert!(
+        common::wait_for(|| count(&stand_in, is_feed) >= 3, WAIT),
+        "no next try: {:?}",
+        stand_in.calls()
+    );
+    assert_feeds_only(&stand_in);
+}
+
+#[test]
+fn ending_a_shared_connection_that_refuses_new_sessions_does_not_cut_the_sessions_already_on_it() {
+    use taw::machine::ssh::{self, Master};
+    let far = FarSide::new("studio");
+    let stand_in = StandIn::new(&[&far]);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = app_paths(dir.path());
+    // A feed runs on the shared connection: a session on its master.
+    let (tx, mut events) = Events::new();
+    let _conn = spawn(
+        ctx(&stand_in.bin, &paths, Timing::default()),
+        0,
+        machine("studio"),
+        tx,
+    );
+    assert_eq!(events.words(true), words::connected(VERSION));
+    let socket = control_of(&stand_in.calls()[0]);
+    let feed = stand_in.pids()[0];
+    // The master takes no new session (sshd's MaxSessions reached), so a new call through it is refused
+    // and one of its own works: it reads as stuck.
+    stand_in.fill_master(&socket);
+    let ssh_bin = Ssh {
+        bin: stand_in.bin.clone(),
+    };
+    let found = ssh::retire_stuck_master(
+        &ssh_bin,
+        &paths,
+        &machine("studio"),
+        Duration::from_secs(2),
+        &NO_CANCEL,
+    );
+    assert_eq!(found, Master::Retired);
+    // It was asked to take no new sessions (its socket is gone), never to exit, and the feed on it goes on.
+    assert_eq!(count(&stand_in, is_retire), 1, "{:?}", stand_in.calls());
+    assert_eq!(
+        count(&stand_in, is_other_control),
+        0,
+        "{:?}",
+        stand_in.calls()
+    );
+    assert!(!socket.exists(), "the socket is still there");
+    assert_eq!(stand_in.cut(), Vec::<u32>::new());
+    assert!(common::owned::alive(feed), "the feed's ssh was ended");
+}
+
+#[test]
+fn a_shared_connection_replaced_while_it_is_looked_at_is_left_alone_and_the_next_try_uses_the_new_one()
+ {
+    use taw::machine::ssh::{self, Master};
+    let far = FarSide::new("studio");
+    let stand_in = StandIn::new(&[&far]);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = app_paths(dir.path());
+    stand_in.stick_master("studio", false);
+    // An action through the stuck master makes it, says nothing, and is given up on.
+    let mut action = run_action(&stand_in, &paths, &["workspace", "list"]);
+    assert!(common::wait_for(|| !stand_in.calls().is_empty(), WAIT));
+    let socket = control_of(&stand_in.calls()[0]);
+    assert!(common::wait_for(
+        || stand_in.master_state(&socket) == "stuck",
+        WAIT
+    ));
+    let _ = action.kill();
+    let _ = action.wait();
+    // While it is looked at, another taw makes a new shared connection in its place.
+    stand_in.replace_master_during_check("studio");
+    let ssh_bin = Ssh {
+        bin: stand_in.bin.clone(),
+    };
+    let found = ssh::retire_stuck_master(
+        &ssh_bin,
+        &paths,
+        &machine("studio"),
+        Duration::from_secs(1),
+        &NO_CANCEL,
+    );
+    assert_eq!(found, Master::Replaced);
+    // The new one is not asked to stop, nor taken away, and the next call gets through it.
+    assert_eq!(count(&stand_in, is_retire), 0, "{:?}", stand_in.calls());
+    assert_eq!(
+        count(&stand_in, is_other_control),
+        0,
+        "{:?}",
+        stand_in.calls()
+    );
+    assert_eq!(stand_in.master_state(&socket), "healthy");
+    let mut next = run_action(&stand_in, &paths, &["workspace", "list"]);
+    assert!(next.wait().unwrap().success());
+    assert_eq!(
+        stand_in
+            .ran()
+            .iter()
+            .filter(|line| line.contains("'workspace' 'list'"))
+            .count(),
+        1,
+        "{:?}",
+        stand_in.ran()
+    );
+}
+
+#[test]
+fn an_app_that_ends_while_a_machine_is_looked_at_leaves_no_ssh_of_the_look_behind() {
+    let far = FarSide::new("studio");
+    let stand_in = StandIn::new(&[&far]);
+    // The shared connection hangs and a connection of its own does not connect: the look waits its bound.
+    stand_in.stick_master("studio", false);
+    stand_in.fail_as("studio", Failure::Hang);
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, mut events) = Events::new();
+    let conn = spawn(
+        ctx(
+            &stand_in.bin,
+            &app_paths(dir.path()),
+            Timing {
+                probe: Duration::from_secs(60),
+                ..stuck_timing()
+            },
+        ),
+        0,
+        machine("studio"),
+        tx,
+    );
+    assert_eq!(events.words(false), "not answering, trying again in 1s");
+    // Both ssh of the look are running (each one's pid is written once its arguments are).
+    assert!(
+        common::wait_for(
+            || count(&stand_in, is_mux_probe) == 1
+                && count(&stand_in, is_fresh_probe) == 1
+                && stand_in.pids().len() == stand_in.calls().len(),
+            WAIT
+        ),
+        "the look did not start: {:?}",
+        stand_in.calls()
+    );
+    let calls = stand_in.calls();
+    let pids = stand_in.pids();
+    let looking: Vec<u32> = calls
+        .iter()
+        .zip(&pids)
+        .filter(|(call, _)| is_mux_probe(call) || is_fresh_probe(call))
+        .map(|(_, pid)| *pid)
+        .collect();
+    assert_eq!(looking.len(), 2, "{calls:?}");
+    assert!(looking.iter().all(|pid| common::owned::alive(*pid)));
+    // The app ends: the look ends what it started, by its pids, and has waited for them.
+    conn.stop();
+    assert!(
+        common::wait_for(
+            || looking.iter().all(|pid| !common::owned::alive(*pid)),
+            Duration::from_secs(3)
+        ),
+        "left behind: {:?}",
+        looking
+            .iter()
+            .filter(|pid| common::owned::alive(**pid))
+            .collect::<Vec<_>>()
+    );
 }

@@ -50,6 +50,8 @@ pub enum Failure {
     /// Like `HangWithHelper`, but it ends its helper when it is ended by its own pid (it traps TERM, INT
     /// and HUP), as ssh ends its ProxyCommand. For tests that kill ssh by its pid, as the feed does.
     HangWithProxy,
+    /// It connects and the far `taw` crashes before it says a word: a panic on standard error, status 101.
+    Crash,
 }
 
 /// A throwaway tmux server on its own, with the folders a `taw` of its own works in: the machine at the
@@ -155,7 +157,9 @@ impl StandIn {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let log = root.join("calls");
-        for sub in ["calls", "fail", "far", "hangverb", "stuck"] {
+        for sub in [
+            "calls", "fail", "far", "hangverb", "stuck", "sessions", "master", "replace",
+        ] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         // The tmux the tests resolve (`$TAW_TMUX_BIN`, else the one on the PATH), so that a run against
@@ -258,27 +262,52 @@ until_orphaned() {{
 case $dest in '' | */* | .*) unknown ;; esac
 [ -d "$dir/far/$dest" ] || unknown
 bindir=$dir/far/$dest/bin
-# A shared connection whose master is stuck (see `StandIn::stick_master`): a call through its socket says nothing and
-# stays, an `-O exit` to it ends it (unless it is deaf: then that stays too), and a call that is no part of it
-# (`ControlPath=none`) is as it was. The socket is made when it is not there, as a master that is up has made it.
+# The shared connection's masters. A master's socket is a file of three lines: its state (`healthy`, `stuck`: up with a
+# dead link, `deaf`: stuck and not reading its socket either, `full`: refusing new sessions, as at sshd's MaxSessions),
+# its own path, and its id (the number of the call that made it). A second name of the socket (a hard link) reaches the
+# same master. `-O stop` makes the master take no new sessions: it removes its own path, as ssh does, and what runs on
+# it goes on; `-O exit` ends it and every session on it (each one's pid is in `sessions/<id>`, and is put in `cut`).
 shared=
 [ -n "$cpath" ] && [ "$cpath" != none ] && shared=1
+state= own= mid=
+read_master() {{
+  state= own= mid=
+  [ -f "$cpath" ] || return 0
+  {{ read -r state; read -r own; read -r mid; }} < "$cpath"
+}}
+# Whole at once (written aside, then moved in), so that a test that sees the socket also sees what master it is.
+make_master() {{
+  ( printf '%s\n%s\n%s\n' "$1" "$cpath" "$n" > "$cpath.$n" && mv -f "$cpath.$n" "$cpath" ) 2>/dev/null &&
+    printf '%s\n' "$cpath" > "$dir/master/$dest"
+}}
+# A master that is to be stuck (see `StandIn::stick_master`): the next shared call makes it so, making its socket first
+# when it is not there, as a master that is up has made it.
 if [ -n "$shared" ] && [ -f "$dir/stuck/$dest" ]; then
-  [ -e "$cpath" ] || touch "$cpath" 2>/dev/null
-  if [ "$op" = exit ]; then
-    [ -f "$dir/stuck/$dest.deaf" ] && until_orphaned
-    rm -f "$cpath" "$dir/stuck/$dest" "$dir/stuck/$dest.deaf"
-    echo "Exit request sent." >&2
-    exit 0
+  how=stuck
+  [ -f "$dir/stuck/$dest.deaf" ] && how=deaf
+  rm -f "$dir/stuck/$dest" "$dir/stuck/$dest.deaf"
+  if [ -f "$cpath" ]; then
+    read_master
+    ( printf '%s\n%s\n%s\n' "$how" "$own" "$mid" > "$cpath" ) 2>/dev/null
+  else
+    make_master "$how"
   fi
-  until_orphaned
 fi
-# A control command to a master that is not stuck: `-O exit` ends it by taking its socket away.
+if [ -n "$shared" ]; then read_master; fi
 if [ -n "$op" ]; then
-  if [ -e "$cpath" ]; then rm -f "$cpath"; echo "Exit request sent." >&2; exit 0; fi
-  echo "Control socket connect($cpath): No such file or directory" >&2
-  exit 255
+  [ -f "$cpath" ] || {{ echo "Control socket connect($cpath): No such file or directory" >&2; exit 255; }}
+  [ "$state" = deaf ] && until_orphaned
+  if [ "$op" = exit ] && [ -n "$mid" ] && [ -f "$dir/sessions/$mid" ]; then
+    while read -r p; do kill "$p" 2>/dev/null && echo "$p" >> "$dir/cut"; done < "$dir/sessions/$mid"
+  fi
+  rm -f "${{own:-$cpath}}"
+  echo "Stop listening request sent." >&2
+  exit 0
 fi
+case $state in
+  stuck | deaf) until_orphaned ;;
+  full) echo "mux_client_request_session: session request failed: Session open refused by peer" >&2; exit 255 ;;
+esac
 # A verb that is made to hang (see `StandIn::hang_verb`): a call whose far command is that verb says nothing and stays,
 # whichever machine it is for. Read on each call, so a test can switch it while the app runs.
 for v in "$dir"/hangverb/*; do
@@ -286,6 +315,15 @@ for v in "$dir"/hangverb/*; do
   # A file with something in it is the answer (see `StandIn::reply_verb`); an empty one is a hang.
   case "$*" in *" taw '${{v##*/}}' "*) if [ -s "$v" ]; then cat "$v"; exit 0; fi; until_orphaned ;; esac
 done
+# A master put in place of the one there while the machine is checked on a connection of its own (see
+# `StandIn::replace_master_during_check`): another taw that made a new shared connection meanwhile.
+if [ -z "$shared" ] && [ "$*" = exit ] && [ -f "$dir/replace/$dest" ] && [ -f "$dir/master/$dest" ]; then
+  rm -f "$dir/replace/$dest"
+  read -r cpath < "$dir/master/$dest"
+  rm -f "$cpath"
+  make_master healthy
+  cpath=none
+fi
 if [ -f "$dir/fail/$dest" ]; then
   read -r how < "$dir/fail/$dest"
   case $how in
@@ -301,6 +339,7 @@ if [ -f "$dir/fail/$dest" ]; then
     # Ends its helper when it is told to end, as ssh ends its ProxyCommand.
     HangWithProxy) sleep 600 & helper=$!; echo $helper > "$dir/calls/$n.helper"
       trap 'kill $helper 2>/dev/null; exit 0' TERM INT HUP; until_orphaned ;;
+    Crash) echo "thread 'main' panicked at src/main.rs:1:1:" >&2; exit 101 ;;
   esac
 fi
 # A shared connection that is not there yet: a master is made (its socket), unless the call may only use one.
@@ -310,7 +349,8 @@ if [ -n "$shared" ] && [ ! -e "$cpath" ]; then
     exit 255
   fi
   # A folder that cannot hold it is no reason to fail, as for ssh, which goes on without a socket.
-  touch "$cpath" 2>/dev/null
+  make_master healthy
+  read_master
 fi
 # A failing attach (see `StandIn::fail_attach`): a call with a terminal prints the words on standard error, as the
 # far tmux client does when it cannot start, and ends with the status the file starts with.
@@ -330,8 +370,9 @@ if [ -n "$tty" ] && [ -f "$dir/stubborn" ]; then
   echo $$ > "$dir/stubborn.pid"
   exec sleep 600
 fi
-# What reached the far side's shell, one line each: the far command line.
+# What reached the far side's shell, one line each: the far command line. A session on a master is that master's.
 printf '%s\n' "$*" >> "$dir/ran"
+[ -n "$mid" ] && echo $$ >> "$dir/sessions/$mid"
 exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
 "#,
             dir = quoted(&root.display().to_string())
@@ -366,6 +407,7 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
             Failure::Garbage => "Garbage",
             Failure::HangWithHelper => "HangWithHelper",
             Failure::HangWithProxy => "HangWithProxy",
+            Failure::Crash => "Crash",
         };
         if let Failure::OldTaw(version) = &how {
             write_script(
@@ -458,9 +500,9 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
 
     /// From now on, the shared connection to `destination` is one whose master is up and whose link is dead: a call
     /// through its control socket (`ControlPath` is a path, not `none`) says nothing and stays, as ssh does through a
-    /// master that hangs, and a call with `ControlPath=none` is answered as before. `ssh -O exit` through the socket
-    /// ends the stuck master (the stand-in takes the socket away and the next shared call is a new master), unless
-    /// `deaf` is set: then the master does not answer that either. The next call sees it: no restart.
+    /// master that hangs, and a call with `ControlPath=none` is answered as before. `ssh -O stop` through the socket
+    /// makes the master take its socket away (the next shared call is a new master), unless `deaf` is set: then the
+    /// master does not answer that either. The next shared call makes it so: no restart.
     pub fn stick_master(&self, destination: &str, deaf: bool) {
         let root = self.dir.path().canonicalize().unwrap();
         assert!(
@@ -473,15 +515,39 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
         }
     }
 
-    /// Whether the master of `destination` is still stuck (see [`StandIn::stick_master`]).
-    pub fn master_stuck(&self, destination: &str) -> bool {
-        self.dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("stuck")
-            .join(destination)
-            .exists()
+    /// The state of the master whose socket is at `socket` (`healthy`, `stuck`, `deaf` or `full`), empty when
+    /// there is none.
+    pub fn master_state(&self, socket: &Path) -> String {
+        std::fs::read_to_string(socket)
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// From now on, the master whose socket is at `socket` refuses new sessions (as at sshd's MaxSessions) while
+    /// the sessions already on it go on.
+    pub fn fill_master(&self, socket: &Path) {
+        let text = std::fs::read_to_string(socket).unwrap();
+        let rest: Vec<&str> = text.lines().skip(1).collect();
+        std::fs::write(socket, format!("full\n{}\n", rest.join("\n"))).unwrap();
+    }
+
+    /// The next check of `destination` on a connection of its own (`ControlPath=none`, `exit`) first puts a new
+    /// healthy master in place of the shared one, as another taw would that made a new shared connection meanwhile.
+    pub fn replace_master_during_check(&self, destination: &str) {
+        let root = self.dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("replace").join(destination), "").unwrap();
+    }
+
+    /// The pids of the sessions an `ssh -O exit` cut, in order.
+    pub fn cut(&self) -> Vec<u32> {
+        std::fs::read_to_string(self.dir.path().join("cut"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect()
     }
 
     /// The far command line of every call that reached the far side's shell, in order: a hang, a refusal and a

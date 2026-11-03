@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, Read, Write};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -33,7 +33,8 @@ pub struct Timing {
     /// The longest wait between two tries of a machine that keeps dropping.
     pub max_wait: Duration,
     /// How long a shared ssh connection that may be stuck is given to answer, and a connection of its own
-    /// to connect, when a machine is looked at after it stopped answering.
+    /// to connect (both at once, under this one bound), when a machine is looked at after it stopped
+    /// answering.
     pub probe: Duration,
     /// How long a connection has to last for a later drop to start again from the short waits.
     pub settle: Duration,
@@ -284,6 +285,9 @@ enum Input {
 pub struct ConnHandle {
     input: Sender<Input>,
     heard: Arc<AtomicU64>,
+    /// Set when the thread is told to end: a look at the shared connection that is running then ends
+    /// what it started at once, instead of leaving it behind.
+    stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     done: Receiver<()>,
 }
@@ -304,6 +308,7 @@ pub(crate) fn spawn_since(
 ) -> ConnHandle {
     let (input, rx) = channel();
     let heard = Arc::new(AtomicU64::new(last_seen_ms));
+    let stopping = Arc::new(AtomicBool::new(false));
     let (done_tx, done) = channel::<()>();
     let conn = Conn {
         live: Liveness::new(Instant::now()),
@@ -315,6 +320,7 @@ pub(crate) fn spawn_since(
         input: input.clone(),
         rx,
         heard: Arc::clone(&heard),
+        stopping: Arc::clone(&stopping),
         walk: None,
         serial: 0,
         gone: false,
@@ -330,6 +336,7 @@ pub(crate) fn spawn_since(
     ConnHandle {
         input,
         heard,
+        stopping,
         thread,
         done,
     }
@@ -360,6 +367,7 @@ impl ConnHandle {
     /// Tells the thread to end, without waiting for it: a caller with several ends them at once, then
     /// drops them.
     pub(crate) fn request_stop(&self) {
+        self.stopping.store(true, Ordering::Release);
         let _ = self.input.send(Input::Stop);
     }
 }
@@ -452,6 +460,8 @@ struct Conn {
     input: Sender<Input>,
     rx: Receiver<Input>,
     heard: Arc<AtomicU64>,
+    /// The handle's: set when the app tells the thread to end.
+    stopping: Arc<AtomicBool>,
     live: Liveness,
     /// The last walk the app sent, said again with every lease line.
     walk: Option<wire::WalkLine>,
@@ -550,7 +560,7 @@ impl Conn {
             Err(err) => {
                 let said = ssh::plain(&format!("ssh could not be run ({err})"));
                 let outcome = words::classify(None, &said, Heard::Nothing);
-                return self.dropped(&outcome);
+                return self.dropped(&outcome, false);
             }
         };
         self.live.on_connect(Instant::now());
@@ -670,6 +680,15 @@ impl Conn {
             .lock()
             .map(|kept| ssh::last_line(&kept))
             .unwrap_or_default();
+        // Whether it ended at the connection level, so that the shared connection may be what is wrong:
+        // nothing heard for the quiet time, or ssh's own 255 (not a login or host key), or an end with no
+        // status. A command that ended with a status of its own on the machine (no taw there, an old taw,
+        // a taw that crashed) never is.
+        let at_connection = match end {
+            End::Quiet => true,
+            End::Eof => matches!(exit, None | Some(255)),
+            _ => false,
+        };
         let outcome = match end {
             End::Stop => return Flow::Stop,
             End::ThisServer => {
@@ -689,7 +708,8 @@ impl Conn {
             End::Eof if hello.is_some() => Outcome::NotAnswering,
             End::Eof => words::classify(exit, &said, Heard::Nothing),
         };
-        self.dropped(&outcome)
+        let look = at_connection && outcome == Outcome::NotAnswering;
+        self.dropped(&outcome, look)
     }
 
     /// The lease line, and the walk the app last sent with it.
@@ -703,8 +723,9 @@ impl Conn {
         }
     }
 
-    /// The connection ended as `outcome` says: when it is tried again, and what the header says.
-    fn dropped(&mut self, outcome: &Outcome) -> Flow {
+    /// The connection ended as `outcome` says: when it is tried again, and what the header says. `look`:
+    /// it ended at the connection level, and the shared ssh connection is looked at.
+    fn dropped(&mut self, outcome: &Outcome, look: bool) -> Flow {
         let now = Instant::now();
         self.live.on_drop(now, outcome, &self.ctx.timing);
         let retry = ceil_secs(self.live.next_try().saturating_duration_since(now));
@@ -735,13 +756,14 @@ impl Conn {
         // A machine that stopped answering may only have a shared ssh connection that is stuck: looked at
         // after the words are out, so that they do not wait for it. Nothing is run again here: the feed is
         // made again by the backoff, as before, and what is looked at runs only `exit` there.
-        if *outcome == Outcome::NotAnswering
+        if look
             && !self.gone
             && ssh::retire_stuck_master(
                 &self.ctx.ssh,
                 &self.ctx.paths,
                 &self.machine,
                 self.ctx.timing.probe,
+                &self.stopping,
             ) == Master::Retired
         {
             self.live.wake(Instant::now());

@@ -4,7 +4,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::paths::Paths;
@@ -161,47 +162,61 @@ fn command_in(
 /// What [`retire_stuck_master`] found when it looked at a machine's shared connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Master {
-    /// No shared connection to look at: no socket, or not one of ours. Nothing was run.
+    /// No shared connection to look at: no socket, not one of ours, or one that could not be pinned.
+    /// Nothing was run.
     NotShared,
     /// A command went through the shared connection and came back: it is not stuck.
     Healthy,
     /// The socket was replaced or removed while looking (another taw, or ssh itself, did it): the next
-    /// call makes a new connection anyway.
+    /// call makes a new connection anyway, and the one there now is left alone.
     Replaced,
     /// The shared connection did not answer and a connection of its own did not either: the machine
     /// is down, and the shared connection is left as it is.
     Down,
     /// The shared connection did not answer and a connection of its own did: the shared one is stuck, and
-    /// has been ended, so that the next call makes a new one.
+    /// has been told to take no new sessions (its socket is gone), so that the next call makes a new one.
+    /// What already runs on it is not cut.
     Retired,
+    /// The app ended while looking: what was running for the look was ended, and nothing was changed.
+    Cancelled,
 }
 
-/// The longest `ssh -O exit` is waited for. The master only has to take a message on its socket.
+/// The longest `ssh -O stop` is waited for. The master only has to take a message on its socket.
 const RETIRE_BOUND: Duration = Duration::from_secs(3);
 
-/// How long a stuck master is given to answer, and a connection of its own to connect, when none is told
-/// (see [`super::conn::Timing::probe`]).
+/// How long a stuck master is given to answer, and a connection of its own to connect (both at once),
+/// when none is told (see [`super::conn::Timing::probe`]).
 pub const PROBE_BOUND: Duration = Duration::from_secs(10);
 
 /// Looks at the shared connection of `m` after a call through it came to nothing at the connection
-/// level (the feed said nothing for the quiet time, or its output closed): when a command through the
+/// level (the feed said nothing for the quiet time, or ssh itself gave up): when a command through the
 /// shared connection does not come back within `bound` but one on a connection of its own does, the
 /// shared connection is stuck (a laptop that slept, a network that changed: its master process is up
-/// and its link is dead), and it is ended, so that the next call makes a new one instead of every call
-/// waiting out the dead one.
+/// and its link is dead), and the master is told to stop taking new sessions (`ssh -O stop`, which
+/// takes its socket away and lets what already runs on it finish), so that the next call makes a new
+/// connection instead of every call waiting out the dead one.
 ///
-/// The only command ever run on the machine is `exit`, which does nothing there. What the caller was
-/// running is never run again: a call that may have reached the machine (starting an agent, typing into a
-/// pane, closing a session) fails as it did, and the next call is the one that gets the new connection.
+/// The two commands are started together and given one `bound` between them, so a machine that is down
+/// costs one check and not two. The only command ever run on the machine is `exit`, which does nothing
+/// there. What the caller was running is never run again: a call that may have reached the machine
+/// (starting an agent, typing into a pane, closing a session) fails as it did, and the next call is the
+/// one that gets the new connection. When `cancel` is set (the app is ending), whatever runs for the look
+/// is ended by its pid and nothing more is done.
 ///
 /// Ported from herdr src/remote/attach.rs `prepare_shared_transport`@6521382dbe (Apache-2.0).
 /// Modifications: herdr retries its own read-only status check once after this says the transport was
-/// retired, and taw retries nothing (the feed is made again by the connection's own backoff); herdr pins
-/// the socket by a handle and taw by its device and inode, looked at again before each step; herdr asks
-/// the master to stop with `-O stop` and taw asks it to exit (`-O exit`) and, when it does not answer,
-/// removes the socket it looked at, so that a master that cannot read its own socket does not keep
-/// the machine from recovering.
-pub fn retire_stuck_master(ssh: &Ssh, paths: &Paths, m: &Machine, bound: Duration) -> Master {
+/// retired, and taw retries nothing (the feed is made again by the connection's own backoff); herdr runs
+/// the look through the shared connection first and the one of its own after it, each with its own bound,
+/// and taw runs both at once under one; herdr leaves a master that does not answer `-O stop` as it is,
+/// and taw takes away the socket it pinned, so that a master that cannot read its own socket does not
+/// keep the machine from recovering; a probe counts as answered on exit 0, as herdr's does.
+pub fn retire_stuck_master(
+    ssh: &Ssh,
+    paths: &Paths,
+    m: &Machine,
+    bound: Duration,
+    cancel: &AtomicBool,
+) -> Master {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     retire_stuck_master_in(
@@ -214,6 +229,7 @@ pub fn retire_stuck_master(ssh: &Ssh, paths: &Paths, m: &Machine, bound: Duratio
             uid,
         },
         bound,
+        cancel,
     )
 }
 
@@ -223,57 +239,150 @@ fn retire_stuck_master_in(
     m: &Machine,
     places: &Places,
     bound: Duration,
+    cancel: &AtomicBool,
 ) -> Master {
+    if cancel.load(Ordering::Acquire) {
+        return Master::Cancelled;
+    }
     let Ok(path) = checked_control_path(paths, &m.name, places) else {
         return Master::NotShared;
     };
-    // The socket as it is now: every later step asks again, and goes no further when it is another's.
-    let Some(before) = socket_identity(&path, places.uid) else {
+    // The socket as it is now, under a second name: everything sent through that name reaches this master
+    // even when another has replaced the socket at its path meanwhile.
+    let Some(pin) = Pin::new(&path, places.uid) else {
         return Master::NotShared;
     };
-    let same = || socket_identity(&path, places.uid) == Some(before);
     let mut mux = probe_command(ssh);
     // A refused mux session would otherwise fall back to a connection of its own, which cannot say whether
     // the shared one works.
     mux.args(["-o", "ControlMaster=no", "-o", "ProxyCommand=false"])
         .arg("-o")
-        .arg(control_option(&path));
+        .arg(control_option(&pin.alias));
     mux.arg(&m.ssh).arg("exit");
-    if run_bounded(mux, bound) == Some(true) {
-        return Master::Healthy;
-    }
-    if !same() {
-        return Master::Replaced;
-    }
-    // The same allowance as the shared one: a slow shell there must not read as a stuck master.
+    // The same allowance as the shared one, at the same time: a slow shell there must not read as a stuck
+    // master, and a machine that is down costs one bound.
     let mut fresh = probe_command(ssh);
     fresh.args(["-o", "ControlPath=none"]);
     fresh.arg(&m.ssh).arg("exit");
-    let fresh = run_bounded(fresh, bound);
-    if !same() {
+    // Settled when the shared one answered (healthy), the one of its own failed (down, or the shared one
+    // answers too: either way nothing is done), or both have ended.
+    let Some(ended) = run_together(vec![mux, fresh], bound, cancel, |ended| {
+        ended[0] == Some(true) || ended[1] == Some(false) || ended.iter().all(Option::is_some)
+    }) else {
+        return Master::Cancelled;
+    };
+    if ended[0] == Some(true) {
+        return Master::Healthy;
+    }
+    if !pin.current() {
         return Master::Replaced;
     }
-    if fresh != Some(true) {
+    if ended[1] != Some(true) {
         return Master::Down;
     }
-    let mut exit = probe_command(ssh);
-    exit.args(["-O", "exit"])
+    let mut stop = probe_command(ssh);
+    stop.args(["-O", "stop"])
         .arg("-o")
-        .arg(control_option(&path));
-    exit.arg(&m.ssh);
-    let asked = run_bounded(exit, RETIRE_BOUND);
-    if !same() {
-        // Gone, as `-O exit` leaves it, or put there again by someone else: either way a new one is made.
+        .arg(control_option(&pin.alias));
+    stop.arg(&m.ssh);
+    let Some(asked) = run_together(vec![stop], RETIRE_BOUND, cancel, |ended| ended[0].is_some())
+    else {
+        return Master::Cancelled;
+    };
+    if !pin.current() {
+        // Gone, as `-O stop` leaves it, or put there again by someone else: either way a new one is made.
         return Master::Retired;
     }
-    if asked != Some(true) {
-        // The master did not take the message, so it is not going to remove its socket. The one looked at
+    if asked[0] != Some(true) {
+        // The master did not take the message, so it is not going to remove its socket. The pinned one
         // is taken away, so that the next call makes a master of its own; the old one ends when ssh's own
         // keepalive ends it.
-        let _ = std::fs::remove_file(&path);
+        pin.take_away();
     }
     Master::Retired
 }
+
+/// A control socket pinned under a second name, a hard link in a folder of its own next to it: what is
+/// sent through `alias` reaches the master that made the socket, never one that replaced it at its path.
+/// The folder and what is in it are removed when it is dropped.
+///
+/// Ported from herdr src/platform/unix_common.rs `PinnedSshControlSocket`@6521382dbe (Apache-2.0).
+/// Modifications: any file of the user's is pinned (a test's stand-in makes a file, not a socket), the
+/// folder is `.pin-<pid>-<n>` and an alias too long for a socket is not made, the folder holding the
+/// socket is the one taw checked when it chose the path, and `take_away` is taw's own.
+struct Pin {
+    alias: PathBuf,
+    original: PathBuf,
+    uid: u32,
+    identity: (u64, u64),
+}
+
+impl Pin {
+    /// The pin of `path` as it is now: `None` when it is not there, is not `uid`'s, or cannot be pinned.
+    fn new(path: &Path, uid: u32) -> Option<Pin> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::AtomicU64;
+        static NEXT_PIN: AtomicU64 = AtomicU64::new(0);
+        let identity = socket_identity(path, uid)?;
+        let folder = path.parent()?.join(format!(
+            ".pin-{}-{}",
+            std::process::id(),
+            NEXT_PIN.fetch_add(1, Ordering::Relaxed)
+        ));
+        let alias = folder.join("s");
+        if alias.as_os_str().as_bytes().len() > SOCKET_PATH_MAX {
+            return None;
+        }
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .ok()?;
+        let pin = Pin {
+            alias,
+            original: path.to_owned(),
+            uid,
+            identity,
+        };
+        // A separate name holds the old inode; a replacement cannot receive what is sent through it.
+        std::fs::hard_link(path, &pin.alias).ok()?;
+        (socket_identity(&pin.alias, uid) == Some(identity)).then_some(pin)
+    }
+
+    /// Whether the socket at the path is still the pinned one.
+    fn current(&self) -> bool {
+        socket_identity(&self.original, self.uid) == Some(self.identity)
+    }
+
+    /// Takes the pinned socket away from its path, and only that one: it is first moved into the pin's own
+    /// folder (one step, whatever is there), and a socket that turns out to be another's is put back.
+    fn take_away(&self) {
+        let Some(folder) = self.alias.parent() else {
+            return;
+        };
+        let moved = folder.join("t");
+        if std::fs::rename(&self.original, &moved).is_err() {
+            return;
+        }
+        if socket_identity(&moved, self.uid) != Some(self.identity) {
+            // Put back unless yet another is there by now; the moved one is removed with the folder.
+            let _ = std::fs::hard_link(&moved, &self.original);
+        }
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.alias);
+        if let Some(folder) = self.alias.parent() {
+            let _ = std::fs::remove_file(folder.join("t"));
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+/// The most bytes a socket's path may have to be connected to: macOS keeps 104 for it, with its NUL.
+const SOCKET_PATH_MAX: usize = 103;
 
 /// `-o ControlPath=<path>`'s value.
 fn control_option(path: &Path) -> std::ffi::OsString {
@@ -303,34 +412,76 @@ fn socket_identity(path: &Path, uid: u32) -> Option<(u64, u64)> {
     (!meta.file_type().is_symlink() && meta.uid() == uid).then(|| (meta.dev(), meta.ino()))
 }
 
-/// Runs `cmd` with nothing on its streams and gives whether it succeeded, `None` when it did not end
-/// within `bound` or could not be run. A child that did not end is ended by its own pid: SIGTERM first,
-/// which is how ssh ends what it started itself, then a kill, and is waited for.
-fn run_bounded(mut cmd: Command, bound: Duration) -> Option<bool> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+/// Runs `cmds` at once, each with nothing on its streams, until `settled` says the ends so far are enough,
+/// `bound` has passed, or `cancel` is set. Each end is `Some(true)` for exit 0 and `Some(false)` for any
+/// other end or a command that could not be run; `None` is one still running when the wait stopped, which
+/// is then ended by its own pid and waited for (see [`end_children`]), so that nothing it started is left
+/// behind. `None` in place of the ends: `cancel` was set.
+fn run_together(
+    cmds: Vec<Command>,
+    bound: Duration,
+    cancel: &AtomicBool,
+    settled: impl Fn(&[Option<bool>]) -> bool,
+) -> Option<Vec<Option<bool>>> {
+    let mut children: Vec<Option<Child>> = cmds
+        .into_iter()
+        .map(|mut cmd| {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        })
+        .collect();
+    let mut ended: Vec<Option<bool>> = children
+        .iter()
+        .map(|child| child.is_none().then_some(false))
+        .collect();
     let until = Instant::now() + bound;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status.success()),
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => break,
+    let cancelled = loop {
+        for (child, end) in children.iter_mut().zip(ended.iter_mut()) {
+            let Some(running) = child.as_mut().filter(|_| end.is_none()) else {
+                continue;
+            };
+            match running.try_wait() {
+                Ok(Some(status)) => {
+                    *end = Some(status.success());
+                    *child = None;
+                }
+                Ok(None) => {}
+                // Not known to have ended: it is ended with the rest.
+                Err(_) => *end = Some(false),
+            }
         }
-    }
-    // SAFETY: signals a child this function started and has not yet waited for, so the pid is still its.
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let grace = Instant::now() + Duration::from_millis(300);
-    while Instant::now() < grace {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return None;
+        if cancel.load(Ordering::Acquire) {
+            break true;
+        }
+        if settled(&ended) || Instant::now() >= until {
+            break false;
         }
         std::thread::sleep(Duration::from_millis(10));
+    };
+    end_children(&mut children);
+    (!cancelled).then_some(ended)
+}
+
+/// Ends every child still in `children` by its own pid: SIGTERM first, which is how ssh ends what it
+/// started itself, then a kill after a short grace, and waits for each, so that none is left a zombie.
+fn end_children(children: &mut [Option<Child>]) {
+    let mut running: Vec<&mut Child> = children.iter_mut().flatten().collect();
+    for child in &running {
+        // SAFETY: signals a child started here and not yet waited for, so the pid is still its.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+    let grace = Instant::now() + Duration::from_millis(300);
+    while !running.is_empty() && Instant::now() < grace {
+        running.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for child in running {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// Makes the folder ssh's control sockets live in, readable by the user alone, and keeps it so.
@@ -1785,5 +1936,61 @@ mod tests {
             PathBuf::from("ssh")
         );
         assert_eq!(Ssh::from_var(None).bin, PathBuf::from("ssh"));
+    }
+
+    fn uid() -> u32 {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    // Ported from herdr src/platform/unix_common.rs
+    // `pinned_ssh_socket_connects_old_listener_after_original_is_replaced`@6521382dbe (Apache-2.0).
+    // Modifications: taw's `Pin`, in a temporary folder; the alias and its folder are gone after the drop.
+    #[test]
+    fn a_pinned_socket_reaches_the_old_master_after_another_replaced_it_at_its_path() {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("ctl");
+        let old = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        assert!(pin.current());
+        std::fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        assert!(!pin.current());
+        let mut client = UnixStream::connect(&pin.alias).unwrap();
+        let (mut server, _) = old.accept().unwrap();
+        server.write_all(b"old").unwrap();
+        let mut reply = [0; 3];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"old");
+        // Taking away a socket that is not the pinned one leaves it where it is.
+        pin.take_away();
+        let _client = UnixStream::connect(&path).unwrap();
+        replacement.accept().unwrap();
+        let alias = pin.alias.clone();
+        drop(pin);
+        assert!(!alias.exists());
+        assert!(!alias.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_pinned_socket_is_taken_away_only_while_it_is_the_one_at_its_path() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("ctl");
+        let _old = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        pin.take_away();
+        assert!(!path.exists());
+        drop(pin);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // Nothing there, a link, or another's: no pin.
+        assert!(Pin::new(&path, uid()).is_none());
+        let target = dir.path().join("target");
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(Pin::new(&path, uid()).is_none());
+        assert!(Pin::new(&target, uid() + 1).is_none());
     }
 }

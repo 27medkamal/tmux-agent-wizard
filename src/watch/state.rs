@@ -2600,9 +2600,12 @@ fn stale_error(prev: &AgentRecord) -> bool {
 
 /// The error mark a decision takes off the pane, as `@agent_error` holds it, for the write to take it
 /// off only while the pane still holds it: a transition into `working` or `blocked`, a report of
-/// either or of a turn between two reads, and a stale mark. A read of `working`
-/// over `working` takes off no live mark: the hook can land while the spinner still shows (the
-/// working-to-idle hold), and the `idle` read after it is the error.
+/// either or of a turn between two reads, a report that leaves the pane in any state but `error`, and
+/// a stale mark. A report decided on a state other than `error` over a mark has judged the mark to be
+/// another turn's (one of this turn's would have kept the error), so it goes in the same write: left
+/// on the pane, the next read would find it live over that state and bring the error back. A read of
+/// `working` over `working` takes off no live mark: the hook can land while the spinner still shows
+/// (the working-to-idle hold), and the `idle` read after it is the error.
 fn error_unset(prev: &AgentRecord, decision: &Decision) -> Option<String> {
     let mark = prev.error.as_ref()?;
     // A clear takes the record off whole.
@@ -2612,7 +2615,9 @@ fn error_unset(prev: &AgentRecord, decision: &Decision) -> Option<String> {
     let new_turn = |state: &AgentState| matches!(state, AgentState::Working | AgentState::Blocked);
     let clears = match decision {
         Decision::Transition { to, .. } => new_turn(to),
-        Decision::Reported { reported, via, .. } => new_turn(reported) || via.is_some(),
+        Decision::Reported {
+            reported, via, to, ..
+        } => new_turn(reported) || via.is_some() || *to != AgentState::Error,
         _ => false,
     };
     (clears || stale_error(prev)).then(|| mark.value())
@@ -9014,6 +9019,52 @@ mod tests {
             "{decision:?}"
         );
         assert_eq!(update(&idle.prev, &decision).unset_error, None);
+    }
+
+    #[test]
+    fn a_turn_that_ends_done_over_the_last_turns_error_mark_takes_it_off_for_good() {
+        // An error, then work, then idle, all before one read: the mark is older than the stamp the
+        // work moved, so it is the last turn's, and this turn ends done. The write that makes the pane
+        // done takes the mark off, or the next read finds it live over the done and brings the error
+        // back with an event and a notice of its own.
+        let (mut arb, base) = watching(AgentState::Working);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = Some("2000000000".to_string());
+        idle.prev = with_error(idle.prev, 1_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        assert!(
+            matches!(
+                &decision,
+                Decision::Reported {
+                    from: Some(AgentState::Working),
+                    via: None,
+                    to: AgentState::Done,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        let written = update(&idle.prev, &decision);
+        assert_ne!(written.notice, error_notice());
+
+        // The next read finds the pane as that write left it: done, the same stamp, and the mark only
+        // if the write left it there.
+        let mut done = reported_pane(AgentState::Done, false, false);
+        done.turn.clone_from(&idle.turn);
+        if written.unset_error.is_none() {
+            done.prev.error.clone_from(&idle.prev.error);
+        }
+        let again = read(&mut arb, base, 600, &done);
+        assert!(
+            again == Decision::HookAuthoritative { kind: None },
+            "the done stays done, with nothing written and no event: {again:?}"
+        );
+        assert_eq!(update(&done.prev, &again).notice, None);
+        assert_eq!(
+            written.unset_error.as_deref(),
+            Some("1000 rate_limit"),
+            "the mark goes in the write that makes the pane done"
+        );
     }
 
     #[test]

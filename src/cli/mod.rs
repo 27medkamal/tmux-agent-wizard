@@ -111,8 +111,8 @@ enum Output {
                   stderr when it does not (its `new` and `list` print the envelope). `taw app` is a screen and prints none. `taw machine feed` \
                   prints JSON lines, for the app to read. `taw machine attach` becomes tmux on \
                   that machine. `taw machine check` prints a line for each machine (`--json` \
-                  prints the envelope).\
-                  \n\nRun `taw skill` for the agent-facing guide.",
+                  prints the envelope).",
+    after_help = AGENT_LINE,
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -125,9 +125,18 @@ struct Cli {
     /// command line, run there through ssh; its answer comes back as it was given.
     #[arg(long, global = false, value_name = "NAME")]
     machine: Option<String>,
+    /// Print the agent skill, as `taw skill` does (alone: no command goes with it)
+    ///
+    /// Read by `main` before the line is parsed, since a command is required here. Only the lines
+    /// `--skill` and `--pretty --skill` get that far; clap refuses `--skill` beside a command.
+    #[arg(long)]
+    skill: bool,
     #[command(subcommand)]
     command: Group,
 }
+
+/// The last line of `taw --help`: what an agent runs to learn taw.
+const AGENT_LINE: &str = "Agent? Run: taw --skill";
 
 #[derive(Subcommand, Debug)]
 enum Group {
@@ -553,6 +562,16 @@ where
     Cli::try_parse_from(argv).map_err(sandbox::placement_tip)
 }
 
+/// Writes a raw payload to stdout with one trailing newline, so the output is a well-formed text file
+/// whether or not the payload already ended in one, and returns the process status, 0.
+fn print_raw(text: &str) -> i32 {
+    print!("{text}");
+    if !text.ends_with('\n') {
+        println!();
+    }
+    0
+}
+
 /// Parses argv, runs one verb, prints its envelope, and returns the process exit code.
 pub fn main() -> i32 {
     // `--machine` sends the rest of the line to another machine, whose own parser reads it: it never
@@ -580,7 +599,32 @@ pub fn main() -> i32 {
         }
     }
 
+    // `taw --skill` is `taw skill`: a command is required, so clap would not parse it. `--pretty` has
+    // nothing to format in a raw payload, and may go with it as it does with `taw skill`.
+    if words.as_deref().is_some_and(|words| {
+        words.iter().any(|word| word == "--skill")
+            && words
+                .iter()
+                .all(|word| word == "--skill" || word == "--pretty")
+    }) {
+        return match misc::skill() {
+            Ok(text) => print_raw(&text),
+            Err(err) => {
+                eprintln!("taw: {err:#}");
+                EXIT_ERROR
+            }
+        };
+    }
+
     let cli = parse_from(argv).unwrap_or_else(|err| err.exit());
+    if cli.skill {
+        <Cli as clap::CommandFactory>::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "the argument '--skill' cannot be used with a command (taw --skill prints the skill alone)",
+            )
+            .exit();
+    }
     // Only a `--machine` with an empty name (`--machine=` or `--machine ''`) gets here with the option
     // set: the other lines that name one were sent or refused above, and clap refuses the rest.
     if cli.machine.is_some() {
@@ -661,13 +705,7 @@ pub fn main() -> i32 {
         // Raw payloads bypass the envelope entirely — and `--pretty`, which has nothing
         // to format. One trailing newline, so the output is a well-formed text file
         // whether or not the payload already ended in one.
-        Ok(Output::Raw(text)) => {
-            print!("{text}");
-            if !text.ends_with('\n') {
-                println!();
-            }
-            return 0;
-        }
+        Ok(Output::Raw(text)) => return print_raw(&text),
         Ok(Output::Nothing) => return 0,
         Ok(Output::Exit(code)) => return code,
         Ok(Output::EnvelopeExit(fields, code)) => {

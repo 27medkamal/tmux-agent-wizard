@@ -52,3 +52,86 @@ fn cli_md_lists_exactly_the_groups_of_taw_help() {
         "docs/cli.md misses {missing:?} and names {extra:?} that `taw --help` does not list"
     );
 }
+
+/// Runs the built `taw` with a scratch home, so no config of the machine is read, and returns its
+/// status, stdout and stderr.
+fn run_taw(args: &[&str]) -> (i32, String, String) {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().to_path_buf();
+    let out = std::process::Command::new(common::taw_bin())
+        .args(args)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("TAW_CONFIG_DIR", home.join("taw"))
+        .output()
+        .expect("taw runs");
+    (
+        out.status.code().expect("taw ended by a status"),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn skill_flag_prints_what_the_skill_verb_prints() {
+    let (verb_code, verb_text, verb_err) = run_taw(&["skill"]);
+    assert_eq!(verb_code, 0, "taw skill failed: {verb_err}");
+    assert!(
+        verb_text.starts_with("---"),
+        "taw skill should print SKILL.md, got {verb_text:?}"
+    );
+    let (code, text, err) = run_taw(&["--skill"]);
+    assert_eq!(code, 0, "taw --skill failed: {err}");
+    assert_eq!(
+        text, verb_text,
+        "taw --skill must print what taw skill prints"
+    );
+    assert_eq!(err, verb_err);
+    let (code, text, _) = run_taw(&["--pretty", "--skill"]);
+    assert_eq!(code, 0);
+    assert_eq!(text, verb_text, "--pretty must not alter the raw skill");
+}
+
+#[test]
+fn skill_flag_with_a_verb_is_refused() {
+    let (code, stdout, stderr) = run_taw(&["--skill", "pane", "list"]);
+    assert_eq!(code, 2, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty(), "nothing is printed on stdout: {stdout}");
+    assert!(
+        stderr.contains("--skill"),
+        "the refusal names the flag: {stderr}"
+    );
+}
+
+#[test]
+fn root_help_ends_with_the_agent_line_and_a_verb_help_does_not() {
+    for flag in ["--help", "-h"] {
+        let (code, stdout, _) = run_taw(&[flag]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            stdout.trim_end().lines().last(),
+            Some("Agent? Run: taw --skill"),
+            "`taw {flag}` should end with the agent line"
+        );
+    }
+    let (code, stdout, _) = run_taw(&["pane", "--help"]);
+    assert_eq!(code, 0);
+    assert!(
+        !stdout.contains("Agent? Run"),
+        "a verb's help has no agent line: {stdout}"
+    );
+}
+
+#[test]
+fn no_arguments_and_version_are_as_they_were() {
+    let (code, stdout, stderr) = run_taw(&[]);
+    assert_eq!(code, 2, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty(), "stdout={stdout}");
+    assert!(stderr.contains("Usage: taw"), "{stderr}");
+    let (code, stdout, _) = run_taw(&["--version"]);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, format!("taw {}\n", env!("CARGO_PKG_VERSION")));
+}

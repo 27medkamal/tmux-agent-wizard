@@ -152,7 +152,7 @@ restore after resurrect's own.
 - **Hooks.** A command of yours on any event: an agent going blocked, a session opening, a
   worktree closing. [Hooks](https://27medkamal.com/tmux-agent-wizard/hooks/)
 - **Agents can drive agents.** Every verb is a JSON CLI (`taw agent prompt --wait`), and
-  `taw skill` prints a skill any agent can read. [CLI](https://27medkamal.com/tmux-agent-wizard/cli/)
+  `taw --skill` prints a skill any agent can read. [CLI](https://27medkamal.com/tmux-agent-wizard/cli/)
 - **herdr-compatible.** Your herdr `config.toml` means what it meant, and herdr's CLI-driven
   plugins install here (plugin support is in beta).
   [Coming from herdr](https://27medkamal.com/tmux-agent-wizard/herdr/)

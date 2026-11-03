@@ -5,11 +5,12 @@ description: "The taw command line: every verb answers in JSON, for your scripts
 
 # CLI
 
-`taw agent start`, `taw agent prompt --wait`, `taw agent wait --state blocked`, all JSON, plus an agent skill (`taw skill`).
+`taw agent start`, `taw agent prompt --wait`, `taw agent wait --state blocked`, all JSON, plus an agent skill (`taw --skill`).
 
 ```sh
 taw --help          # full command tree
 taw agent            # print just that group's help
+taw --skill         # the agent skill, which `taw skill` prints too; `taw --help` ends by telling an agent to run it
 ```
 
 Every command prints a JSON envelope to stdout, except eight. `taw skill` and

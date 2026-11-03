@@ -1769,6 +1769,62 @@ fn drop_worked_takes_the_flag_off_only_while_the_pane_holds_the_report_stamp_it_
     assert_eq!(worked(), "", "the flag of the last agent");
 }
 
+/// A report from another kind of agent leaves nothing of the last agent's finished turn behind: what
+/// `taw unseen` would have marked for the last agent is refused for the new one's first idle, and a
+/// working report of the new agent sets the flag for its own work.
+#[test]
+fn a_report_from_another_kind_drops_the_worked_flag_so_unseen_refuses_its_first_idle() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    for (option, value) in [
+        ("@agent_kind", "codex"),
+        ("@agent_state", "idle"),
+        ("@agent_seen", "1"),
+        (store::WORKED_OPTION, "1"),
+    ] {
+        s.0.set_pane_option(&pane, option, value).unwrap();
+    }
+    let refusal = || taw::watch::state::unseen_refusal(&store::read(&s.0, &pane).unwrap());
+    assert_eq!(
+        refusal(),
+        None,
+        "the last agent's finished turn is markable"
+    );
+
+    let report = |kind, state| {
+        let report = store::Report {
+            kind,
+            state,
+            source: "hook:x",
+            session: store::Session::default(),
+            now: 1,
+            resume: None,
+            reporter: "x",
+            error: None,
+            started_ns: None,
+        };
+        store::write_report(&s.0, &pane, &report, &unordered()).unwrap();
+    };
+    report("claude", AgentState::Idle);
+    assert_eq!(
+        s.0.display(&pane, "#{@agent_kind}").unwrap(),
+        "claude",
+        "the report was taken"
+    );
+    assert_eq!(
+        refusal(),
+        Some(taw::watch::state::UNSEEN_NO_TURN),
+        "the new agent's first idle"
+    );
+
+    // Its own work sets the flag again, after the drop of the same invocation.
+    s.0.set_pane_option(&pane, "@agent_seen", "1").unwrap();
+    report("codex", AgentState::Working);
+    report("codex", AgentState::Idle);
+    s.0.set_pane_option(&pane, "@agent_seen", "1").unwrap();
+    assert_eq!(refusal(), None, "a turn the new agent finished");
+}
+
 /// The pid of a pane's watcher comes back from the same invocation that writes the report, and only
 /// when the pane records one that is a number.
 #[test]

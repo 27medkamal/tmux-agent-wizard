@@ -1885,8 +1885,11 @@ impl Commands {
             "#{{&&:#{{!=:#{{@agent_kind}},}},#{{!=:#{{@agent_kind}},{}}}}}",
             format_literal(kind)
         );
+        // The turns the worked flag tells of were the last agent's, as the identity was.
         let drops = IDENTITY_OPTIONS
             .iter()
+            .copied()
+            .chain([WORKED_OPTION])
             .map(|option| format!("set-option -p -u -t {pane} {option}"))
             .collect::<Vec<_>>()
             .join(" ; ");
@@ -2914,8 +2917,8 @@ mod tests {
     }
 
     /// The drop is asked of tmux: the pane records an agent, and it is not this one. What it drops
-    /// is what an agent's own hook leaves, its resume command included, and the kind it compares is
-    /// escaped.
+    /// is what an agent's own hook leaves, its resume command included, and the finished turn it told
+    /// of (the worked flag), and the kind it compares is escaped.
     #[test]
     fn the_drop_asks_whether_the_pane_records_another_agent_and_drops_what_the_last_one_reported() {
         let mut commands = Commands::default();
@@ -2933,7 +2936,7 @@ mod tests {
              @agent_resume_source ; set-option -p -u -t %3 @agent_resume_agent ; \
              set-option -p -u -t %3 @agent_resume_argv ; set-option -p -u -t %3 \
              @agent_claude_flags ; set-option -p -u -t %3 @agent_error ; \
-             set-option -p -u -t %3 @agent_error_message"
+             set-option -p -u -t %3 @agent_error_message ; set-option -p -u -t %3 @agent_worked"
         );
         assert_eq!(commands.args().len(), 6);
     }

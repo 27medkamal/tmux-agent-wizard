@@ -7170,6 +7170,88 @@ fn u_marks_an_idle_agent_unread_and_a_done_one_read() {
     }
 }
 
+/// Sets `pane`'s agent to `state` in the app's snapshot.
+fn set_agent_state(app: &mut App, pane: &str, state: AgentState) {
+    let mut snap = app.snap.clone();
+    for agent in &mut snap.agents {
+        if agent.pane_id == pane {
+            agent.state = Some(state);
+        }
+    }
+    app.set_snapshot(snap);
+}
+
+/// `u` in the flat list acts on the row under the cursor as it does in the tree.
+/// Mutation: `mark_unread` reads the tree's row and not `current()` (or the flat layout swallows the key).
+#[test]
+fn u_in_the_flat_list_marks_the_agent_under_the_cursor() {
+    let cfg = config();
+    let mut app = app(&cfg);
+    app.on_key(ch('f'));
+    assert_eq!(app.layout, Layout::Flat);
+    for (state, want) in [
+        (
+            AgentState::Idle,
+            Action::MarkUnread {
+                pane: "%221".to_string(),
+            },
+        ),
+        (
+            AgentState::Done,
+            Action::MarkRead {
+                pane: "%221".to_string(),
+            },
+        ),
+    ] {
+        set_agent_state(&mut app, "%221", state);
+        cursor_to_pane(&mut app, "%221");
+        assert_eq!(app.on_key(ch('u')), Some(want), "{state:?}");
+        assert_eq!(app.live_toast(), None, "{state:?}");
+    }
+}
+
+/// `u` with a filter that holds text and not the keyboard (the held state `app_mode.rs` builds; no key leaves it
+/// today) acts on the row the filter shows; a focused filter takes `u` as text, so it marks nothing.
+/// Mutation: `u` runs while the modal filter is focused.
+#[test]
+fn u_under_a_held_filter_marks_the_filtered_row_and_a_focused_filter_takes_it_as_text() {
+    let cfg = config();
+    let mut app = app(&cfg);
+    set_agent_state(&mut app, "%221", AgentState::Idle);
+    app.on_key(ch('/'));
+    type_str(&mut app, "web claude");
+    assert_eq!(pane_at(&app), "%221");
+    assert_eq!(app.on_key(ch('u')), None, "focused: u is text");
+    assert_eq!(app.filter.as_ref().map(|i| i.value()), Some("web claudeu"));
+    assert_eq!(app.live_toast(), None);
+
+    let mut app = app_for_held_filter(&cfg);
+    assert_eq!(pane_at(&app), "%221");
+    assert_eq!(
+        app.on_key(ch('u')),
+        Some(Action::MarkUnread {
+            pane: "%221".to_string()
+        })
+    );
+    set_agent_state(&mut app, "%221", AgentState::Done);
+    assert_eq!(
+        app.on_key(ch('u')),
+        Some(Action::MarkRead {
+            pane: "%221".to_string()
+        })
+    );
+}
+
+/// An app whose filter holds "web claude" without the keyboard, the cursor on web's idle agent `%221`.
+fn app_for_held_filter<'a>(cfg: &'a Config) -> App<'a> {
+    let mut app = app(cfg);
+    set_agent_state(&mut app, "%221", AgentState::Idle);
+    app.on_key(ch('/'));
+    type_str(&mut app, "web claude");
+    app.filter_focused = false;
+    app
+}
+
 /// On any other state `u` changes nothing and one toast says why, in `taw unseen`'s own words.
 /// Mutation: the catch-all arm sends `MarkUnread`.
 #[test]

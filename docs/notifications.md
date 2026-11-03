@@ -18,8 +18,9 @@ looking:
 | Out loud | a sound file of yours | `[ui.sound] path` |
 
 The last part of a toast is a line from the agent's screen: what it asks for when it is blocked, the last line of
-what it said when it is done. An empty input box says nothing, so a done agent with no reply on screen has no last
-part. When the agent's state was read from its window title (Codex's title tells it), the last part is that title.
+what it said when it is done. The agent's own interface is never that line: not a tip, its spinner, its summary of
+the turn, its footer or a draft in its input box. An empty input box says nothing, so a done agent with no reply on
+screen has no last part. When the agent's state was read from its window title (Codex's title tells it), the last part is that title.
 
 !!! tip "prefix + O takes you there"
     From anywhere in tmux, `prefix + O` goes to the agent that needs you, and the next press to

@@ -617,26 +617,56 @@ enum Activity {
 /// prompt sent when it was `before` did something to it ([`activity_since`]). A look is always
 /// made, so a wait of nothing still asks once. An agent that has left, or been replaced, has done
 /// nothing with the prompt: the wait ends with `agent_not_running`.
+///
+/// A new error mark that is all it shows is the turn ending on an error the watcher has yet to write
+/// as `error` (Claude's hook records the mark and leaves the state to the watcher): the look is
+/// taken again for up to [`ERROR_SETTLE_MS`], within `budget_ms` (what is left of `--timeout`), until
+/// the pane says `error`, so the answer is not the `idle` the look landed on between the two writes.
 fn await_activity(
     t: &Tmux,
     waiting: &mut Waiting,
     before: &Seen,
     wait_ms: u64,
+    budget_ms: Option<u64>,
 ) -> anyhow::Result<Activity> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_millis(wait_ms);
+    let settle_ms = budget_ms.map_or(ERROR_SETTLE_MS, |budget| budget.min(ERROR_SETTLE_MS));
+    let mut settle_until = None;
     loop {
         let Seeing { look, left } = presence(t, waiting)?;
         if left.is_some() {
             return Err(agent_gone_message(&waiting.target));
         }
+        let now = std::time::Instant::now();
         if activity_since(before, &look.seen) {
-            return Ok(Activity::Seen(Box::new(look.record)));
-        }
-        if std::time::Instant::now() >= deadline {
+            let until = *settle_until
+                .get_or_insert_with(|| now + std::time::Duration::from_millis(settle_ms));
+            if !awaits_its_error(before, &look.seen) || now >= until {
+                return Ok(Activity::Seen(Box::new(look.record)));
+            }
+        } else if now >= deadline {
             return Ok(Activity::Absent(look.seen.state));
         }
         std::thread::sleep(common::POLL_INTERVAL);
     }
+}
+
+/// How long `agent prompt --wait` takes the look again for the `error` a new error mark is the
+/// start of ([`await_activity`]): the watcher writes it at its next read, which the mark nudges.
+const ERROR_SETTLE_MS: u64 = 1_000;
+
+/// Whether all the agent shows of activity since `before` is a new error mark, with the state not
+/// `error` yet: the watcher has the mark to write as `error`.
+fn awaits_its_error(before: &Seen, now: &Seen) -> bool {
+    let unmarked = Seen {
+        error_at: before.error_at,
+        ..now.clone()
+    };
+    now.state != Some(AgentState::Error)
+        && now.error_at.is_some()
+        && now.error_at != before.error_at
+        && !activity_since(before, &unmarked)
 }
 
 /// What `agent prompt --wait` says when the agent was not seen working or blocked within the gate.
@@ -730,7 +760,7 @@ fn prompt(
             Some(ms) if ms <= PROMPT_GATE_MS => (ms, false),
             _ => (PROMPT_GATE_MS, true),
         };
-        match await_activity(&ctx.tmux, &mut waiting, &before, gate_ms)? {
+        match await_activity(&ctx.tmux, &mut waiting, &before, gate_ms, left())? {
             // What it was seen doing may be what was asked for, and then there is nothing to wait for.
             Activity::Seen(record) if record.state.is_some_and(|s| wanted.contains(&s)) => {
                 // The state it was seen in is the answer, whatever it has gone on to since.
@@ -2399,6 +2429,44 @@ mod tests {
             turn: turn.to_string(),
             error_at: None,
         }
+    }
+
+    #[test]
+    fn a_new_error_mark_alone_waits_for_the_error_the_watcher_writes() {
+        let before = seen(Some(AgentState::Idle), 100, "");
+        let marked = |state: AgentState, at: Option<u64>| Seen {
+            error_at: at,
+            ..seen(Some(state), 100, "")
+        };
+        // The mark is there, the state still the idle the turn ended in: wait for `error`.
+        assert!(awaits_its_error(
+            &before,
+            &marked(AgentState::Idle, Some(5_000))
+        ));
+        // The watcher wrote it: the answer.
+        assert!(!awaits_its_error(
+            &before,
+            &marked(AgentState::Error, Some(5_000))
+        ));
+        // Work, a turn stamp or a question shows the prompt's doing on its own: no wait.
+        assert!(!awaits_its_error(
+            &before,
+            &marked(AgentState::Working, Some(5_000))
+        ));
+        let turned = Seen {
+            turn: "7".to_string(),
+            ..marked(AgentState::Idle, Some(5_000))
+        };
+        assert!(!awaits_its_error(&before, &turned));
+        // The mark that was there before the prompt is no new one.
+        let old = Seen {
+            error_at: Some(5_000),
+            ..before.clone()
+        };
+        assert!(!awaits_its_error(
+            &old,
+            &marked(AgentState::Idle, Some(5_000))
+        ));
     }
 
     #[test]

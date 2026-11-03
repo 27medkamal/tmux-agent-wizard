@@ -397,11 +397,30 @@ fn a_prompt_whose_turn_ends_on_a_recorded_error_is_not_a_stalled_prompt() {
          --agent claude --kind rate_limit --message 'API Error: Rate limited' > /dev/null 2>&1\n\
          mark errored\nsleep 600",
     );
+    // The watcher writes the error from the mark; it has no toast or sound to make here.
+    f.server.write_config(
+        "[update]\nmanifest_check = false\n\n[ui.toast]\ndelivery = \"off\"\n\n[ui.sound]\n\
+         enabled = false\n",
+    );
+    f.server
+        .ok(&["watch", "attach", &pane], "cli:watch:attach", "ok");
+    assert!(
+        wait_for(
+            || f.server
+                .pane_opt(&pane, "@agent_watch_pid")
+                .parse::<u32>()
+                .is_ok(),
+            SETTLE
+        ),
+        "the watcher never recorded its pid"
+    );
 
     let (code, envelope, took) = f.prompt(&pane, &[]);
 
     assert_eq!(code, 0, "{envelope}");
     assert!(f.marked("errored"), "the fake never recorded its error");
+    // The answer is the error the watcher writes from the mark, not the idle a look found first.
+    assert_eq!(status_of(&envelope), "error", "{envelope}");
     assert!(
         took < GATE,
         "the verb waited out the gate for an agent that errored: {took:?}"

@@ -96,6 +96,22 @@ fn skill_flag_prints_what_the_skill_verb_prints() {
 }
 
 #[test]
+fn root_help_holds_no_sentence_about_how_main_reads_the_line() {
+    let (code, stdout, _) = run_taw(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("--skill"),
+        "the root help lists --skill: {stdout}"
+    );
+    for words in ["Read by", "before the line is parsed", "clap refuses"] {
+        assert!(
+            !stdout.contains(words),
+            "the root help tells how main reads the line ({words:?}): {stdout}"
+        );
+    }
+}
+
+#[test]
 fn skill_flag_with_a_verb_is_refused() {
     let (code, stdout, stderr) = run_taw(&["--skill", "pane", "list"]);
     assert_eq!(code, 2, "stdout={stdout} stderr={stderr}");

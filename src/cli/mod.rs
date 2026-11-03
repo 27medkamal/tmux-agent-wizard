@@ -126,9 +126,9 @@ struct Cli {
     #[arg(long, global = false, value_name = "NAME")]
     machine: Option<String>,
     /// Print the agent skill, as `taw skill` does (alone: no command goes with it)
-    ///
-    /// Read by `main` before the line is parsed, since a command is required here. Only the lines
-    /// `--skill` and `--pretty --skill` get that far; clap refuses `--skill` beside a command.
+    //
+    // Read by `main` before the line is parsed, since a command is required here. Only the lines
+    // `--skill` and `--pretty --skill` get that far; clap refuses `--skill` beside a command.
     #[arg(long)]
     skill: bool,
     #[command(subcommand)]

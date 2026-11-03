@@ -9,8 +9,8 @@
 //! is particular to OpenCode is that the configs are JSONC, so a user's comments and trailing
 //! commas have to come through both ways.
 //!
-//! Every test holds [`ENV_LOCK`]: they set `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME`, which are
-//! process-global.
+//! Every test holds [`ENV_LOCK`]: they set `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME` and
+//! `$OPENCODE_CONFIG_DIR`, which are process-global.
 
 use std::ffi::OsString;
 use std::fs;
@@ -40,6 +40,13 @@ impl EnvGuard {
         unsafe { std::env::set_var(key, value) };
         Self { key, prev }
     }
+
+    fn unset(key: &'static str) -> Self {
+        let prev = std::env::var_os(key);
+        // SAFETY: the caller holds `ENV_LOCK` for the guard's whole lifetime.
+        unsafe { std::env::remove_var(key) };
+        Self { key, prev }
+    }
 }
 
 impl Drop for EnvGuard {
@@ -59,7 +66,7 @@ struct Machine {
     config: PathBuf,
     state: PathBuf,
     taw: PathBuf,
-    _env: [EnvGuard; 2],
+    _env: [EnvGuard; 3],
 }
 
 fn machine() -> Machine {
@@ -71,6 +78,8 @@ fn machine() -> Machine {
     let env = [
         EnvGuard::set("XDG_CONFIG_HOME", &root.path().join("config")),
         EnvGuard::set("XDG_STATE_HOME", &root.path().join("state")),
+        // The shell a developer runs the tests from may set it; a test that wants it sets it.
+        EnvGuard::unset("OPENCODE_CONFIG_DIR"),
     ];
     Machine {
         taw: root.path().join("bin/taw"),
@@ -735,4 +744,78 @@ fn a_config_directory_that_does_not_exist_is_refused_as_before() {
 
     assert!(err.to_string().contains("config_dir_missing"), "{err}");
     assert!(!root.path().join("opencode").exists());
+}
+
+/// Whether `dir` holds the server and TUI plugins an install writes.
+fn plugin_files(dir: &Path) -> bool {
+    dir.join("plugins/taw-agent-state.js").is_file() && dir.join("taw-tui-session.js").is_file()
+}
+
+#[test]
+fn opencode_config_dir_set_is_where_the_install_status_and_uninstall_look() {
+    let _g = lock();
+    let m = machine();
+    let own = m._root.path().join("own-opencode-folder");
+    fs::create_dir_all(&own).unwrap();
+    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", &own);
+
+    m.install();
+
+    assert!(
+        plugin_files(&own),
+        "nothing installed in $OPENCODE_CONFIG_DIR"
+    );
+    assert!(!plugin_files(&m.config), "the XDG folder was written too");
+    let seen = status("opencode").expect("status");
+    assert!(seen.installed, "status does not see the install: {seen:?}");
+    assert!(
+        seen.path.starts_with(&own),
+        "status looks elsewhere: {seen:?}"
+    );
+    uninstall("opencode").expect("uninstall");
+    assert!(
+        !plugin_files(&own),
+        "the uninstall left the plugins in $OPENCODE_CONFIG_DIR"
+    );
+}
+
+#[test]
+fn an_empty_opencode_config_dir_is_ignored_and_xdg_is_used() {
+    let _g = lock();
+    let m = machine();
+    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", Path::new(""));
+
+    m.install();
+
+    assert!(plugin_files(&m.config));
+}
+
+#[test]
+fn opencode_config_dir_unset_leaves_the_xdg_folder_in_use() {
+    let _g = lock();
+    let m = machine();
+
+    m.install();
+
+    assert!(plugin_files(&m.config));
+}
+
+#[test]
+fn opencode_config_dir_wins_over_xdg_when_both_are_set() {
+    let _g = lock();
+    let m = machine();
+    let own = m._root.path().join("elsewhere");
+    fs::create_dir_all(&own).unwrap();
+    let _var = EnvGuard::set("OPENCODE_CONFIG_DIR", &own);
+    fs::write(m.path("tui.jsonc"), "{}").unwrap();
+
+    m.install();
+
+    assert!(plugin_files(&own));
+    assert!(!plugin_files(&m.config));
+    assert_eq!(
+        m.read("tui.jsonc"),
+        "{}",
+        "the XDG folder's config was edited"
+    );
 }

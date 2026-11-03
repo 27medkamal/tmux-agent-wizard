@@ -30,7 +30,7 @@ hook script is named `taw-agent-state` rather than herdr's, and it calls `taw`.
 | `devin` | `~/.config/devin` (`$XDG_CONFIG_HOME`) | `taw-agent-state.sh` + `config.json` | session identity |
 | `droid` | `~/.factory` | `hooks/taw-agent-state.sh` + `hooks.json` / `settings.json` | session identity |
 | `kimi` | `~/.kimi-code` (`$KIMI_CODE_HOME`) | `hooks/taw-agent-state.sh` + `config.toml` | session identity, and lifecycle over 12 hook events |
-| `opencode` | `~/.config/opencode` (`$XDG_CONFIG_HOME`) | `plugins/taw-agent-state.js`, `taw-tui-session.js` and `taw-opencode/tui.js`, plus an entry in `tui.jsonc` (or `tui.json`) and in `cli.json` | session identity plus lifecycle (`idle`/`working`/`blocked`), reported for the pane each OpenCode TUI is in |
+| `opencode` | `$OPENCODE_CONFIG_DIR` when set, else `~/.config/opencode` (`$XDG_CONFIG_HOME`) | `plugins/taw-agent-state.js`, `taw-tui-session.js` and `taw-opencode/tui.js`, plus an entry in `tui.jsonc` (or `tui.json`) and in `cli.json` | session identity plus lifecycle (`idle`/`working`/`blocked`), reported for the pane each OpenCode TUI is in |
 | `kilo` | `~/.config/kilo` (`$XDG_CONFIG_HOME`) | `plugin/taw-agent-state.js` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
 | `hermes` | `~/.hermes` (`$HERMES_HOME`) | `plugins/taw-agent-state/{plugin.yaml,__init__.py}` + `config.yaml` | session identity |
 | `qodercli` | `~/.qoder` (`$QODER_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + `settings.json` | session identity |

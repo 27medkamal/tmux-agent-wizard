@@ -9,7 +9,8 @@
 //! and reports the session that TUI shows, and a server plugin that is left with the local
 //! `opencode run` and Mini clients, which have no TUI plugin.
 //!
-//! Install writes, under `<XDG_CONFIG_HOME|~/.config>/opencode`:
+//! Install writes, under `$OPENCODE_CONFIG_DIR` when that is set (as OpenCode reads it), else
+//! `<XDG_CONFIG_HOME|~/.config>/opencode`:
 //!
 //! * `plugins/taw-agent-state.js`, the server plugin, which OpenCode finds by directory
 //!   convention;
@@ -35,8 +36,8 @@ use super::opencode_config::{
 };
 use super::{
     ConfigEdit, Incomplete, IntegrationError, Report, Status, TemplateLang, check_config_target,
-    home_dir, parse_version_marker, render_template, require_config_dir, write_config_file,
-    xdg_env_dir,
+    env_dir, home_dir, parse_version_marker, render_template, require_config_dir,
+    write_config_file, xdg_env_dir,
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -54,7 +55,18 @@ const TUI_SPEC: &str = "./taw-tui-session.js";
 const V2_DIR: &str = "taw-opencode";
 const V2_SPEC: &str = "./taw-opencode";
 
+/// The variable OpenCode itself reads first for its config directory.
+const CONFIG_DIR_VAR: &str = "OPENCODE_CONFIG_DIR";
+
+/// Where OpenCode reads its config: `$OPENCODE_CONFIG_DIR` when it is set and not empty, used
+/// as it stands, else `opencode` under `$XDG_CONFIG_HOME`, else under `~/.config`.
+///
+/// Ported from herdr `src/integration/env.rs` `opencode_dir`@2713feb56e (Apache-2.0).
+/// Modifications: the XDG step keeps taw's rule that the variable must be an absolute path.
 fn config_dir() -> Result<PathBuf> {
+    if let Some(dir) = env_dir(CONFIG_DIR_VAR) {
+        return Ok(dir);
+    }
     match xdg_env_dir("XDG_CONFIG_HOME") {
         Some(base) => Ok(base.join("opencode")),
         None => Ok(home_dir()?.join(".config").join("opencode")),

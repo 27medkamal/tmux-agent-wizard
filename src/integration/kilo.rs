@@ -9,9 +9,9 @@
 //! pane's state authority and reports `idle`/`working`/`blocked` as well as session
 //! identity.
 //!
-//! herdr resolves this directory as `~/.config/kilo` unconditionally; taw honours
-//! `$XDG_CONFIG_HOME` first, the same deviation `opencode.rs` already makes, so a user with
-//! a relocated config directory is not silently written to the wrong place.
+//! Like herdr (since 2713feb56e), taw honours `$XDG_CONFIG_HOME` first, so a user with a
+//! relocated config directory is not silently written to the wrong place. Unlike OpenCode,
+//! Kilo has no config-directory variable of its own.
 //!
 //! Follows herdr's `kilo` integration — see
 //! `third_party/herdr/integrations/kilo/herdr-agent-state.js`.

@@ -43,6 +43,11 @@ impl Server {
     /// command instead of a shell — which is how the fake agent ends up being the pane's
     /// process (and so `#{pane_pid}` is the fake's own pid, signallable from here).
     fn start(command: Option<&str>) -> Server {
+        Server::start_with_env(command, &[])
+    }
+
+    /// [`Server::start`], with `env` (`NAME=value` each) in the environment of the pane's command.
+    fn start_with_env(command: Option<&str>, env: &[&str]) -> Server {
         static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("taw-test-watch-{}-{n}", std::process::id());
@@ -58,6 +63,9 @@ impl Server {
         // server does not outlive a `start-server` with no sessions, so there is no earlier
         // moment at which to set the option for this first pane. (Shared with
         // `tests/common/mod.rs`, which does the same for the `e2e_*` files.)
+        for pair in env {
+            args.extend(["-e", pair]);
+        }
         args.push(command.unwrap_or("/bin/sh"));
         home.start_server(&t, &args);
         t.run_ok(&["set-option", "-g", "default-shell", "/bin/sh"])
@@ -1447,6 +1455,348 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
     drop(writer);
     assert!(poll_until(SETTLE, || watcher.is_finished()));
     watcher.join().unwrap().unwrap();
+}
+
+/// What Claude 2.1.316 says when a turn ends on 529 errors it gave up retrying (its `mbe` text with
+/// the `${md}: ...` frame of `server_error`), and what the fake's error screen shows, wrapped.
+const OVERLOADED: &str = "API Error: Repeated 529 Overloaded errors. The API is at capacity \u{2014} this is usually temporary. Try again in a moment.";
+
+/// Claude's StopFailure payload for that turn: the message has a second line, which the toast
+/// leaves out.
+fn overloaded_payload() -> String {
+    serde_json::json!({
+        "session_id": "s-1",
+        "transcript_path": "/t.jsonl",
+        "cwd": "/w",
+        "hook_event_name": "StopFailure",
+        "error": "server_error",
+        "error_details": "529 overloaded_error",
+        "last_assistant_message": format!("{OVERLOADED}\nRun /status for more."),
+    })
+    .to_string()
+}
+
+/// taw's Claude integration, installed into a config folder and HOME of the test's own (never the
+/// user's), and its hook run as Claude runs the StopFailure entry: `bash <script> failure`, the
+/// payload on stdin, `TMUX_PANE` the fake's pane, and the test's taw first on PATH, reaching only
+/// the test's server.
+struct InstalledClaudeHook {
+    script: PathBuf,
+    home: PathBuf,
+    config: PathBuf,
+}
+
+impl InstalledClaudeHook {
+    fn install(dir: &Path) -> InstalledClaudeHook {
+        let home = dir.join("home");
+        let config = home.join("claude-config");
+        std::fs::create_dir_all(&config).unwrap();
+        {
+            let _home = common::EnvVar::set("HOME", &home);
+            let _config = common::EnvVar::set("CLAUDE_CONFIG_DIR", &config);
+            taw::integration::install("claude", Path::new(env!("CARGO_BIN_EXE_taw")))
+                .expect("install the Claude integration");
+        }
+        let script = config.join("hooks").join("taw-agent-state.sh");
+        assert!(script.is_file(), "no hook script at {}", script.display());
+        let settings = std::fs::read_to_string(config.join("settings.json")).unwrap();
+        assert!(
+            settings.contains("StopFailure") && settings.contains(" failure"),
+            "{settings}"
+        );
+        InstalledClaudeHook {
+            script,
+            home,
+            config,
+        }
+    }
+
+    /// Runs the hook for `payload` on `pane` of `server`, and waits for it to end.
+    fn fail(&self, server: &Server, paths: &Paths, pane: &str, payload: &str) {
+        let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
+            panic!("the test server should use a named socket");
+        };
+        let taw_dir = Path::new(env!("CARGO_BIN_EXE_taw")).parent().unwrap();
+        let path = format!(
+            "{}:{}",
+            taw_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut child = Command::new("bash")
+            .arg(&self.script)
+            .arg("failure")
+            .env("PATH", path)
+            .env("TMUX_PANE", pane)
+            .env("HOME", &self.home)
+            .env("CLAUDE_CONFIG_DIR", &self.config)
+            .env("HISTFILE", "/dev/null")
+            .env("TAW_TMUX_SOCKET_NAME", socket)
+            .env("TAW_TMUX_BIN", &server.0.bin)
+            .env("TAW_CONFIG_DIR", &paths.config_dir)
+            .env("TAW_STATE_DIR", &paths.state_dir)
+            .env_remove("TMUX")
+            .env_remove("TAW_TMUX_SOCKET_PATH")
+            .env_remove("TAW_REPORT_FILE")
+            .env_remove("CURSOR_VERSION")
+            .env_remove("GROK_SESSION_ID")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "the hook failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A Claude turn that ends on an API error, end to end, the way it comes: the fake Claude, the
+/// watcher, and the StopFailure hook `taw integration install claude` writes.
+struct ErrorRig {
+    _notifier: common::EnvVar,
+    tmp: tempfile::TempDir,
+    paths: Paths,
+    server: Server,
+    pane: String,
+    agent_pid: String,
+    hook: InstalledClaudeHook,
+    recorded: PathBuf,
+    events: PathBuf,
+    writer: std::io::PipeWriter,
+    watcher: std::thread::JoinHandle<anyhow::Result<()>>,
+}
+
+impl ErrorRig {
+    /// The fake Claude idle at its prompt with a watcher on it, toasts going to this test's own
+    /// recorder and `agent.*` hook events to a file. The identity recheck is a minute, so the
+    /// watcher reads the pane only when the test feeds it: no read lands between a screen and the
+    /// hook the test runs after it.
+    fn start(tmp: tempfile::TempDir) -> ErrorRig {
+        count_reads();
+        let paths = test_paths(tmp.path());
+        paths.ensure().unwrap();
+        let (recorder, recorded) = notification_recorder(tmp.path());
+        let notifier = common::EnvVar::set("TAW_NOTIFY_CMD", &recorder);
+        let events = tmp.path().join("agent-events.txt");
+        let record = format!(
+            "echo \"$TAW_EVENT $TAW_STATE/$TAW_PREVIOUS_STATE\" >> {}",
+            events.display()
+        );
+        let mut cfg = recording_config();
+        cfg.hooks = toml::from_str::<Config>(&format!(
+            "[hooks]\n\"agent.working\" = {r}\n\"agent.error\" = {r}\n\"agent.done\" = {r}\n",
+            r = toml::Value::String(record)
+        ))
+        .unwrap()
+        .hooks;
+        let hook = InstalledClaudeHook::install(tmp.path());
+
+        let server = Server::start_with_env(Some(fake_agent()), &["FAKE_CLAUDE_ERROR=1"]);
+        let pane = server.pane();
+        let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+        await_drawn(&server, &pane, "claude-idle.txt");
+        server
+            .0
+            .set_pane_option(&pane, "@agent_kind_hint", "claude")
+            .unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let watcher = {
+            let t = server.0.clone();
+            let (paths, pane) = (paths.clone(), pane.clone());
+            let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
+            let timing = Timing {
+                identity_recheck: Duration::from_secs(60),
+                ..test_timing()
+            };
+            std::thread::spawn(move || {
+                watch::run_with_reader(&t, &cfg, &paths, &taw_bin, &pane, timing, Box::new(reader))
+            })
+        };
+        let mut rig = ErrorRig {
+            _notifier: notifier,
+            tmp,
+            paths,
+            server,
+            pane,
+            agent_pid,
+            hook,
+            recorded,
+            events,
+            writer,
+            watcher,
+        };
+        assert!(rig.await_state("idle"));
+        rig
+    }
+
+    fn thread(&self) -> std::thread::ThreadId {
+        self.watcher.thread().id()
+    }
+
+    fn await_state(&mut self, want: &str) -> bool {
+        await_state(&self.server, &self.pane, &mut self.writer, want)
+    }
+
+    fn option(&self, name: &str) -> String {
+        self.server.option(&self.pane, name)
+    }
+
+    /// The fake's next screen (the working one, or the error one after it), whole.
+    fn next_screen(&self, screen: &str) {
+        signal(&self.agent_pid, "-USR1");
+        await_drawn(&self.server, &self.pane, screen);
+    }
+
+    /// The installed hook, run with Claude's payload for the overloaded turn; the mark it leaves.
+    fn hook_reports_the_error(&self) {
+        self.hook
+            .fail(&self.server, &self.paths, &self.pane, &overloaded_payload());
+        assert!(
+            self.option("@agent_error").ends_with(" server_error"),
+            "the hook left no mark: {:?}",
+            self.option("@agent_error")
+        );
+        assert_eq!(self.option("@agent_error_message"), OVERLOADED);
+    }
+
+    fn toasts(&self) -> Vec<String> {
+        lines_of(&self.recorded)
+    }
+
+    fn events(&self) -> Vec<String> {
+        lines_of(&self.events)
+    }
+
+    /// The one error toast, and the one `agent.error` event, of the turn.
+    fn expect_one_error_notice(&self) {
+        let want = format!("claude error \u{b7} one:0|{OVERLOADED}");
+        assert!(
+            poll_until(SETTLE, || !self.toasts().is_empty()),
+            "no toast for the error"
+        );
+        assert!(
+            poll_until(SETTLE, || self
+                .events()
+                .iter()
+                .any(|e| e == "agent.error error/working")),
+            "no agent.error: {:?}",
+            self.events()
+        );
+        wait_for_reads_to_settle(self.thread());
+        assert_eq!(self.toasts(), vec![want]);
+        let errors = self
+            .events()
+            .iter()
+            .filter(|e| e.starts_with("agent.error"))
+            .count();
+        assert_eq!(errors, 1, "{:?}", self.events());
+        assert!(
+            !self.events().iter().any(|e| e.starts_with("agent.done")),
+            "{:?}",
+            self.events()
+        );
+    }
+
+    fn finish(self) {
+        let ErrorRig {
+            writer,
+            watcher,
+            tmp,
+            ..
+        } = self;
+        drop(writer);
+        assert!(poll_until(SETTLE, || watcher.is_finished()));
+        watcher.join().unwrap().unwrap();
+        drop(tmp);
+    }
+}
+
+fn lines_of(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A Claude turn that ends on an API error, the whole way: the error line and the prompt on the
+/// screen, Claude's StopFailure hook as taw installs it, then `error` on the pane, one toast saying
+/// so with the first line of Claude's message, and one `agent.error`. The next turn the user types
+/// takes it off: `working`, both error options gone, and no second toast.
+#[test]
+fn a_claude_turn_that_ends_on_an_api_error_shows_error_once_until_the_next_turn() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let mut rig = ErrorRig::start(tempfile::tempdir().unwrap());
+
+    rig.next_screen("claude-2.1.227-working.txt");
+    assert!(rig.await_state("working"));
+    rig.next_screen("claude-2.1.316-api-error.txt");
+    rig.hook_reports_the_error();
+    assert!(
+        rig.await_state("error"),
+        "left {}",
+        rig.option("@agent_state")
+    );
+    rig.expect_one_error_notice();
+
+    // The user types the next prompt, and the spinner comes up.
+    rig.server
+        .0
+        .run_ok(&["send-keys", "-t", &rig.pane, "try again", "Enter"])
+        .unwrap();
+    rig.next_screen("claude-2.1.227-working.txt");
+    assert!(rig.await_state("working"));
+    assert!(
+        poll_until(SETTLE, || rig
+            .events()
+            .iter()
+            .any(|e| e == "agent.working working/error")),
+        "{:?}",
+        rig.events()
+    );
+    assert_eq!(rig.option("@agent_error"), "");
+    assert_eq!(rig.option("@agent_error_message"), "");
+    wait_for_reads_to_settle(rig.thread());
+    assert_eq!(rig.toasts().len(), 1, "{:?}", rig.toasts());
+    rig.finish();
+}
+
+/// The StopFailure hook lands while the spinner still shows (Claude runs it as the turn ends, and
+/// may not have redrawn yet): reads of the spinner keep `working`, with no toast, and the read of
+/// the prompt after it is the error, noticed once.
+#[test]
+fn a_claude_error_hook_that_lands_under_the_spinner_shows_error_at_the_prompt() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let mut rig = ErrorRig::start(tempfile::tempdir().unwrap());
+
+    rig.next_screen("claude-2.1.227-working.txt");
+    assert!(rig.await_state("working"));
+    rig.hook_reports_the_error();
+    let thread = rig.thread();
+    read_twice_more(&mut rig.writer, thread);
+    wait_for_reads_to_settle(rig.thread());
+    assert_eq!(rig.option("@agent_state"), "working");
+    assert!(rig.option("@agent_error").ends_with(" server_error"));
+    assert_eq!(rig.toasts(), Vec::<String>::new());
+
+    rig.next_screen("claude-2.1.316-api-error.txt");
+    assert!(
+        rig.await_state("error"),
+        "left {}",
+        rig.option("@agent_state")
+    );
+    rig.expect_one_error_notice();
+    rig.finish();
 }
 
 /// Runs `sleep` in the pane, in front of its shell: a program that names no agent and is no shell.

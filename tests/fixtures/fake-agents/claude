@@ -3,6 +3,9 @@
 # Renders: idle screen → (on SIGUSR1) working screen → (on SIGUSR2) permission prompt → (SIGUSR1 again) idle.
 # On SIGALRM: six 250 ms blank frames, each followed by 420 ms of the current screen — a
 # turn's redraws caught half-way; the title stays put, so under `✻` a blank matches no rule.
+# With FAKE_CLAUDE_ERROR set (`tmux new-session -e`), a turn ends on Claude 2.1.316's API error
+# line above the idle prompt instead (the turn a StopFailure hook reports); the first screen is
+# the plain idle one all the same.
 # Emits OSC 2 titles like the real thing. Never exits until SIGTERM.
 # A test can change the screens, each a file under ../screens or an absolute path:
 #   FAKE_CLAUDE_WORKING   the working screens, separated by spaces; with more than one, the
@@ -31,6 +34,7 @@ render() {
       fi ;;
     working) title "✻ fake task";  frame=0; draw "${working_screens[0]}" ;;
     blocked) title "✳ fake task";  draw claude-permission.txt ;;
+    failed)  title "✳ fake task";  draw claude-2.1.316-api-error.txt ;;
   esac
 }
 tick() {
@@ -38,7 +42,8 @@ tick() {
   frame=$((frame + 1))
   draw_over "${working_screens[$frame]}"
 }
-trap 'if [ "$state" = idle ]; then state=working; else state=idle; turns=$((turns + 1)); fi; render' USR1
+ended() { if [ -n "${FAKE_CLAUDE_ERROR:-}" ]; then echo failed; else echo idle; fi; }
+trap 'case "$state" in idle | failed) state=working ;; *) state=$(ended); turns=$((turns + 1)) ;; esac; render' USR1
 trap 'state=blocked; render' USR2
 trap 'for _ in 1 2 3 4 5 6; do printf "\033[2J\033[H"; sleep 0.25; render; sleep 0.42; done' ALRM
 trap 'exit 0' TERM INT

@@ -1,0 +1,7 @@
+⏺ I'll run the tests first.
+  ⎿  API Error: Repeated 529 Overloaded errors. The API is at capacity
+     — this is usually temporary. Try again in a moment.
+──────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────
+  ? for shortcuts

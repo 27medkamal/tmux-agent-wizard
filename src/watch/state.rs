@@ -2154,23 +2154,20 @@ fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> 
 /// the user's last message are read, and not the lines that wrap it (`❯ fix the parser`,
 /// drawn in the first column, with its wrapped words indented under it), so a turn
 /// interrupted before the agent said anything has nothing to say rather than the user's
-/// words, even when the message is taller than the screen.
+/// words, even when the message is taller than the screen. A final reply taller than the
+/// screen still gives its last line.
 fn last_said_line(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     // The user's message runs to the next line drawn in the first column: Claude indents
     // the words that wrap it and the `⎿  Interrupted` row under it, and starts each line of
-    // its own (a reply, a tool call, a spinner) in the first column. With no user line on
-    // screen (a message taller than the screen has scrolled its `❯` line off), the
-    // indented lines at the top are still the rest of a block whose first line is gone, so
-    // the body comes only from a block whose first line is on screen.
-    let after_the_user = lines
-        .iter()
-        .rposition(|line| is_user_message_line(line))
-        .map_or(0, |user| user + 1);
-    let start = lines[after_the_user..]
-        .iter()
-        .position(|line| starts_in_the_first_column(line))
-        .map_or(lines.len(), |next| after_the_user + next);
+    // its own (a reply, a tool call, a spinner) in the first column.
+    let start = match lines.iter().rposition(|line| is_user_message_line(line)) {
+        Some(user) => lines[user + 1..]
+            .iter()
+            .position(|line| starts_in_the_first_column(line))
+            .map_or(lines.len(), |next| user + 1 + next),
+        None => start_with_no_user_line(&lines),
+    };
     let below = &lines[start..];
     let headers = tool_header_lines(below);
     below.iter().zip(headers).rev().find_map(|(raw, header)| {
@@ -2182,6 +2179,41 @@ fn last_said_line(text: &str) -> Option<String> {
             && !is_folded_output_line(line);
         said.then(|| line.to_string())
     })
+}
+
+/// Where [`last_said_line`] reads from when no user line is on screen. The indented lines
+/// at the top are then the rest of a block whose head (its bullet line, or the user's `❯`
+/// line) has scrolled off. When a block with its head on screen follows them, the body
+/// comes from there on. When none does (only Claude's interface, such as `✻ Worked for
+/// 4m 12s`, is under them), they are the block nearest the box: Claude's own final reply,
+/// taller than the screen, whose last line is the body, unless an `⎿  Interrupted` row
+/// directly follows them, as it does a message of the user's interrupted before any reply,
+/// which gives no body.
+fn start_with_no_user_line(lines: &[&str]) -> usize {
+    let first = lines
+        .iter()
+        .position(|line| starts_in_the_first_column(line))
+        .unwrap_or(lines.len());
+    let headed = lines[first..].iter().any(|line| {
+        starts_in_the_first_column(line) && !is_interface_line(line.trim()) && !is_chrome_line(line)
+    });
+    let interrupted = lines[..first]
+        .iter()
+        .rfind(|line| !line.trim().is_empty())
+        .is_some_and(|line| is_interrupted_row(line));
+    match (headed, interrupted) {
+        (true, _) => first,
+        (false, true) => lines.len(),
+        (false, false) => 0,
+    }
+}
+
+/// True for the row Claude draws under a turn the user interrupted:
+/// `  ⎿  Interrupted · What should Claude do instead?`.
+fn is_interrupted_row(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix('\u{23bf}')
+        .is_some_and(|rest| rest.trim_start().starts_with("Interrupted"))
 }
 
 /// True for a line that starts in the first column with something other than a blank.
@@ -7397,6 +7429,38 @@ mod tests {
         assert_eq!(
             done_detail_of(&screen_with_an_empty_box(&answered)),
             "\u{23fa} Stopped before the suite."
+        );
+    }
+
+    #[test]
+    fn a_done_detail_is_the_last_line_of_a_final_reply_taller_than_the_screen() {
+        // Claude's last reply is so long that its bullet line has scrolled off: only its
+        // indented lines are left above the box, and its last line is the body.
+        let tail = "  - The lexer now returns spans.\n  - The parser keeps its error path.\n\n  All 412 tests pass.";
+        for transcript in [
+            format!("{tail}\n\n\u{273b} Worked for 4m 12s"),
+            tail.to_string(),
+        ] {
+            assert_eq!(
+                done_detail_of(&screen_with_an_empty_box(&transcript)),
+                "All 412 tests pass.",
+                "{transcript}"
+            );
+        }
+        let code = "  The change, in short:\n\n      fn parse(input: &str) -> Ast {\n          Parser::new(input).run()\n      }\n\n  The parser change is in.";
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(code)),
+            "The parser change is in."
+        );
+        // The user's own message taller than the screen, interrupted before any reply: its
+        // words are not the body, however many of them are left on screen.
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        let message = "  the lexer and the parser, and keep the error path as it is, then run\n  the benchmarks against the last release and the whole suite.";
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(&format!(
+                "{message}\n{interrupted}"
+            ))),
+            ""
         );
     }
 

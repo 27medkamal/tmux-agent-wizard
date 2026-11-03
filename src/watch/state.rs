@@ -1240,7 +1240,11 @@ fn arbitrate(
         from: o.prev.state,
         to,
         rule,
-        detail: detail(&evaluation, &snapshot, title),
+        detail: if to == AgentState::Error {
+            error_detail(o)
+        } else {
+            detail(&evaluation, &snapshot, title)
+        },
         seen: o.foreground(),
         ready,
     }
@@ -1583,7 +1587,11 @@ fn reported_change(
         to,
         reported: record,
         replaced,
-        detail: o.title.trim().to_string(),
+        detail: if to == AgentState::Error {
+            error_detail(o)
+        } else {
+            o.title.trim().to_string()
+        },
         // A released `done` that is still at rest is marked seen, as looking at it would have.
         seen: o.foreground() || (released && to == AgentState::Idle),
         ready,
@@ -1978,12 +1986,14 @@ pub fn marked_seen(record: &AgentRecord) -> Option<AgentRecord> {
 }
 
 /// Which notification class a transition earns, if any: arriving at `blocked` is a
-/// request for the user, and a completion — `idle`/`done` after `working` or `blocked`,
-/// herdr's `is_background_completion_transition` (`src/app/actions.rs`, master
-/// `0d5d6f1`) — is work finishing.
+/// request for the user, arriving at `error` is an error that waits on the user, and a
+/// completion (`idle`/`done` after `working` or `blocked`, herdr's
+/// `is_background_completion_transition`, `src/app/actions.rs`, master `0d5d6f1`) is work
+/// finishing.
 pub fn notification_class(from: Option<AgentState>, to: AgentState) -> Option<Class> {
     match (from, to) {
         (_, AgentState::Blocked) => Some(Class::Request),
+        (_, AgentState::Error) => Some(Class::Error),
         (Some(AgentState::Working | AgentState::Blocked), AgentState::Idle | AgentState::Done) => {
             Some(Class::Done)
         }
@@ -2099,9 +2109,10 @@ impl Pending {
 /// Whether work finishing is news is decided when it finishes, as herdr decides it
 /// (`notification_toast_for_effective_state_change`, `src/app/actions.rs`): a completion
 /// the user watched earns no done notification, whatever they do while its delay runs —
-/// leaving straight after does not make it news. A request is still gated only when its
-/// delay is up. An agent that exits mid-turn is a completion like any other (herdr writes
-/// its idle "so notifications ... observe completion"), and its notice outlives the clear.
+/// leaving straight after does not make it news. A request, and an error, is still gated
+/// only when its delay is up: it waits on the user until they act on it. An agent that
+/// exits mid-turn is a completion like any other (herdr writes its idle "so notifications
+/// ... observe completion"), and its notice outlives the clear.
 pub fn notice(
     from: Option<AgentState>,
     to: AgentState,
@@ -2498,6 +2509,14 @@ fn is_summary_words(text: &str) -> bool {
             && word.chars().all(char::is_alphabetic)
             && time.starts_with(|c: char| c.is_ascii_digit())
     })
+}
+
+/// The notification body for a transition into `error`, the one place it is made: the pane
+/// title, which is what the blocked class shows when its rule has no text of its own. The
+/// error record (`@agent_error_message`) is not kept yet; once it is, its first line goes
+/// here ahead of the title, so the toast says what went wrong.
+fn error_detail(o: &Observed) -> String {
+    o.title.trim().to_string()
 }
 
 /// True for a line that is only an input caret or box and rule glyphs (and spaces): the
@@ -3981,6 +4000,30 @@ mod tests {
             );
             assert_eq!(arb.taken(), Taken::left(state, Some("kimi")), "{state}");
         }
+    }
+
+    #[test]
+    fn a_reported_error_is_detailed_with_the_pane_title_and_noticed_while_looked_at() {
+        let (mut arb, base) = watching(AgentState::Working);
+        let error = reported_pane(AgentState::Error, false, true);
+        let decision = read(&mut arb, base, 300, &error);
+        assert_eq!(
+            decision,
+            reported(
+                Some(AgentState::Working),
+                AgentState::Error,
+                AgentState::Error,
+                true
+            )
+        );
+        assert_eq!(
+            update(&error.prev, &decision).notice,
+            Some(Notice {
+                class: Class::Error,
+                state: AgentState::Error,
+                exit: false,
+            })
+        );
     }
 
     #[test]
@@ -6631,6 +6674,57 @@ mod tests {
                 "a transition to unknown must not toast (from {from:?})"
             );
         }
+    }
+
+    #[test]
+    fn a_transition_into_error_earns_an_error_notice_whoever_is_looking() {
+        use AgentState::*;
+        let error = Some(Notice {
+            class: Class::Error,
+            state: Error,
+            exit: false,
+        });
+        for from in [Some(Working), Some(Idle), Some(Done), Some(Blocked), None] {
+            assert_eq!(
+                notification_class(from, Error),
+                Some(Class::Error),
+                "{from:?}"
+            );
+            assert_eq!(notice(from, Error, false, None), error, "{from:?}");
+            // Not gated by `seen` at the transition, as a request is not: only when its delay is up.
+            assert_eq!(notice(from, Error, true, None), error, "{from:?} looked at");
+        }
+    }
+
+    #[test]
+    fn an_error_notice_is_due_only_while_the_pane_holds_error_and_a_done_before_it_is_dropped() {
+        let earned = Earned {
+            kind: Some("claude".to_string()),
+            ..Earned::default()
+        };
+        let pending = |class: Class, state: AgentState| Pending {
+            notice: Notice {
+                class,
+                state,
+                exit: false,
+            },
+            earned: earned.clone(),
+        };
+        let error = pending(Class::Error, AgentState::Error);
+        assert!(error.due(Some("error"), &earned, || false));
+        for moved_on in [
+            Some("working"),
+            Some("idle"),
+            Some("blocked"),
+            Some("done"),
+            None,
+        ] {
+            assert!(!error.due(moved_on, &earned, || false), "{moved_on:?}");
+        }
+        // A done queued before the error: the pane no longer holds done when its delay is up.
+        let done = pending(Class::Done, AgentState::Done);
+        assert!(done.due(Some("done"), &earned, || false));
+        assert!(!done.due(Some("error"), &earned, || false));
     }
 
     #[test]

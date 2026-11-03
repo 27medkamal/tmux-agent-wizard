@@ -80,6 +80,7 @@ pub enum KindArg {
     Request,
     #[default]
     Done,
+    Error,
 }
 
 impl KindArg {
@@ -87,6 +88,7 @@ impl KindArg {
         match self {
             KindArg::Request => Class::Request,
             KindArg::Done => Class::Done,
+            KindArg::Error => Class::Error,
         }
     }
 }
@@ -314,6 +316,14 @@ mod tests {
         assert_eq!(SoundArg::Request.class(), Class::Request);
         assert_eq!(SoundArg::Done.class(), Class::Done);
         assert_eq!(SoundArg::None.class(), Class::Done);
+    }
+
+    #[test]
+    fn a_forwarded_error_toast_is_shown_as_an_error() {
+        assert_eq!(
+            KindArg::from_str("error", false).map(KindArg::class),
+            Ok(Class::Error)
+        );
     }
 
     use crate::cli::test_support::{Stub, calls, stub_ctx, stub_tmux};

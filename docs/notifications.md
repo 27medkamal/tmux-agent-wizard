@@ -27,7 +27,8 @@ screen has no last part. When the agent's state was read from its window title (
     the next one. With nothing waiting it goes to the next agent of any kind. It is the same rule
     as `Tab` in the popup (see [Next up](#next-up)).
 
-Fires on two transitions: **request**: an agent just became `blocked`; **done**:
+Fires on three transitions: **request**: an agent just became `blocked`; **error**:
+an agent just became `error` (it hit an error and waits on you); **done**:
 `working` or `blocked` to `idle`/`done`. Only for *background* panes (the pane's
 window isn't the active window of any attached client). The first `idle` of an agent
 that has just started (by you, `taw agent start` or a session restore), or that has
@@ -46,9 +47,15 @@ After the transition the watcher waits, then re-reads `@agent_state`, the agent 
 its session, and the background gate, and only notifies if what triggered it is still
 true.
 
+An **error** is held to what a request is: it is not dropped because you were looking
+when it happened, only if you are looking when its delay is up or the agent has left
+`error` by then, and it plays the request sound. Its toast reads `✗ error` in red
+(never the blocked yellow), titled like the others, for example `claude error · main:2`.
+A **done** toast still waiting when the agent goes into `error` is dropped.
+
 | Key | Default | Waits before |
 |---|---|---|
-| `[ui.toast] delay_seconds` | `1` | a **request** toast |
+| `[ui.toast] delay_seconds` | `1` | a **request** or **error** toast |
 | `[ui.toast] done_delay_seconds` | `5` | a **done** toast |
 
 The two are separate because they are answering different questions. A blocked agent
@@ -80,7 +87,8 @@ Sounds (`[ui.sound]`) follow the same background-only gating, independent of
 `delivery` (even `off` still plays a sound if one is configured; herdr mutes the
 pop-up, not the sound). `afplay` on macOS, `paplay` falling back to `aplay` on
 Linux. No sound files ship with this project: set `path`/`done_path`/
-`request_path` (relative to your `config.toml`'s own directory) to enable audio.
+`request_path` (relative to your `config.toml`'s own directory) to enable audio;
+`request_path` plays for a request and for an error.
 `droid` is muted by default; override per-agent under `[ui.sound.agents]`.
 
 ## Next up
@@ -124,10 +132,10 @@ the app, the terminal or the OS of the machine you are on. What taw has is a hoo
 whenever it shows a toast, and a command that sends a message is all a phone needs.
 `[hooks] notification` runs at the moment a toast would, told the toast's words in
 `TAW_MESSAGE` (for example `claude blocked · api:2 · needs input`) and whether it is a
-`request` (an agent needs you) or a `done` in `TAW_KIND`. It runs for `taw notification
+`request` (an agent needs you), an `error` (an agent hit an error) or a `done` in `TAW_KIND`. It runs for `taw notification
 show` too.
 
-It fires only when a toast would: after the same delay (`delay_seconds` for a request,
+It fires only when a toast would: after the same delay (`delay_seconds` for a request or an error,
 `done_delay_seconds` for a done), and not for a pane you are looking at or a finish you
 watched. So you are not pinged for what you are already looking at, and you are pinged for
 the request that has waited a second while you were away. It runs whatever
@@ -168,15 +176,15 @@ with `notification = "~/bin/push-pushover"`.
 exec alert "taw: $TAW_MESSAGE"
 ```
 
-`TAW_KIND` tells a request from a done, so a script can be louder for one. With ntfy, high
-priority for a request and the default for a finish:
+`TAW_KIND` tells a request or an error from a done, so a script can be louder for them. With
+ntfy, high priority for a request or an error and the default for a finish:
 
 ```sh
 #!/bin/sh
 # ~/bin/push-ntfy
 : "${NTFY_TOPIC:?set NTFY_TOPIC}"
 priority=default
-[ "$TAW_KIND" = request ] && priority=high
+case "$TAW_KIND" in request | error) priority=high ;; esac
 printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC" |
   curl -fsS -K - -H "Priority: $priority" --data-raw "$TAW_MESSAGE"
 ```

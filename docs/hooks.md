@@ -65,7 +65,7 @@ pane; they are hooks only, as the `agent.*` events are.
 | `agent.done` | an agent finishes while you are not looking |
 | `sandbox.started` | a pane's agent is seen running in a container, the moment its marker appears |
 | `sandbox.stopped` | the container has left the pane, the moment its marker goes |
-| `notification` | taw shows a toast: a request or a done, after its delay, and only while you are not looking at that pane |
+| `notification` | taw shows a toast: a request, an error or a done, after its delay, and only while you are not looking at that pane |
 
 `pane.agent_status_changed` and the four `agent.*` events share their moments: a change
 into `blocked`, `working`, `idle` or `done` fires the status event and the agent event for
@@ -130,7 +130,7 @@ no `TAW_SESSION`.
 | `TAW_PREVIOUS_STATE` | the state it was in before, on a state change |
 | `TAW_TITLE` | the title of what the event is about: a pane's title (Claude Code writes its task there), else a window's or a session's name |
 | `TAW_MESSAGE` | on `notification`, the toast's words on one plain line |
-| `TAW_KIND` | on `notification`, `request` (an agent needs you) or `done` |
+| `TAW_KIND` | on `notification`, `request` (an agent needs you), `error` (an agent hit an error) or `done` |
 | `TAW_TARGET` | on `pre_close`, what is being closed: `session`, `window` or `pane` |
 | `TAW_SANDBOX` | the sandbox profile taw started the pane's agent through, on every event about a pane in a sandbox; empty when taw only recognised the container, and outside one |
 | `TAW_RUNTIME` | the container runtime the pane's agent runs under (`docker`, `podman`, `container`, `nerdctl` or `sbx`), on every event about a pane in a sandbox; empty outside one |

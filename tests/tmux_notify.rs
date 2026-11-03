@@ -493,14 +493,15 @@ fn env_lines(out: &std::path::Path) -> Vec<String> {
 }
 
 /// `announce` is `deliver` and then the `[hooks] notification` commands, so a hook is run
-/// wherever a toast is shown, told the toast's own text, whether it is a request or a done,
-/// and which pane it is about. The hook is a delivery of its own: `[ui.toast] delivery =
+/// wherever a toast is shown, told the toast's own text, whether it is a request, an error or
+/// a done, and which pane it is about. The hook is a delivery of its own: `[ui.toast] delivery =
 /// "off"` mutes the pop-up and, as it does for sounds, leaves the hook alone.
 #[test]
 fn announce_runs_the_notification_hook_with_the_toasts_text_and_its_pane_even_with_delivery_off() {
     for (class, kind, state, word) in [
         (Class::Request, "request", "blocked", "blocked"),
         (Class::Done, "done", "done", "done"),
+        (Class::Error, "error", "error", "error"),
     ] {
         let s = Server::start();
         let p = s.0.list_panes().unwrap().remove(0);

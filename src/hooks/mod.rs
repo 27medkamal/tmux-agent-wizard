@@ -161,6 +161,7 @@ pub fn notification_from(ctx: &PluginCtx, n: &Notification, machine: Option<&str
                 match n.class {
                     notify::Class::Request => "blocked",
                     notify::Class::Done => "done",
+                    notify::Class::Error => "error",
                 },
                 |state| state.as_str(),
             );

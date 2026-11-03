@@ -749,7 +749,7 @@ fn the_phone_scripts_keep_their_secrets_off_curls_command_line() {
     );
 
     let ntfy = fenced_block(&phone, "# ~/bin/push-ntfy");
-    for (kind, priority) in [("request", "high"), ("done", "default")] {
+    for (kind, priority) in [("request", "high"), ("error", "high"), ("done", "default")] {
         let ran = run_with_a_recording_curl(
             &ntfy,
             &[

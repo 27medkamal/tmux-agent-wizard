@@ -160,7 +160,7 @@ pub const EVENTS: &[Event] = &[
     },
     Event {
         name: NOTIFICATION,
-        when: "taw shows a toast: a request or a done, after its delay, and only while you are not looking at that pane",
+        when: "taw shows a toast: a request, an error or a done, after its delay, and only while you are not looking at that pane",
         going_away: false,
     },
 ];

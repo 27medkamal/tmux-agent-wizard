@@ -2891,12 +2891,12 @@ impl Observation {
 /// How long to wait before delivering a notification of `class`, from the live
 /// `[ui.toast]` config: `Done` gets its own, longer `done_delay_seconds` so a Claude
 /// turn that only pauses briefly on its way to actually finishing does not read as
-/// "done" and toast early; `Request` keeps using `delay_seconds`. Falls back to one
+/// "done" and toast early; `Request` and `Error` keep using `delay_seconds`. Falls back to one
 /// second on an out-of-range value that fails to convert (config validation is
 /// expected to have already rejected those; see `check_toast`).
 fn delay_for(class: notify::Class, toast: &crate::config::Toast) -> Duration {
     let seconds = match class {
-        notify::Class::Request => toast.delay_seconds,
+        notify::Class::Request | notify::Class::Error => toast.delay_seconds,
         notify::Class::Done => toast.done_delay_seconds,
     };
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(1))
@@ -3811,6 +3811,19 @@ mod tests {
         assert_eq!(
             delay_for(notify::Class::Done, &toast),
             Duration::from_secs(7)
+        );
+    }
+
+    #[test]
+    fn an_error_waits_the_request_delay() {
+        let toast = crate::config::Toast {
+            delay_seconds: 2.0,
+            done_delay_seconds: 7.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            delay_for(notify::Class::Error, &toast),
+            Duration::from_secs(2)
         );
     }
 

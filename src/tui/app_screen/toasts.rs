@@ -266,6 +266,7 @@ fn forward_words(f: &Forwarded, delivery: ToastDelivery) -> Vec<String> {
             match f.class {
                 Class::Request => "--kind=request",
                 Class::Done => "--kind=done",
+                Class::Error => "--kind=error",
             }
             .to_string(),
         );
@@ -295,10 +296,10 @@ fn forwarded(word: &str, toast: &Toast) -> Forwarded {
 }
 
 fn class_of(kind: &str) -> Class {
-    if kind == "request" {
-        Class::Request
-    } else {
-        Class::Done
+    match kind {
+        "request" => Class::Request,
+        "error" => Class::Error,
+        _ => Class::Done,
     }
 }
 
@@ -336,7 +337,7 @@ fn notification_of(toast: &Toast) -> Notification {
         body: toast.body.clone(),
         pane_id: Some(toast.pane.clone()).filter(|pane| !pane.is_empty()),
         sound: match class {
-            Class::Request => SoundChoice::Request,
+            Class::Request | Class::Error => SoundChoice::Request,
             Class::Done => SoundChoice::Done,
         },
         agent: NotifiedAgent {
@@ -856,6 +857,21 @@ mod tests {
                 "{place:?}"
             );
         }
+    }
+
+    /// Another machine's error toast stays an error here: forwarded with `--kind=error`, sounded as a
+    /// request is.
+    #[test]
+    fn a_machines_error_toast_is_forwarded_and_sounded_as_an_error() {
+        let toast = Toast {
+            kind: "error".into(),
+            ..toast_of("claude", "API Error: 529")
+        };
+        let n = notification_of(&toast);
+        assert_eq!(n.class, Class::Error);
+        assert_eq!(n.sound, SoundChoice::Request);
+        let words = forward_words(&forwarded("studio", &toast), ToastDelivery::Herdr);
+        assert!(words.contains(&"--kind=error".to_string()), "{words:?}");
     }
 
     /// The sound is told of no pane for another machine's toast (its pane id is that machine's), and of the

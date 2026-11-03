@@ -15,8 +15,9 @@ pub(super) const MAX_DETAIL_CHARS: usize = 60;
 /// ```
 ///
 /// for [`Class::Request`], and the same shape with `#[fg=green,bold]✓ done#[default]`
-/// for [`Class::Done`]. `detail` has control characters (`0x00`-`0x1F`, `0x7F`)
-/// stripped, is then truncated to 60 characters (appending `…` when cut), and only then
+/// for [`Class::Done`] and `#[fg=red,bold]✗ error#[default]` for [`Class::Error`] (red,
+/// never the blocked yellow, so an error never reads as blocked). `detail` has control
+/// characters (`0x00`-`0x1F`, `0x7F`) stripped, is then truncated to 60 characters (appending `…` when cut), and only then
 /// tmux-escaped (see [`escape_format`]) — escaping happens last so truncation can never
 /// split an escaped pair in two. `kind_or_name`, `location` and `key_hint` are *not*
 /// truncated, but every one of them — like `detail` — is passed through
@@ -44,6 +45,7 @@ pub fn format_message(
     let (style, icon, label) = match class {
         Class::Request => ("fg=yellow,bold", "\u{23f8}", "blocked"),
         Class::Done => ("fg=green,bold", "\u{2713}", "done"),
+        Class::Error => ("fg=red,bold", "\u{2717}", "error"),
     };
     // Every interpolated field goes through `escape_format` — the only text this
     // function does *not* escape is the literal style tokens it writes itself
@@ -158,6 +160,16 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("#[default]"));
+    }
+
+    #[test]
+    fn error_message_contains_the_red_cross_and_the_word_error() {
+        let text = format_message(Class::Error, "claude", "main:2", "API Error: 529", "O");
+        assert!(
+            text.starts_with("#[fg=red,bold]\u{2717} error#[default] claude \u{b7} main:2"),
+            "{text}"
+        );
+        assert!(text.contains("\u{b7} API Error: 529"), "{text}");
     }
 
     #[test]
@@ -362,7 +374,7 @@ mod tests {
             format_plain_message("Build finished", "3 warnings"),
             format_plain_message("Heads up", ""),
         ];
-        for class in [Class::Request, Class::Done] {
+        for class in [Class::Request, Class::Done, Class::Error] {
             toasts.push(format_message(
                 class,
                 "claude",

@@ -14,11 +14,14 @@ use crate::tmux::Tmux;
 
 /// Which edge of an agent's lifecycle a [`Notification`] reports: `Request` — the
 /// agent just transitioned *into* `blocked` (it wants the user's attention); `Done` —
-/// it completed, `idle`/`done` after `working` or `blocked`.
+/// it completed, `idle`/`done` after `working` or `blocked`; and `Error`, which says it just
+/// transitioned into `error` (it hit an error and waits on the user), delivered and
+/// sounded as a request is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
     Request,
     Done,
+    Error,
 }
 
 /// Which sound (if any) should accompany a delivered [`Notification`]; see
@@ -198,9 +201,11 @@ fn non_empty(s: &str) -> Option<String> {
 /// Builds the [`Notification`] for a state transition of `agent`. `title`/`body` are the
 /// plain text `terminal`/`system` delivery show verbatim: title is `"<kind-or-name>
 /// blocked · <session_name>:<window_index>"` for [`Class::Request`], `"<kind-or-name>
-/// done · …"` for [`Class::Done`], with `agent.label` as the kind-or-name; body is
-/// `detail` unchanged. `sound` is [`SoundChoice::Request`]/[`SoundChoice::Done`] to match
-/// `class`. `pane_id` becomes `None` when empty (no agent pane behind this notification).
+/// done · …"` for [`Class::Done`] and `"<kind-or-name> error · …"` for [`Class::Error`],
+/// with `agent.label` as the kind-or-name; body is `detail` unchanged. `sound` is
+/// [`SoundChoice::Done`] for a done and [`SoundChoice::Request`] for the other two, which
+/// both wait on the user. `pane_id` becomes `None` when empty (no agent pane behind this
+/// notification).
 ///
 /// `notification_key` is accepted for symmetry with `tmux_message::format_message`'s
 /// inputs, all of which this function otherwise has cleanly in hand — but the `herdr`
@@ -228,6 +233,7 @@ pub fn for_transition(
     let word = match class {
         Class::Request => "blocked",
         Class::Done => "done",
+        Class::Error => "error",
     };
     let title = format!(
         "{} {word} \u{b7} {session_name}:{window_index}",
@@ -239,7 +245,7 @@ pub fn for_transition(
         body: detail.to_string(),
         pane_id: non_empty(pane_id),
         sound: match class {
-            Class::Request => SoundChoice::Request,
+            Class::Request | Class::Error => SoundChoice::Request,
             Class::Done => SoundChoice::Done,
         },
         agent: agent.clone(),
@@ -497,11 +503,12 @@ pub(crate) fn play_sound(t: &Tmux, cfg: &Config, paths: &Paths, n: &Notification
 }
 
 /// The word a notification of `class` goes by in a hook's `TAW_KIND`: `request` for an agent
-/// that wants you, `done` for one that finished.
+/// that wants you, `done` for one that finished, `error` for one that hit an error.
 pub fn kind_word(class: Class) -> &'static str {
     match class {
         Class::Request => "request",
         Class::Done => "done",
+        Class::Error => "error",
     }
 }
 
@@ -832,6 +839,23 @@ mod tests {
     }
 
     #[test]
+    fn an_error_notification_is_titled_error_and_sounds_the_request_sound() {
+        let n = for_transition(
+            &agent("claude"),
+            "main",
+            2,
+            Class::Error,
+            "API Error: 529 overloaded",
+            "%7",
+            "O",
+        );
+        assert_eq!(n.class, Class::Error);
+        assert_eq!(n.title, "claude error \u{b7} main:2");
+        assert_eq!(n.body, "API Error: 529 overloaded");
+        assert_eq!(n.sound, SoundChoice::Request);
+    }
+
+    #[test]
     fn for_transition_treats_an_empty_pane_id_as_none() {
         let n = for_transition(&agent("claude"), "main", 0, Class::Done, "d", "", "O");
         assert_eq!(n.pane_id, None);
@@ -884,6 +908,11 @@ mod tests {
     fn a_notification_is_a_request_or_a_done_to_a_hook() {
         assert_eq!(kind_word(Class::Request), "request");
         assert_eq!(kind_word(Class::Done), "done");
+    }
+
+    #[test]
+    fn an_error_notification_is_an_error_to_a_hook() {
+        assert_eq!(kind_word(Class::Error), "error");
     }
 
     fn about(pane: Option<&str>, title: &str, body: &str) -> Notification {

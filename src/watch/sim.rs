@@ -2069,6 +2069,77 @@ mod tests {
     }
 
     #[test]
+    fn an_error_reported_behind_your_back_is_toasted_after_the_request_delay() {
+        let mut sim = Sim::anchored(
+            hooked_idle(),
+            BACKGROUND,
+            reports(vec![report(50, Working), report(1150, Error)]),
+        )
+        .with_toast_delays(1.0, 5.0);
+        sim.run_until(7000);
+        assert_eq!(
+            sim.events,
+            [
+                (300, Some(Idle), Some(Working)),
+                (1200, Some(Working), Some(Error))
+            ]
+        );
+        assert_eq!(sim.toasts, [(2200, Class::Error)]);
+        assert_eq!(sim.notification_hooks, [(2200, "error")]);
+    }
+
+    #[test]
+    fn an_error_seen_as_it_happens_is_toasted_once_nobody_looks_when_its_delay_is_up() {
+        // Not gated by `seen` at the transition, as a done would be: the user looks away within the
+        // delay, and the error is delivered.
+        let mut away = Sim::anchored(
+            hooked_idle(),
+            FOREGROUND,
+            reports(vec![report(1150, Error)]),
+        )
+        .with_toast_delays(1.0, 5.0);
+        away.run_until(1500);
+        assert_eq!(away.record().state, Some(Error));
+        away.blur();
+        away.run_until(4000);
+        assert_eq!(away.toasts, [(2200, Class::Error)]);
+        // Still looking when the delay is up: nothing.
+        let mut still = Sim::anchored(
+            hooked_idle(),
+            FOREGROUND,
+            reports(vec![report(1150, Error)]),
+        )
+        .with_toast_delays(1.0, 5.0);
+        still.run_until(4000);
+        assert_eq!(still.record().state, Some(Error));
+        assert!(still.toasts.is_empty(), "{:?}", still.toasts);
+        assert!(still.notification_hooks.is_empty());
+    }
+
+    #[test]
+    fn a_done_waiting_out_its_delay_is_dropped_once_the_agent_is_in_error() {
+        let mut sim = Sim::anchored(
+            hooked_idle(),
+            BACKGROUND,
+            reports(vec![
+                report(50, Working),
+                report(1150, Idle),
+                report(3000, Error),
+            ]),
+        )
+        .with_toast_delays(1.0, 5.0);
+        sim.run_until(9000);
+        assert!(
+            sim.events.contains(&(1200, Some(Working), Some(Done))),
+            "{:?}",
+            sim.events
+        );
+        assert_eq!(sim.record().state, Some(Error));
+        let classes: Vec<Class> = sim.toasts.iter().map(|(_, class)| *class).collect();
+        assert_eq!(classes, [Class::Error], "{:?}", sim.toasts);
+    }
+
+    #[test]
     fn a_report_repeated_is_announced_once_and_an_idle_repeated_over_done_leaves_it_done() {
         // OpenCode reports `working` for each tool it runs, and `idle` from `session.status` and
         // again from `session.idle`. The watcher reads some of them and announces each change once;

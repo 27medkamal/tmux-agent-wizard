@@ -113,6 +113,10 @@ pub struct AgentRecord {
     /// [`crate::claude_flags::OPTION`] (a JSON list of words): what a save keeps and a restore types
     /// after `claude`. Empty for none, and for an option that holds anything else.
     pub claude_flags: Vec<String>,
+    /// From [`ERROR_OPTION`] and [`ERROR_MESSAGE_OPTION`]: the agent's last error, as its hook or
+    /// its own report recorded it. `None` when the pane holds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorMark>,
 }
 
 /// `#{...}` format strings for the fixed `@agent_*` pane options, in the exact column
@@ -141,6 +145,8 @@ pub const OPTION_FORMATS: &[&str] = &[
     "#{@agent_restore_error}",
     "#{@agent_restore_saved}",
     "#{@agent_claude_flags}",
+    "#{@agent_error}",
+    "#{@agent_error_message}",
 ];
 
 /// Builds an `AgentRecord` from `OPTION_FORMATS.len()` fields in that same order. tmux
@@ -175,6 +181,7 @@ pub fn parse_record(fields: &[&str]) -> AgentRecord {
         restore_error: get(19).map(str::to_string),
         restore_saved: get(20).map(str::to_string),
         claude_flags: get(21).map(crate::claude_flags::decode).unwrap_or_default(),
+        error: get(22).and_then(|mark| ErrorMark::parse(mark, get(23).unwrap_or_default())),
     }
 }
 
@@ -624,6 +631,85 @@ impl Final {
     }
 }
 
+/// `@agent_error`: the agent's last error, as `<unix_ms> <kind>` ([`ErrorMark`]), written by `taw pane
+/// report-error` (an agent's hook that saw the turn end on an error) and by `taw pane report-agent
+/// --state error`. It belongs to the agent, like the other `@agent_*` options, and goes with it.
+pub const ERROR_OPTION: &str = "@agent_error";
+
+/// `@agent_error_message`: the first line of what the agent said of its error, written with
+/// [`ERROR_OPTION`] ([`ErrorMark::message`]), empty when it said nothing.
+pub const ERROR_MESSAGE_OPTION: &str = "@agent_error_message";
+
+/// The two options of an agent's error record, which go together.
+pub const ERROR_OPTIONS: [&str; 2] = [ERROR_OPTION, ERROR_MESSAGE_OPTION];
+
+/// The kind an error is recorded with when the agent named none, or a word taw does not keep.
+pub const UNKNOWN_ERROR_KIND: &str = "unknown";
+
+/// The most bytes an error's kind holds: a longer one is recorded as [`UNKNOWN_ERROR_KIND`].
+const ERROR_KIND_BYTES: usize = 64;
+
+/// The most characters of an error's message that are kept (herdr's cut).
+pub const ERROR_MESSAGE_CHARS: usize = 200;
+
+/// The agent's last error ([`ERROR_OPTION`], [`ERROR_MESSAGE_OPTION`]): when it was recorded, in
+/// milliseconds since the epoch, the kind of error (a short word such as `rate_limit`), and the first
+/// line of what the agent said of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ErrorMark {
+    pub at_ms: u64,
+    pub kind: String,
+    pub message: String,
+}
+
+impl ErrorMark {
+    /// The mark of an error recorded at `at_ms`, of the kind `kind` ([`error_kind`]) and with the
+    /// message `message` ([`error_message`]).
+    pub fn new(at_ms: u64, kind: &str, message: Option<&str>) -> ErrorMark {
+        ErrorMark {
+            at_ms,
+            kind: error_kind(kind).to_string(),
+            message: error_message(message.unwrap_or_default()),
+        }
+    }
+
+    /// What the two options hold, read back: `None` when [`ERROR_OPTION`] holds nothing, or not a
+    /// time and a word. A kind taw would not have written reads as [`UNKNOWN_ERROR_KIND`], and the
+    /// message is cut as a written one is.
+    pub fn parse(mark: &str, message: &str) -> Option<ErrorMark> {
+        let (at, kind) = mark.trim().split_once(' ')?;
+        Some(ErrorMark::new(at.parse().ok()?, kind.trim(), Some(message)))
+    }
+
+    /// What [`ERROR_OPTION`] holds for this mark.
+    pub fn value(&self) -> String {
+        format!("{} {}", self.at_ms, self.kind)
+    }
+}
+
+/// The kind an error is kept under: `kind` when it is at most [`ERROR_KIND_BYTES`] bytes of `a` to
+/// `z`, digits and `_`, and [`UNKNOWN_ERROR_KIND`] for anything else (nothing included).
+pub fn error_kind(kind: &str) -> &str {
+    let kept = !kind.is_empty()
+        && kind.len() <= ERROR_KIND_BYTES
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if kept { kind } else { UNKNOWN_ERROR_KIND }
+}
+
+/// The message an error is kept with: the first line of `text` that holds more than white space, with
+/// its control characters taken out and its white space trimmed, cut to [`ERROR_MESSAGE_CHARS`]
+/// characters. Empty when `text` has no such line.
+pub fn error_message(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|line| line.chars().any(|c| !c.is_whitespace() && !c.is_control()))
+        .unwrap_or_default();
+    let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+    clean.trim().chars().take(ERROR_MESSAGE_CHARS).collect()
+}
+
 /// The millisecond now, for a record written without a clock of its caller's.
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -656,6 +742,8 @@ pub struct Report<'a> {
     /// The reporter's own `--source`, which a resume command is kept under: another source's
     /// command goes when this one takes the pane.
     pub reporter: &'a str,
+    /// The error a report of the state `error` records with it ([`ERROR_OPTIONS`]).
+    pub error: Option<&'a ErrorMark>,
 }
 
 // Follows herdr's src/terminal/state.rs, `hook_report_sequences`,
@@ -959,6 +1047,69 @@ pub fn write_report(
     })
 }
 
+/// Writes the error an agent's hook reported (`taw pane report-error`) in **one** tmux invocation, while
+/// the pane holds what the report read of the order of reports ([`Order`]) and the pane is `agent`'s
+/// ([`held_by_agent`]): the two options of [`ERROR_OPTIONS`] and nothing else. The state, its owner and
+/// the agent's record stay as they are: the watcher reads the mark with the screen.
+///
+/// Taken, it gives the pid of the pane's watcher, as [`write_report`] does, for the report to nudge.
+pub fn write_error(
+    t: &Tmux,
+    pane: &str,
+    agent: &str,
+    mark: &ErrorMark,
+    order: &Order,
+) -> anyhow::Result<Written<Option<u32>>> {
+    let args = fitting(guarded(
+        pane,
+        order,
+        Some(&held_by_agent(agent)),
+        error_commands(pane, mark),
+        "#{@agent_watch_pid}",
+    ))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let printed = t
+        .run(&args)
+        .with_context(|| format!("writing the agent's error for pane '{pane}'"))?;
+    Ok(match taken(&printed)? {
+        Some(watcher) => Written::Taken(watcher.parse().ok()),
+        None => Written::Changed,
+    })
+}
+
+/// The commands of [`write_error`]: the error record, and nothing else.
+fn error_commands(pane: &str, mark: &ErrorMark) -> Commands {
+    let mut commands = Commands::default();
+    commands.add_error(pane, mark);
+    commands
+}
+
+/// A format that is true while the pane is `agent`'s: it records that agent, or it records none and
+/// that agent's own hook said it was there (`@agent_reported_kind`). An error from a hook that another
+/// agent has a copy of (Grok imports Claude's hooks) does not mark a pane that agent holds.
+fn held_by_agent(agent: &str) -> String {
+    let agent = format_literal(agent);
+    format!(
+        "#{{||:#{{==:#{{@agent_kind}},{agent}}},#{{&&:#{{==:#{{@agent_kind}},}},#{{==:#{{@agent_reported_kind}},{agent}}}}}}}"
+    )
+}
+
+/// Whether a pane that records the kind `kind` (empty for none) and the reported kind `reported` is
+/// `agent`'s, as [`held_by_agent`] asks it of tmux: what a report decides on before it writes.
+pub fn is_held_by_agent(kind: &str, reported: &str, agent: &str) -> bool {
+    !agent.is_empty() && (kind == agent || (kind.is_empty() && reported == agent))
+}
+
+/// What `@agent_kind` and `@agent_reported_kind` of `pane` hold (empty for none), for
+/// [`is_held_by_agent`].
+pub fn read_holder(t: &Tmux, pane: &str) -> anyhow::Result<(String, String)> {
+    let out = t
+        .display(pane, "#{@agent_kind}\t#{@agent_reported_kind}")
+        .with_context(|| format!("reading the agent of pane '{pane}'"))?;
+    let (kind, reported) = out.split_once('\t').unwrap_or((out.as_str(), ""));
+    Ok((kind.trim().to_string(), reported.trim().to_string()))
+}
+
 /// The commands of [`write_report`], with `stamp` for [`TURN_OPTION`] where the report moves it.
 ///
 /// What the pane holds is compared before the report is written over it, so the commands that ask
@@ -985,6 +1136,9 @@ fn report_commands(pane: &str, report: &Report<'_>, stamp: &str) -> Commands {
         },
     );
     commands.add_session(pane, &report.session);
+    if let Some(mark) = report.error {
+        commands.add_error(pane, mark);
+    }
     // The report takes the pane for its source and agent: a command another source or agent reported
     // is not theirs to be resumed with (herdr's `reconcile_reported_resume`).
     commands.drop_resume_unless_reported_by(pane, report.reporter, report.kind);
@@ -1585,7 +1739,8 @@ impl Commands {
 
     /// Drops [`IDENTITY_OPTIONS`] when the pane records an agent and it is not `kind`: what that
     /// agent reported of itself says nothing about the one taking its place, and a session
-    /// restored from it would resume the last agent's conversation under this one. Asked of tmux
+    /// restored from it would resume the last agent's conversation under this one. Its error
+    /// ([`ERROR_OPTIONS`]) goes too: it was that agent's. Asked of tmux
     /// itself (`if-shell -F`) so that the answer and the drop are one step of the invocation,
     /// and put before the kind is written, which is what it compares.
     fn drop_identity_of_another_agent(&mut self, pane: &str, kind: &str) {
@@ -1594,9 +1749,23 @@ impl Commands {
             format_literal(kind)
         );
         let drops = IDENTITY_OPTIONS
+            .iter()
+            .chain(&ERROR_OPTIONS)
             .map(|option| format!("set-option -p -u -t {pane} {option}"))
+            .collect::<Vec<_>>()
             .join(" ; ");
         self.add(&["if-shell", "-F", "-t", pane, &another, &drops]);
+    }
+
+    /// Sets the agent's error record ([`ERROR_OPTIONS`]): the mark, and the message, which is taken off
+    /// when the agent said nothing, so that no message of an earlier error is read with this one.
+    fn add_error(&mut self, pane: &str, mark: &ErrorMark) {
+        self.set(pane, ERROR_OPTION, &mark.value());
+        if mark.message.is_empty() {
+            self.unset(pane, ERROR_MESSAGE_OPTION);
+        } else {
+            self.set(pane, ERROR_MESSAGE_OPTION, &mark.message);
+        }
     }
 
     /// Takes off the pane what a restore marked it with because its saved directory was gone
@@ -1704,7 +1873,7 @@ pub(crate) fn format_literal(value: &str) -> String {
 /// pid and the manual kind hint both outlive any one occupant; `@agent_name` follows the
 /// occupant, and so does `@agent_reported_kind`: what one agent's hook said about itself
 /// says nothing about the next occupant. So does `@agent_container`, which says which runtime
-/// the occupant runs under.
+/// the occupant runs under, and the occupant's last error ([`ERROR_OPTIONS`]).
 const CLEARED_ON_AGENT_EXIT: &[&str] = &[
     "@agent_kind",
     "@agent_container",
@@ -1728,6 +1897,8 @@ const CLEARED_ON_AGENT_EXIT: &[&str] = &[
     crate::agent_resume::AGENT_OPTION,
     crate::agent_resume::ARGV_OPTION,
     crate::claude_flags::OPTION,
+    ERROR_OPTION,
+    ERROR_MESSAGE_OPTION,
 ];
 
 /// Clears all agent-occupant state for `pane`: the fixed options above, plus every
@@ -2104,6 +2275,8 @@ mod tests {
             "#{@agent_restore_error}",
             "#{@agent_restore_saved}",
             "#{@agent_claude_flags}",
+            "#{@agent_error}",
+            "#{@agent_error_message}",
         ];
         assert_eq!(OPTION_FORMATS, expected);
     }
@@ -2133,6 +2306,8 @@ mod tests {
             "Saved directory is unavailable.",
             "{\"cwd\":\"/gone\"}",
             "[\"--effort\",\"max\",\"--model\",\"x\"]",
+            "1790800000123 rate_limit",
+            "API Error: 429 rate limited",
         ];
         assert_eq!(fields.len(), OPTION_FORMATS.len());
         let record = parse_record(&fields);
@@ -2169,11 +2344,19 @@ mod tests {
         );
         assert_eq!(record.restore_saved.as_deref(), Some("{\"cwd\":\"/gone\"}"));
         assert_eq!(record.claude_flags, ["--effort", "max", "--model", "x"]);
+        assert_eq!(
+            record.error,
+            Some(ErrorMark {
+                at_ms: 1_790_800_000_123,
+                kind: "rate_limit".to_string(),
+                message: "API Error: 429 rate limited".to_string(),
+            })
+        );
     }
 
     #[test]
     fn parse_record_treats_empty_fields_as_no_agent() {
-        let fields = [""; 22];
+        let fields = [""; 24];
         assert_eq!(fields.len(), OPTION_FORMATS.len());
         let record = parse_record(&fields);
         assert!(record.kind.is_none());
@@ -2196,6 +2379,89 @@ mod tests {
         assert!(record.restore_error.is_none());
         assert!(record.restore_saved.is_none());
         assert!(record.claude_flags.is_empty());
+        assert!(record.error.is_none());
+    }
+
+    /// The error record round trips through its two options: what a write sets is what a read of the
+    /// record gives back, the message beside the mark, and an empty message as none.
+    #[test]
+    fn the_error_record_round_trips_through_its_two_options() {
+        for mark in [
+            ErrorMark::new(
+                1_790_800_000_123,
+                "authentication_failed",
+                Some("Please run /login"),
+            ),
+            ErrorMark::new(7, "unknown", None),
+        ] {
+            let mut fields = vec![""; OPTION_FORMATS.len()];
+            let value = mark.value();
+            fields[22] = &value;
+            fields[23] = &mark.message;
+            assert_eq!(parse_record(&fields).error, Some(mark.clone()), "{mark:?}");
+        }
+        assert_eq!(OPTION_FORMATS[22], format!("#{{{ERROR_OPTION}}}"));
+        assert_eq!(OPTION_FORMATS[23], format!("#{{{ERROR_MESSAGE_OPTION}}}"));
+        assert_eq!(
+            ErrorMark::new(5, "rate_limit", None).value(),
+            "5 rate_limit"
+        );
+        // No mark, or one that is not a time and a word, is no error, whatever the message says.
+        for mark in ["", "  ", "rate_limit", "soon rate_limit", "12"] {
+            let mut fields = vec![""; OPTION_FORMATS.len()];
+            fields[22] = mark;
+            fields[23] = "API Error";
+            assert_eq!(parse_record(&fields).error, None, "{mark:?}");
+        }
+    }
+
+    /// An error is kept under a short word of `a` to `z`, digits and `_`; anything else, a word too long
+    /// included, is kept as `unknown`, as a mark read back with such a kind is.
+    #[test]
+    fn an_error_kind_taw_does_not_keep_is_recorded_as_unknown() {
+        for kind in ["rate_limit", "server_error", "e2", &"k".repeat(64)] {
+            assert_eq!(error_kind(kind), kind);
+        }
+        for kind in [
+            "",
+            "Rate_Limit",
+            "rate-limit",
+            "rate limit",
+            "r\u{e9}seau",
+            "a;b",
+            &"k".repeat(65),
+        ] {
+            assert_eq!(error_kind(kind), UNKNOWN_ERROR_KIND, "{kind:?}");
+            assert_eq!(ErrorMark::new(1, kind, None).kind, "unknown", "{kind:?}");
+        }
+        assert_eq!(
+            ErrorMark::parse("9 Not-A-Kind", "").map(|mark| mark.kind),
+            Some("unknown".to_string())
+        );
+    }
+
+    /// The message is the first line that says something, with no control characters, cut to 200
+    /// characters; an agent that said nothing leaves it empty.
+    #[test]
+    fn an_error_message_is_its_first_line_with_no_control_characters_cut_to_200() {
+        assert_eq!(error_message(""), "");
+        assert_eq!(error_message("\n  \n\t\n"), "");
+        assert_eq!(ErrorMark::new(1, "unknown", None).message, "");
+        assert_eq!(
+            error_message("\n\n  API Error: 529 overloaded  \nretry later"),
+            "API Error: 529 overloaded"
+        );
+        assert_eq!(error_message("\u{1b}[31mred\u{7}\u{1b}[0m"), "[31mred[0m");
+        assert_eq!(error_message("a\rb\u{0}c"), "abc");
+        let long = "\u{e9}".repeat(250);
+        let cut = error_message(&long);
+        assert_eq!(cut.chars().count(), ERROR_MESSAGE_CHARS);
+        assert_eq!(cut, "\u{e9}".repeat(200));
+        assert_eq!(ErrorMark::new(1, "unknown", Some(&long)).message, cut);
+        assert_eq!(
+            ErrorMark::parse("1 unknown", &long).map(|mark| mark.message),
+            Some(cut)
+        );
     }
 
     #[test]
@@ -2522,7 +2788,8 @@ mod tests {
              set-option -p -u -t %3 @agent_reported_kind ; set-option -p -u -t %3 \
              @agent_resume_source ; set-option -p -u -t %3 @agent_resume_agent ; \
              set-option -p -u -t %3 @agent_resume_argv ; set-option -p -u -t %3 \
-             @agent_claude_flags"
+             @agent_claude_flags ; set-option -p -u -t %3 @agent_error ; \
+             set-option -p -u -t %3 @agent_error_message"
         );
         assert_eq!(commands.args().len(), 6);
     }
@@ -2583,6 +2850,10 @@ mod tests {
                 "{option}"
             );
         }
+        // The occupant's error goes with it.
+        for option in ["@agent_error", "@agent_error_message"] {
+            assert!(options.contains(&option), "{option} is not cleared");
+        }
         // What outlives any one occupant stays.
         for kept in ["@agent_watch_pid", "@agent_kind_hint"] {
             assert!(!line.iter().any(|word| word == kept), "{kept} was cleared");
@@ -2600,6 +2871,7 @@ mod tests {
                 now: 100,
                 resume: None,
                 reporter: "x",
+                error: None,
             },
             "STAMP",
         )
@@ -3038,6 +3310,108 @@ mod tests {
         }
     }
 
+    /// A report of an error writes the error record and nothing else, only while the pane is the
+    /// reporting agent's, asked of tmux with the order of reports; the agent it names is escaped.
+    #[test]
+    fn a_reported_error_writes_only_its_record_while_the_pane_is_its_agents() {
+        let order = Order {
+            read: String::new(),
+            next: "hook=5".to_string(),
+        };
+        let mark = ErrorMark::new(1_790_800_000_123, "rate_limit", Some("API Error: 429"));
+        let args = guarded(
+            "%3",
+            &order,
+            Some(&held_by_agent("a,b")),
+            error_commands("%3", &mark),
+            "#{@agent_watch_pid}",
+        );
+        assert_eq!(
+            args[4],
+            "#{&&:#{||:#{==:#{@agent_kind},a#,b},#{&&:#{==:#{@agent_kind},},\
+             #{==:#{@agent_reported_kind},a#,b}}},#{==:#{@agent_report_seq},}}"
+        );
+        let line = &args[5];
+        assert!(
+            line.starts_with(
+                "set-option -p -t %3 @agent_error \"1790800000123 rate_limit\" ; \
+                 set-option -p -t %3 @agent_error_message \"API Error: 429\" ; "
+            ),
+            "{line}"
+        );
+        for never in [
+            "@agent_state",
+            "@agent_source",
+            "@agent_kind ",
+            "@agent_report_stamp",
+        ] {
+            assert!(!line.contains(never), "{never} in {line}");
+        }
+        // No message is none left of an earlier error's.
+        let quiet = error_commands("%3", &ErrorMark::new(1, "unknown", None)).args();
+        assert_eq!(
+            quiet,
+            [
+                "set-option",
+                "-p",
+                "-t",
+                "%3",
+                "@agent_error",
+                "1 unknown",
+                ";",
+                "set-option",
+                "-u",
+                "-p",
+                "-t",
+                "%3",
+                "@agent_error_message",
+            ]
+        );
+        // What the report decides on before it writes is what tmux is asked.
+        assert!(is_held_by_agent("claude", "", "claude"));
+        assert!(is_held_by_agent("claude", "grok", "claude"));
+        assert!(is_held_by_agent("", "claude", "claude"));
+        assert!(!is_held_by_agent("grok", "claude", "claude"));
+        assert!(!is_held_by_agent("", "grok", "claude"));
+        assert!(!is_held_by_agent("", "", "claude"));
+        assert!(!is_held_by_agent("", "", ""));
+    }
+
+    /// A report of the state `error` writes the error record with the state, after the drop of what
+    /// another agent left, so that its own mark is not taken off with the last agent's.
+    #[test]
+    fn a_report_of_an_error_writes_its_record_with_the_state_after_the_drop() {
+        let mark = ErrorMark::new(42, "unknown", Some("boom"));
+        let commands = report_commands(
+            "%3",
+            &Report {
+                kind: "pi",
+                state: AgentState::Error,
+                source: "hook:x",
+                session: Session::default(),
+                now: 1,
+                resume: None,
+                reporter: "x",
+                error: Some(&mark),
+            },
+            "STAMP",
+        )
+        .args();
+        let state = at(&commands, "@agent_state");
+        assert_eq!(commands[state + 1], "error");
+        let error = at(&commands, "@agent_error");
+        assert_eq!(commands[error + 1], "42 unknown");
+        let message = at(&commands, "@agent_error_message");
+        assert_eq!(commands[message + 1], "boom");
+        assert!(at(&commands, "if-shell") < error);
+        // A report of any other state leaves the record as it is.
+        let idle = report_of(AgentState::Idle);
+        assert!(
+            !idle.iter().any(|word| word.starts_with("@agent_error")),
+            "{idle:?}"
+        );
+    }
+
     /// A report takes the pane for its source and agent: a command another source or agent reported
     /// goes, asked of tmux, and the report's own is set after that, the three options at once.
     #[test]
@@ -3053,6 +3427,7 @@ mod tests {
                 now: 1,
                 resume: Some(&resume),
                 reporter: "a,b",
+                error: None,
             },
             "STAMP",
         )

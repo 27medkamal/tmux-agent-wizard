@@ -366,6 +366,7 @@ mod tests {
             restore_error: None,
             restore_saved: None,
             claude_flags: Vec::new(),
+            error: None,
         };
         p
     }

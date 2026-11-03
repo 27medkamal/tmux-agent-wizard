@@ -252,6 +252,7 @@ pub(crate) fn report_agent(
         now: common::now_unix(),
         resume: resume.as_ref(),
         reporter: source,
+        error: None,
     };
     let taken = in_order(&ctx.tmux, &pane_id, source, seq, false, |order| {
         store::write_report(&ctx.tmux, &pane_id, &report, order).map_err(|e| {

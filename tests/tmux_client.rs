@@ -1080,6 +1080,7 @@ fn write_report_lands_the_agent_its_state_and_its_session_and_drops_the_last_age
             now: 1_700_000_042,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1114,6 +1115,7 @@ fn a_report_of_the_state_the_pane_holds_moves_neither_the_time_nor_the_turn_stam
                 now,
                 resume: None,
                 reporter: "x",
+                error: None,
             },
             &unordered(),
         )
@@ -1221,6 +1223,7 @@ fn a_report_of_values_full_of_what_a_command_line_reads_for_a_meaning_stores_eac
             now: 9,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1278,6 +1281,7 @@ fn a_session_path_that_ends_in_a_semicolon_is_stored_whole_by_a_report() {
             now: 1,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1323,6 +1327,7 @@ fn a_session_path_that_ends_in_a_semicolon_is_stored_whole_by_a_report() {
             now: 2,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1352,6 +1357,7 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
             now: 100,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1389,6 +1395,7 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
             now: 300,
             resume: None,
             reporter: "x",
+            error: None,
         },
         &unordered(),
     )
@@ -1673,6 +1680,7 @@ fn write_report_returns_the_pid_the_pane_records_for_its_watcher() {
         now: 1,
         resume: None,
         reporter: "x",
+        error: None,
     };
     assert_eq!(
         store::write_report(&s.0, &pane, &report, &unordered()).unwrap(),

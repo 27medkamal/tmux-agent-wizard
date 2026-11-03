@@ -56,13 +56,13 @@ pub fn is_agent(p: &PaneInfo) -> bool {
     p.agent.kind.is_some() || p.agent.state.is_some()
 }
 
-/// The attention tier for an agent in `state`, having been `seen` or not: 0 blocked (or
-/// error) and unseen, 1 blocked (or error) and seen, 2 done and unseen, 3 idle — and done once looked at, since
-/// a finished agent you have already seen is as quiet as an idle one — 4 working, 5
-/// unknown (also a missing state, since a pane can be an agent pane on `kind` alone before
-/// a state is reported). Blocked keeps its place looked at or not: the agent cannot
-/// proceed until someone acts, and an agent that hit an error waits on you the same way. An agent waiting at its prompt is something to come back
-/// to, a running one is not.
+/// The attention tier for an agent in `state`, having been `seen` or not: 0 blocked (or error) and
+/// unseen, 1 blocked (or error) and seen, 2 done and unseen, 3 idle (and done once looked at, since
+/// a finished agent you have already seen is as quiet as an idle one), 4 working, 5 unknown (also a
+/// missing state, since a pane can be an agent pane on `kind` alone before a state is reported).
+/// Blocked keeps its place looked at or not: the agent cannot proceed until someone acts, and an
+/// agent that hit an error waits on you the same way. An agent waiting at its prompt is something
+/// to come back to, a running one is not.
 pub fn tier(state: Option<AgentState>, seen: bool) -> u8 {
     match state {
         Some(AgentState::Blocked | AgentState::Error) => {
@@ -181,10 +181,10 @@ pub fn position(p: &PaneInfo, session_order: &HashMap<String, usize>) -> Positio
     (order, p.window_index, p.pane_index)
 }
 
-/// The agents that need you ([`hot`]), counted by the state that needs it, most urgent
-/// first: each group is placed by the [`tier`] of its most urgent member, so blocked comes
-/// before done, groups of one tier (blocked and error) in [`STATE_ORDER`], and a state nothing needing you is in is not listed. `agents` is each
-/// agent's state and whether it has been looked at.
+/// The agents that need you ([`hot`]), counted by the state that needs it, most urgent first: each
+/// group is placed by the [`tier`] of its most urgent member, so blocked comes before done, groups
+/// of one tier (blocked and error) in [`STATE_ORDER`], and a state nothing needing you is in is not
+/// listed. `agents` is each agent's state and whether it has been looked at.
 ///
 /// The tree border counts what needs you this way, each group in its state's
 /// own glyph and colour, because a bare number cannot say which colour to be: a green row

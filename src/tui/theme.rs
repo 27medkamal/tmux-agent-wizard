@@ -57,9 +57,9 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The colour of an agent state, matching the status rail: blocked attention, error red
-    /// (never the attention colour, so an error does not read as blocked), working blue, done green, idle dim, unknown magenta. `None` (a space with no agents) is
-    /// dim.
+    /// The colour of an agent state, matching the status rail: blocked attention, error red (never
+    /// the attention colour, so an error does not read as blocked), working blue, done green, idle
+    /// dim, unknown magenta. `None` (a space with no agents) is dim.
     pub fn state_color(&self, state: Option<AgentState>) -> Color {
         match state {
             Some(AgentState::Blocked) => self.attention,

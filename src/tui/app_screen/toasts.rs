@@ -628,9 +628,14 @@ const ERROR_KIND_REFUSED: &str = "invalid value 'error' for '--kind";
 /// dispatched), so a forward that ended so drew nothing and changed nothing on the machine, and running it
 /// once more as a request cannot repeat an effect. Any other ending, ssh's own failures (255) and a missing
 /// taw (127) among them, is not this.
+///
+/// Clap colours its refusal when the far environment sets `CLICOLOR_FORCE`, even on a pipe, and its words are
+/// then cut by escape sequences (`invalid value '<ESC>[33merror<ESC>[0m' for ...`); the text is made plain,
+/// as every text from another machine is, before it is matched.
 fn refused_the_error_kind(status: Option<std::process::ExitStatus>, errors: &[u8]) -> bool {
     status.and_then(|status| status.code()) == Some(CLAP_REFUSED)
-        && String::from_utf8_lossy(errors).contains(ERROR_KIND_REFUSED)
+        && crate::machine::clean::plain_uncut(&String::from_utf8_lossy(errors))
+            .contains(ERROR_KIND_REFUSED)
 }
 
 fn run_bounded(
@@ -2048,6 +2053,12 @@ mod tests {
     /// What a taw of 0.1.5 says on standard error, and the status it ends with, when it refuses `argv`: the
     /// flags of its `notification show` that matter here, copied from that release, with clap as the judge.
     fn older_taw_refuses(argv: &[&str]) -> (String, i32) {
+        older_taw_refuses_as(argv, false)
+    }
+
+    /// [`older_taw_refuses`], with clap's colours when `coloured` (what it prints when the far environment
+    /// sets `CLICOLOR_FORCE`).
+    fn older_taw_refuses_as(argv: &[&str], coloured: bool) -> (String, i32) {
         use clap::{Parser, ValueEnum};
         #[derive(Clone, Copy, ValueEnum)]
         enum KindArg {
@@ -2069,7 +2080,12 @@ mod tests {
         let refused = Show::try_parse_from(std::iter::once("taw").chain(argv.iter().copied()))
             .err()
             .expect("the older taw refuses it");
-        (refused.render().to_string(), refused.exit_code())
+        let said = if coloured {
+            refused.render().ansi().to_string()
+        } else {
+            refused.render().to_string()
+        };
+        (said, refused.exit_code())
     }
 
     /// Finding 2 of the error toast's review: a machine whose taw is older than the error toast refuses
@@ -2079,16 +2095,20 @@ mod tests {
     /// machine that takes it, and a request refused as an error is (it has nothing to fall back to). The
     /// stand-in ssh writes one line for each run; the count is read once the forward's thread has ended.
     /// Mutations: `refused_the_error_kind` always false (one run where two are wanted), always true (two runs
-    /// where one is).
+    /// where one is), matching on the text with its colours still in it (the coloured refusal runs once).
     #[test]
     fn an_error_an_older_taw_refuses_goes_once_more_as_a_request_and_nothing_else_does() {
         let (kind_refused, status) = older_taw_refuses(&["--kind=error"]);
         assert_eq!(status, CLAP_REFUSED, "{kind_refused}");
         assert!(kind_refused.contains(ERROR_KIND_REFUSED), "{kind_refused}");
+        let (coloured, _) = older_taw_refuses_as(&["--kind=error"], true);
+        assert!(!coloured.contains(ERROR_KIND_REFUSED), "{coloured:?}");
+        assert!(coloured.contains('\u{1b}'), "{coloured:?}");
         let (delivery_refused, _) = older_taw_refuses(&["--delivery=system"]);
         let ssh_failed = "ssh: connect to host studio port 22: Connection refused";
         let cases = [
             ("refuses error", Class::Error, kind_refused.as_str(), 2, 2),
+            ("refuses error in colour", Class::Error, &coloured, 2, 2),
             (
                 "refuses another flag",
                 Class::Error,

@@ -2126,20 +2126,84 @@ pub fn notice(
 /// input box) says nothing: the detail is then the last line above the input box, which is
 /// what the agent said, or nothing.
 fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> String {
-    let Some(text) = evaluation
+    let Some((rule, text)) = evaluation
         .matched_rule
         .as_ref()
-        .and_then(|rule| detect::region_text(&rule.region, snapshot))
-        .filter(|text| !text.trim().is_empty())
+        .and_then(|rule| Some((rule, detect::region_text(&rule.region, snapshot)?)))
+        .filter(|(_, text)| !text.trim().is_empty())
     else {
         return title.trim().to_string();
     };
-    first_text_line(text)
-        .or_else(|| {
-            detect::region_text("last_non_empty_above_prompt_box", snapshot)
-                .and_then(first_text_line)
-        })
+    // An input box is not what the agent said: empty, it is only the caret, and a draft in
+    // it is the user's. The body is then the last line the agent said above the box.
+    let in_the_box = rule.state != AgentState::Blocked && rule.region.trim() == "prompt_box_body";
+    let from_the_region = if in_the_box {
+        None
+    } else {
+        first_text_line(text)
+    };
+    from_the_region
+        .or_else(|| detect::region_text("above_prompt_box", snapshot).and_then(last_said_line))
         .unwrap_or_default()
+}
+
+/// The last line above an agent's input box that is something the agent said: not a
+/// blank, not box chrome and not a line of the agent's own interface.
+fn last_said_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !is_chrome_line(line) && !is_interface_line(line))
+        .map(str::to_string)
+}
+
+/// True for a (trimmed) line an agent draws as its interface rather than as something it
+/// says: Claude's rows under its spinner (`⎿  Tip: ...`, `⎿  Next: ...`, a tool's
+/// output), its spinner line (`✶ Proofreading… (12s · ...)`), its summary of a finished
+/// turn (`✻ Worked for 38s`), and the hint and mode lines of its footer.
+fn is_interface_line(line: &str) -> bool {
+    // Spinner frames Claude never starts a reply with, and the two it shares with plain
+    // text (`·` and `*`), which count only in a spinner or summary shape.
+    const SPINNER_ONLY: &[char] = &['\u{2722}', '\u{2733}', '\u{2736}', '\u{273b}', '\u{273d}'];
+    const SPINNER_SHARED: &[char] = &['\u{b7}', '*'];
+    const HINTS: &[&str] = &["? for shortcuts", "esc to interrupt", "shift+tab to cycle"];
+    if line.starts_with('\u{23bf}') || line.starts_with(['\u{23f5}', '\u{23f8}']) {
+        return true;
+    }
+    if HINTS.iter().any(|hint| line.contains(hint)) {
+        return true;
+    }
+    if let Some(mode) = line.strip_prefix("-- ")
+        && mode.split_once(" --").is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase())
+        })
+    {
+        return true;
+    }
+    let mut chars = line.chars();
+    let (Some(glyph), Some(space)) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    if !space.is_whitespace() {
+        return false;
+    }
+    if SPINNER_ONLY.contains(&glyph) {
+        return true;
+    }
+    if !SPINNER_SHARED.contains(&glyph) {
+        return false;
+    }
+    let rest = chars.as_str().trim_start();
+    rest.contains('\u{2026}') || is_summary_words(rest)
+}
+
+/// `Worked for 38s`, `Baked for 1m 3s`: a word, ` for `, then a duration.
+fn is_summary_words(text: &str) -> bool {
+    text.split_once(" for ").is_some_and(|(word, time)| {
+        !word.is_empty()
+            && word.chars().all(char::is_alphabetic)
+            && time.starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// True for a line that is only an input caret or box and rule glyphs (and spaces): the
@@ -6901,6 +6965,80 @@ mod tests {
             "Done",
         ] {
             assert!(!is_chrome_line(line), "{line:?} is text");
+        }
+    }
+
+    fn done_detail_of(screen: &str) -> String {
+        let o = observed(
+            "claude",
+            screen,
+            prev(Some("claude"), Some(AgentState::Working), false),
+        );
+        match decide_on(&o) {
+            Decision::Transition { to, detail, .. } => {
+                assert_eq!(to, AgentState::Done);
+                detail
+            }
+            other => panic!("expected a transition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_done_detail_is_what_claude_said_not_its_summary_line() {
+        // Claude 2.1.316 after a turn: its reply, then `✻ Worked for 4m 12s` just above the
+        // input box, and sub-agent rows under the box. The body was the summary line.
+        let screen =
+            include_str!("../../tests/fixtures/screens/claude-2.1.316-finished-subagents.txt");
+        assert_eq!(
+            done_detail_of(screen),
+            "\u{23fa} The review is in and both fixes are committed. The parser tests pass."
+        );
+    }
+
+    #[test]
+    fn a_done_detail_skips_claudes_tip_row_and_a_draft_in_the_box() {
+        let rule = "\u{2500}".repeat(70);
+        let screen = format!(
+            "\u{23fa} Fixed the parser.\n\n\u{273b} Worked for 3s\n  \u{23bf}  Tip: Use /feedback to help us improve!\n\n{rule}\n\u{276f} also check the lexer\n{rule}\n  ? for shortcuts\n"
+        );
+        assert_eq!(done_detail_of(&screen), "\u{23fa} Fixed the parser.");
+    }
+
+    #[test]
+    fn a_done_detail_is_empty_when_only_claudes_interface_is_above_the_box() {
+        let rule = "\u{2500}".repeat(70);
+        let screen = format!(
+            "\u{273b} Worked for 12s\n  \u{23bf}  Tip: Use /feedback to help us improve!\n\n{rule}\n\u{276f} \n{rule}\n  \u{23f5}\u{23f5} auto mode on\n"
+        );
+        assert_eq!(done_detail_of(&screen), "");
+    }
+
+    #[test]
+    fn claudes_interface_lines_are_not_what_it_said() {
+        for line in [
+            "\u{23bf}  Tip: Use /feedback to help us improve!",
+            "\u{23bf}  Next: run the suite",
+            "\u{2736} Proofreading\u{2026} (1m 12s \u{b7} \u{2193} 3.4k tokens)",
+            "* Cogitating\u{2026}",
+            "\u{b7} Cogitating\u{2026}",
+            "\u{273b} Worked for 38s",
+            "\u{b7} Baked for 1m 3s",
+            "? for shortcuts",
+            "\u{23f5}\u{23f5} auto mode on (shift+tab to cycle)",
+            "\u{23f8} plan mode on",
+            "-- INSERT -- \u{23f5}\u{23f5} accept edits on",
+            "esc to interrupt",
+        ] {
+            assert!(is_interface_line(line), "{line:?} is interface");
+        }
+        for line in [
+            "\u{23fa} The tests pass.",
+            "\u{25cf} The tests pass.",
+            "Done",
+            "* a list item",
+            "\u{b7} a point",
+        ] {
+            assert!(!is_interface_line(line), "{line:?} is what Claude said");
         }
     }
 

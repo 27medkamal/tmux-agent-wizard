@@ -975,17 +975,6 @@ pub fn release_identity(
     store::drop_identity(t, pane, &condition, stamp)
 }
 
-/// `taw seen <pane>`: records that the user has looked at the pane.
-///
-/// tmux calls this from its focus hooks (`after-select-pane`, `pane-focus-in`, …). Its
-/// one job beyond setting `@agent_seen` is releasing `done` back to `idle`: `done` exists
-/// only to say "finished while you were not looking", so looking is what ends it. The
-/// rule and source are kept — the state did not change because the *screen* changed, so
-/// the evidence behind it still stands.
-///
-/// `cfg`/`paths` are passed in rather than read from the environment: this runs from a
-/// tmux hook on every focus change, and a library function that quietly resolves its own
-/// config cannot be told to use a different one (nor tested against one).
 /// The tmux hooks that run `taw seen` when a pane gains focus without anyone going into it: a popup
 /// closing over the pane in front fires `pane-focus-in` for it, and the terminal regaining focus
 /// fires these too. They leave a pane marked unread ([`store::AgentRecord::marked_unread`]) as it is.
@@ -1042,6 +1031,17 @@ pub fn mark_unseen_then(
     Ok(None)
 }
 
+/// `taw seen <pane>`: records that the user has looked at the pane.
+///
+/// tmux calls this from its focus hooks (`after-select-pane`, `pane-focus-in`, …). Its
+/// one job beyond setting `@agent_seen` is releasing `done` back to `idle`: `done` exists
+/// only to say "finished while you were not looking", so looking is what ends it. The
+/// rule and source are kept — the state did not change because the *screen* changed, so
+/// the evidence behind it still stands.
+///
+/// `cfg`/`paths` are passed in rather than read from the environment: this runs from a
+/// tmux hook on every focus change, and a library function that quietly resolves its own
+/// config cannot be told to use a different one (nor tested against one).
 pub fn mark_seen(t: &Tmux, cfg: &Config, paths: &Paths, pane: &str) -> anyhow::Result<()> {
     mark_seen_then(t, cfg, paths, pane, &mut || {}, &mut || {})
 }

@@ -753,6 +753,182 @@ fn a_finish_while_the_users_terminal_is_in_the_background_is_done() {
     watcher.join().unwrap().unwrap();
 }
 
+/// Claude 2.1.316's turn with many rows under its prompt box (its sub-agents' list), the
+/// owner's usual layout: the spinner line sits more than 12 non-empty lines from the bottom.
+/// The watcher holds the pane working through the whole turn, timer redraws and all, with no
+/// done and no toast, and writes one done when the turn ends, whose body is Claude's reply.
+#[test]
+fn a_claude_turn_with_sub_agent_rows_under_the_box_is_working_until_it_ends() {
+    a_claude_turn_under_many_rows_is_working_until_it_ends(
+        "claude-2.1.316-working-tip-subagents.txt",
+    );
+}
+
+/// [`a_claude_turn_with_sub_agent_rows_under_the_box_is_working_until_it_ends`] with a draft
+/// of eleven lines in the box instead, which pushes the spinner line up the same way.
+#[test]
+fn a_claude_turn_with_a_long_draft_in_the_box_is_working_until_it_ends() {
+    a_claude_turn_under_many_rows_is_working_until_it_ends(
+        "claude-2.1.316-working-tip-long-input.txt",
+    );
+}
+
+/// The fake Claude starts a turn with little under the box (the spinner line in the bottom
+/// lines, where herdr's own turn rule reads it), then the rows of `working` (a fixture
+/// showing `(1m 12s `) come in, redrawn in place with the timer at 1m 13s and 1m 14s, as the
+/// owner's sub-agents start; then the turn ends on the finished screen. Read idle there, the
+/// pane went from working to done in the middle of the turn, with a toast.
+///
+/// The title stays `✳ fake task` throughout: Claude 2.1.316 inside tmux sets that static title
+/// whether a turn runs or not (it animates `◐`/`◑` only outside a multiplexer), and a braille
+/// or half-circle title would hold the pane working by itself through herdr's
+/// `osc_title_working`, so the test would pass without the rule that reads the screen.
+fn a_claude_turn_under_many_rows_is_working_until_it_ends(working: &str) {
+    const FINISHED: &str = "claude-2.1.316-finished-subagents.txt";
+    const SAID: &str =
+        "\u{23fa} The review is in and both fixes are committed. The parser tests pass.";
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let (recorder, recorded) = notification_recorder(tmp.path());
+    let _notifier = common::EnvVar::set("TAW_NOTIFY_CMD", &recorder);
+    let toasts = || {
+        std::fs::read_to_string(&recorded)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    let fixture = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/screens/{working}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    assert!(fixture.contains("(1m 12s "), "{working} shows no timer");
+    let start = "claude-2.1.316-working-tip.txt";
+    let mut frames = vec![start.to_string()];
+    for time in ["1m 13s", "1m 14s"] {
+        let frame = tmp
+            .path()
+            .join(format!("{working}-{time}.txt").replace(' ', "-"));
+        std::fs::write(&frame, fixture.replace("1m 12s", time)).unwrap();
+        frames.push(frame.display().to_string());
+    }
+    let command = format!(
+        "exec env FAKE_CLAUDE_WORKING='{}' FAKE_CLAUDE_FINISHED={FINISHED} \
+         FAKE_CLAUDE_TITLE='\u{2733} fake task' {}",
+        frames.join(" "),
+        fake_agent()
+    );
+    let server = Server::start(Some(&command));
+    // Room for Claude's 111 columns and 29 rows.
+    server
+        .0
+        .run_ok(&["resize-window", "-t", "one", "-x", "120", "-y", "40"])
+        .unwrap();
+    let pane = server.pane();
+    let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    seed_idle_claude(&server, &pane);
+
+    let mut cfg = recording_config();
+    cfg.ui.toast.done_delay_seconds = 1.0;
+    count_reads();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let watcher = {
+        let t = server.0.clone();
+        let paths = paths.clone();
+        let pane = pane.clone();
+        let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
+        std::thread::spawn(move || {
+            watch::run_with_reader(
+                &t,
+                &cfg,
+                &paths,
+                &taw_bin,
+                &pane,
+                test_timing(),
+                Box::new(reader),
+            )
+        })
+    };
+    let thread = watcher.thread().id();
+
+    // The turn runs.
+    signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, start);
+    assert!(
+        await_state(&server, &pane, &mut writer, "working"),
+        "the turn never read working (state {:?}, rule {:?}); toasts: {:?}",
+        server.option(&pane, "@agent_state"),
+        server.option(&pane, "@agent_rule"),
+        toasts()
+    );
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("(1m 14s ")),
+        "the fake agent never drew the rows under the box with its timer redrawn"
+    );
+    read_past_and_settle(&mut writer, thread);
+    assert_eq!(
+        server.option(&pane, "@agent_state"),
+        "working",
+        "the running turn left working after its timer redraws (rule {:?}); toasts: {:?}",
+        server.option(&pane, "@agent_rule"),
+        toasts()
+    );
+    assert_eq!(
+        server.option(&pane, "@agent_rule"),
+        "taw_turn_spinner_above_prompt_box"
+    );
+    assert!(
+        toasts().is_empty(),
+        "a toast came while the turn ran: {:?}",
+        toasts()
+    );
+
+    // The turn ends: the reply, `✻ Worked for 4m 12s`, the same rows under the box.
+    signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, FINISHED);
+    assert!(
+        await_state(&server, &pane, &mut writer, "done"),
+        "the end of the turn was not done (state {:?})",
+        server.option(&pane, "@agent_state")
+    );
+    assert!(
+        poll_until(SETTLE, || !toasts().is_empty()),
+        "the end of the turn was never toasted"
+    );
+    read_past_and_settle(&mut writer, thread);
+    let toasts = toasts();
+    assert_eq!(toasts.len(), 1, "one done toast, not {toasts:?}");
+    let (title, body) = toasts[0].split_once('|').unwrap();
+    assert!(title.contains("done"), "not a done toast: {toasts:?}");
+    assert_eq!(
+        body, SAID,
+        "the body is Claude's reply, not its tip, its summary or a sub-agent row"
+    );
+
+    drop(writer);
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "run_with_reader did not return on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+}
+
 #[test]
 fn watches_a_pane_through_its_agents_whole_lifecycle() {
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());

@@ -4,21 +4,48 @@
 # On SIGALRM: six 250 ms blank frames, each followed by 420 ms of the current screen — a
 # turn's redraws caught half-way; the title stays put, so under `✻` a blank matches no rule.
 # Emits OSC 2 titles like the real thing. Never exits until SIGTERM.
+# A test can change the screens, each a file under ../screens or an absolute path:
+#   FAKE_CLAUDE_WORKING   the working screens, separated by spaces; with more than one, the
+#                         next is drawn over the last every 0.6 s, in place (no blank screen
+#                         between), as Claude redraws its timer, and the last one stays
+#   FAKE_CLAUDE_FINISHED  the screen drawn when a turn ends (the idle screen until then)
+#   FAKE_CLAUDE_TITLE     one title for every state, as Claude 2.1.316 sets inside tmux
 here="$(cd "$(dirname "$0")" && pwd)"
 screens="$here/../screens"
-draw() { printf '\033[2J\033[H'; cat "$screens/$1"; }
-title() { printf '\033]2;%s\007' "$1"; }
+screen_file() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$screens/$1" ;; esac; }
+draw() { printf '\033[2J\033[H'; cat "$(screen_file "$1")"; }
+draw_over() { printf '\033[H'; awk '{ printf "%s\033[K\n", $0 }' "$(screen_file "$1")"; printf '\033[J'; }
+title() { printf '\033]2;%s\007' "${FAKE_CLAUDE_TITLE:-$1}"; }
+read -r -a working_screens <<< "${FAKE_CLAUDE_WORKING:-claude-2.1.227-working.txt}"
+frame=0
+turns=0
 state=idle
 render() {
   case "$state" in
-    idle)    title "✳ fake task";  draw claude-idle.txt ;;
-    working) title "✻ fake task";  draw claude-2.1.227-working.txt ;;
+    idle)
+      title "✳ fake task"
+      if [ "$turns" -gt 0 ] && [ -n "${FAKE_CLAUDE_FINISHED:-}" ]; then
+        draw "$FAKE_CLAUDE_FINISHED"
+      else
+        draw claude-idle.txt
+      fi ;;
+    working) title "✻ fake task";  frame=0; draw "${working_screens[0]}" ;;
     blocked) title "✳ fake task";  draw claude-permission.txt ;;
   esac
 }
-trap 'state=$([ "$state" = idle ] && echo working || echo idle); render' USR1
+tick() {
+  [ "$state" = working ] && [ "$frame" -lt $(( ${#working_screens[@]} - 1 )) ] || return 0
+  frame=$((frame + 1))
+  draw_over "${working_screens[$frame]}"
+}
+trap 'if [ "$state" = idle ]; then state=working; else state=idle; turns=$((turns + 1)); fi; render' USR1
 trap 'state=blocked; render' USR2
 trap 'for _ in 1 2 3 4 5 6; do printf "\033[2J\033[H"; sleep 0.25; render; sleep 0.42; done' ALRM
 trap 'exit 0' TERM INT
 render
-while :; do sleep 0.2; done
+ticks=0
+while :; do
+  sleep 0.2
+  ticks=$((ticks + 1))
+  [ $((ticks % 3)) -eq 0 ] && tick
+done

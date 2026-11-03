@@ -1806,7 +1806,8 @@ fn opencode_install_writes_plugin_with_version_marker() {
     let plugin = opencode_plugin_path(xdg.path());
     assert!(plugin.is_file());
     let contents = fs::read_to_string(&plugin).unwrap();
-    assert!(contents.contains("// TAW_INTEGRATION_VERSION=5"));
+    // 6 since the plugin reports errors.
+    assert!(contents.contains("// TAW_INTEGRATION_VERSION=6"));
     assert!(
         !contents.contains("{{TAW_BIN}}"),
         "template placeholder must be substituted"
@@ -1846,10 +1847,11 @@ fn opencode_status_before_install_during_and_after_uninstall() {
     install("opencode", &taw_bin).expect("install");
     let during = status("opencode").expect("status");
     assert!(during.installed);
-    assert_eq!(during.version, Some(5));
+    // The server plugin's marker, 6 since it reports errors.
+    assert_eq!(during.version, Some(6));
     assert_eq!(
         during.current,
-        Some(5),
+        Some(6),
         "what an install writes is what this build writes"
     );
     assert!(!during.outdated(), "a fresh install is not outdated");

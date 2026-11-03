@@ -6419,7 +6419,8 @@ fn outdated_only_measures_each_integration_against_its_own_current_version() {
     let env = opencode_home(root.path());
     let plugins = root.path().join("config/opencode/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
-    // The single server plugin an earlier taw wrote, version 2. This build writes version 5, and
+    // The single server plugin an earlier taw wrote, version 2. This build writes version 6 (the
+    // server plugin's TAW_INTEGRATION_VERSION, 6 since it reports errors), and
     // the check was against one version for every integration, which was 1.
     std::fs::write(
         plugins.join("taw-agent-state.js"),
@@ -6435,10 +6436,10 @@ fn outdated_only_measures_each_integration_against_its_own_current_version() {
     assert_eq!(entry["agent"], "opencode");
     assert_eq!(entry["outdated"], true, "{entry}");
     assert_eq!(entry["version"], 2, "{entry}");
-    assert_eq!(entry["current_version"], 5, "{entry}");
+    assert_eq!(entry["current_version"], 6, "{entry}");
     let note = entry["note"].as_str().unwrap();
     assert!(
-        note.contains("version 2") && note.contains("version 5"),
+        note.contains("version 2") && note.contains("version 6"),
         "{note}"
     );
     assert!(
@@ -6449,7 +6450,8 @@ fn outdated_only_measures_each_integration_against_its_own_current_version() {
     // Once it is as current as this build's, it is not listed.
     std::fs::write(
         plugins.join("taw-agent-state.js"),
-        "// TAW_INTEGRATION_VERSION=5\n",
+        // The current server plugin's marker: 6 since it reports errors.
+        "// TAW_INTEGRATION_VERSION=6\n",
     )
     .unwrap();
     std::fs::write(
@@ -6477,7 +6479,8 @@ fn opencode_installed(root: &std::path::Path) -> PathBuf {
     std::fs::create_dir_all(config.join("plugins")).unwrap();
     std::fs::write(
         config.join("plugins/taw-agent-state.js"),
-        "// TAW_INTEGRATION_VERSION=5\n",
+        // The current server plugin's marker: 6 since it reports errors.
+        "// TAW_INTEGRATION_VERSION=6\n",
     )
     .unwrap();
     config
@@ -6548,7 +6551,8 @@ fn a_cli_json_without_taws_entry_is_outdated_and_a_reinstall_adds_it() {
     let entry = opencode_status(&f, &env);
     assert_eq!(entry["outdated"], false, "{entry}");
     assert_eq!(entry["note"], Value::Null, "{entry}");
-    assert_eq!(entry["current_version"], 5, "{entry}");
+    // The server plugin's marker, 6 since it reports errors.
+    assert_eq!(entry["current_version"], 6, "{entry}");
 }
 
 #[test]

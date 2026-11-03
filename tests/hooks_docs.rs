@@ -1005,6 +1005,48 @@ fn the_skill_tells_an_agent_about_hooks_test_and_about_a_refusal_it_must_not_wor
     );
 }
 
+/// Every place a person reads what `TAW_KIND` can be names all three kinds, error among them, in
+/// the words the hooks page uses, and says which sound and delay an error gets: a hook written from
+/// the default config's own comment must not take an error for its done branch.
+#[test]
+fn every_list_of_the_notification_kinds_names_error() {
+    let hooks = flat(&default_config_words("\n[hooks]\n", "\n[detection]"));
+    for needle in [
+        "TAW_KIND, \"request\" (an agent needs you), \"error\" (an agent hit an error) or \"done\"",
+        "whenever taw shows a toast (a request, an error or a done)",
+    ] {
+        assert!(
+            hooks.contains(needle),
+            "the default config's [hooks] never says {needle:?}:\n{hooks}"
+        );
+    }
+    let sound = default_config_words("\n[ui.sound]\n", "\n[ui.sound.agents]");
+    for needle in [
+        "used for request, error and done unless overridden below",
+        "request_path = \"sounds/request.mp3\" # plays for a request and for an error",
+    ] {
+        assert!(
+            sound.contains(needle),
+            "the default config's [ui.sound] never says {needle:?}:\n{sound}"
+        );
+    }
+    let variables = flat(&readme_hooks());
+    assert!(
+        variables.contains(
+            "| `TAW_KIND` | on `notification`, `request` (an agent needs you), `error` (an agent hit \
+             an error) or `done` |"
+        ),
+        "docs/hooks.md does not list the three kinds"
+    );
+    assert!(
+        flat(&readme_phone()).contains(
+            "a `request` (an agent needs you), an `error` (an agent hit an error) or a `done` in \
+             `TAW_KIND`"
+        ),
+        "docs/notifications.md does not list the three kinds"
+    );
+}
+
 #[test]
 fn the_words_about_hooks_use_no_dash_arrow_or_curly_quote() {
     let config = read("src/config_default.toml");

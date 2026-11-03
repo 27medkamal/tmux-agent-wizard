@@ -122,7 +122,7 @@ pub enum Cmd {
         /// Where the agent is on its machine, `<session>:<window>`
         #[arg(long, value_name = "WHERE", hide = true, requires = "forwarded")]
         location: Option<String>,
-        /// Whether the agent wants you or has finished
+        /// Whether the agent wants you, hit an error or has finished
         #[arg(long, value_enum, hide = true, requires = "forwarded")]
         kind: Option<KindArg>,
         /// The forwarded toast is the one of a machine dropping off: its title already names the machine

@@ -171,9 +171,9 @@
 # enabled = true
 # Optional sound files. Relative paths are resolved from this config file's
 # directory when the sound is played.
-# path = "sounds/notification.mp3"        # used for both request and done unless overridden below
+# path = "sounds/notification.mp3"        # used for request, error and done unless overridden below
 # done_path = "sounds/done.mp3"
-# request_path = "sounds/request.mp3"
+# request_path = "sounds/request.mp3"     # plays for a request and for an error
 
 # Per-agent overrides: default | on | off. By default, droid is muted.
 [ui.sound.agents]
@@ -271,11 +271,11 @@
 # A command runs through sh, like the create hooks (a leading ~ is your home directory),
 # with no arguments. What happened arrives in the environment (TAW_EVENT, TAW_SESSION,
 # TAW_SESSION_ID, TAW_DIR, TAW_WINDOW, TAW_PANE, TAW_AGENT, TAW_STATE, TAW_PREVIOUS_STATE,
-# TAW_TITLE, and for a notification TAW_MESSAGE and TAW_KIND, "request" or "done"; for a
-# pane whose agent runs in a container TAW_SANDBOX, the profile taw started it through, and
-# TAW_RUNTIME, docker or another runtime) and as JSON on standard input. `taw hooks test`
-# sets TAW_TEST to 1 and uses ids that name nothing on any tmux server, so a hook that acts
-# on the pane can start with
+# TAW_TITLE, and for a notification TAW_MESSAGE and TAW_KIND, "request" (an agent needs
+# you), "error" (an agent hit an error) or "done"; for a pane whose agent runs in a container
+# TAW_SANDBOX, the profile taw started it through, and TAW_RUNTIME, docker or another
+# runtime) and as JSON on standard input. `taw hooks test` sets TAW_TEST to 1 and uses ids
+# that name nothing on any tmux server, so a hook that acts on the pane can start with
 #   [ -n "$TAW_TEST" ] && exit 0
 # (its TAW_SESSION is =taw-hooks-test:, which tmux reads as exactly that session; one of
 # yours called exactly that is still reached, which the line above is for). A title or a
@@ -289,8 +289,8 @@
 # "worktree.created" = "~/bin/setup-worktree"
 # "agent.done" = ["~/bin/log-finished", "say done"]
 
-# A notification hook runs whenever taw shows a toast (a request, or a done), after the
-# same delay and never while you are looking at that pane, with the toast's text in
+# A notification hook runs whenever taw shows a toast (a request, an error or a done), after
+# the same delay and never while you are looking at that pane, with the toast's text in
 # TAW_MESSAGE. It is how a message reaches your phone: the README has ntfy and Pushover
 # examples. It runs even with [ui.toast] delivery = "off", which silences only the pop-up.
 # "notification" = "~/bin/push"

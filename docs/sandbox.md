@@ -310,8 +310,9 @@ its own. A key passed by name (`pass`) works for any agent.
 
 OpenCode's folder is the one the integration installs its plugin in: `$OPENCODE_CONFIG_DIR`, else
 `opencode` under `$XDG_CONFIG_HOME` when that is a full path, else `~/.config/opencode`. The folder is
-mounted at its own path and the variable that names it (`OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME`
-when that is the one) goes in with its value, so OpenCode inside reads the same folder. An
+mounted at its own path and `OPENCODE_CONFIG_DIR` goes in set to it (also when `XDG_CONFIG_HOME` named
+the folder), so OpenCode inside reads the same folder. `XDG_CONFIG_HOME` itself is never passed in, so
+every other program in the container keeps `~/.config`. An
 `OPENCODE_CONFIG_DIR` that is not a full path is left out, with a line saying so, and the next one
 counts; an empty one, or an `XDG_CONFIG_HOME` that is empty or not a full path, counts as unset.
 

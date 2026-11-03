@@ -825,8 +825,9 @@ fn a_settings_folder_named_by_a_variable_goes_in_with_that_variable_beside_home(
         );
         assert!(folder.is_dir(), "{command}: {path} was not made");
 
+        // The rig sets XDG_CONFIG_HOME, which names OpenCode's folder when nothing else does.
         let unset = Rig::new();
-        unset.run(&[command]);
+        unset.run_with(&[command], &[("XDG_CONFIG_HOME", "")]);
         let run = unset.the_run();
         let named = format!("{variable}=");
         assert!(
@@ -877,9 +878,10 @@ fn an_empty_or_relative_opencode_config_dir_is_left_out_of_the_sandbox() {
 
 /// With OPENCODE_CONFIG_DIR unset, OpenCode's folder is `opencode` under a full-path
 /// XDG_CONFIG_HOME, as the integration installs it: that folder is mounted at its own path and
-/// XDG_CONFIG_HOME goes in with its value, so OpenCode inside reads what is mounted. The variable
-/// still comes first; an empty or relative XDG_CONFIG_HOME is ignored, and ~/.config/opencode is
-/// the last resort. settings=own follows it too.
+/// OPENCODE_CONFIG_DIR goes in set to it, and XDG_CONFIG_HOME does not (it would move every other
+/// program's settings), so OpenCode inside reads what is mounted. The variable still comes
+/// first; an empty or relative XDG_CONFIG_HOME is ignored, and ~/.config/opencode is the last
+/// resort. settings=own follows it too.
 #[test]
 fn opencodes_folder_under_xdg_config_home_is_mounted_and_the_variable_goes_in() {
     let named = |run: &[String], variable: &str| run.iter().any(|word| word.starts_with(variable));
@@ -896,15 +898,15 @@ fn opencodes_folder_under_xdg_config_home_is_mounted_and_the_variable_goes_in() 
         "{run:?}"
     );
     assert!(
-        holds(&run, &["-e", &format!("XDG_CONFIG_HOME={}", xdg.display())]),
+        holds(&run, &["-e", &format!("OPENCODE_CONFIG_DIR={folder}")]),
         "{run:?}"
     );
+    assert!(!named(&run, "XDG_CONFIG_HOME="), "{run:?}");
     let default = rig.home.join(".config/opencode").display().to_string();
     assert!(
         !holds(&run, &["-v", &format!("{default}:{default}")]),
         "{run:?}"
     );
-    assert!(!named(&run, "OPENCODE_CONFIG_DIR="), "{run:?}");
 
     // OPENCODE_CONFIG_DIR wins, and XDG_CONFIG_HOME stays out.
     let rig = Rig::new();
@@ -964,15 +966,10 @@ fn opencodes_folder_under_xdg_config_home_is_mounted_and_the_variable_goes_in() 
         "{mine}:{folder} in {run:?}"
     );
     assert!(
-        holds(
-            &run,
-            &[
-                "-e",
-                &format!("XDG_CONFIG_HOME={}", rig.base.join("xdg-config").display())
-            ]
-        ),
+        holds(&run, &["-e", &format!("OPENCODE_CONFIG_DIR={folder}")]),
         "{run:?}"
     );
+    assert!(!named(&run, "XDG_CONFIG_HOME="), "{run:?}");
 }
 
 /// The two accounts: a copy of the default whose first line sets CLAUDE_CONFIG_DIR, not

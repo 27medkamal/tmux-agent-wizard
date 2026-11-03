@@ -68,13 +68,15 @@ case "$agent" in
                  unset OPENCODE_CONFIG_DIR ;;
             esac
             # OpenCode's folder as the integration finds it: the variable, else opencode under a
-            # full-path XDG_CONFIG_HOME (passed in below, like the variable, so OpenCode inside reads
-            # the folder that is mounted at its own path), else under ~/.config.
+            # full-path XDG_CONFIG_HOME, else under ~/.config. When XDG_CONFIG_HOME names it, the
+            # variable that goes in is OPENCODE_CONFIG_DIR, set to that folder (mounted at its own
+            # path), and XDG_CONFIG_HOME itself stays out: it would move the settings of every
+            # program in the container, and a folder of it outside the home is root's.
             opencode_folder="${OPENCODE_CONFIG_DIR:-}"
             case "${XDG_CONFIG_HOME:-}" in
               /*) if [ -z "$opencode_folder" ]; then
                     opencode_folder="$XDG_CONFIG_HOME/opencode"
-                    settings_from=XDG_CONFIG_HOME
+                    OPENCODE_CONFIG_DIR="$opencode_folder"
                   fi ;;
             esac
             folders=("${opencode_folder:-$HOME/.config/opencode}" "$HOME/.local/share/opencode")

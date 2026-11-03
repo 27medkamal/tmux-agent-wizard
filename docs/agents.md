@@ -22,16 +22,16 @@ hook script is named `taw-agent-state` rather than herdr's, and it calls `taw`.
 
 | Agent | Config directory (override) | Writes | Reports |
 |---|---|---|---|
-| `pi` | `~/.pi/agent` (`$PI_CODING_AGENT_DIR`) | `extensions/taw-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
-| `omp` | `~/.omp/agent` (`$PI_CONFIG_DIR`, `$PI_CODING_AGENT_DIR`) | `extensions/taw-omp-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
+| `pi` | `~/.pi/agent` (`$PI_CODING_AGENT_DIR`) | `extensions/taw-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`/`error`) |
+| `omp` | `~/.omp/agent` (`$PI_CONFIG_DIR`, `$PI_CODING_AGENT_DIR`) | `extensions/taw-omp-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`/`error`) |
 | `claude` | `~/.claude` (`$CLAUDE_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + a `hooks.SessionStart[*]` and a `hooks.StopFailure[*]` entry in `settings.json` | session id, transcript path, a turn that ended on an API error |
 | `codex` | `~/.codex` (`$CODEX_HOME`) | `taw-agent-state.sh` + `hooks.json` + `hooks = true` in the `[features]` table of `config.toml` (below) | session identity |
 | `copilot` | `~/.copilot` (`$COPILOT_HOME`) | `hooks/taw-agent-state.sh` + `settings.json` | session identity |
 | `devin` | `~/.config/devin` (`$XDG_CONFIG_HOME`) | `taw-agent-state.sh` + `config.json` | session identity |
 | `droid` | `~/.factory` | `hooks/taw-agent-state.sh` + `hooks.json` / `settings.json` | session identity |
 | `kimi` | `~/.kimi-code` (`$KIMI_CODE_HOME`) | `hooks/taw-agent-state.sh` + `config.toml` | session identity, and lifecycle over 12 hook events |
-| `opencode` | `$OPENCODE_CONFIG_DIR` when set, else `~/.config/opencode` (`$XDG_CONFIG_HOME`) | `plugins/taw-agent-state.js`, `taw-tui-session.js` and `taw-opencode/tui.js`, plus an entry in `tui.jsonc` (or `tui.json`) and in `cli.json` | session identity plus lifecycle (`idle`/`working`/`blocked`), reported for the pane each OpenCode TUI is in |
-| `kilo` | `~/.config/kilo` (`$XDG_CONFIG_HOME`) | `plugin/taw-agent-state.js` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
+| `opencode` | `$OPENCODE_CONFIG_DIR` when set, else `~/.config/opencode` (`$XDG_CONFIG_HOME`) | `plugins/taw-agent-state.js`, `taw-tui-session.js` and `taw-opencode/tui.js`, plus an entry in `tui.jsonc` (or `tui.json`) and in `cli.json` | session identity plus lifecycle (`idle`/`working`/`blocked`), reported for the pane each OpenCode TUI is in, and `error` from `opencode run` and Mini |
+| `kilo` | `~/.config/kilo` (`$XDG_CONFIG_HOME`) | `plugin/taw-agent-state.js` | session identity plus lifecycle (`idle`/`working`/`blocked`/`error`) |
 | `hermes` | `~/.hermes` (`$HERMES_HOME`) | `plugins/taw-agent-state/{plugin.yaml,__init__.py}` + `config.yaml` | session identity |
 | `qodercli` | `~/.qoder` (`$QODER_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + `settings.json` | session identity |
 | `qwen` | `~/.qwen` (`$QWEN_HOME`) | `hooks/taw-agent-state.sh` + `settings.json` | session identity |
@@ -40,6 +40,18 @@ hook script is named `taw-agent-state` rather than herdr's, and it calls `taw`.
 | `antigravity-cli` | `~/.gemini/config` (`$ANTIGRAVITY_CLI_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + `hooks.json` | session identity, on `PreInvocation` |
 | `grok` | `~/.grok` (`$GROK_HOME`) | `hooks/taw-agent-state.sh` + `hooks/taw.json` | session identity |
 | `letta` (experimental) | `~/.letta` | `hooks/taw-agent-session.sh` + a `hooks.SessionStart[*]` entry in `settings.json` | session identity |
+
+OpenCode, Kilo, pi and omp also report `error` when a turn ends on an error, with the first
+line of its message: the record [Report an error](agents/report.md#report-an-error) describes,
+which stays until the next turn starts. OpenCode and Kilo report it on `session.error`, but not
+for a turn you stopped with Esc (`MessageAbortedError`) or a reply cut at the model's output
+limit (`MessageOutputLengthError`): those show `blocked` until the idle that follows, as they
+always have. For OpenCode this is the plugin of `opencode run` and Mini; a full OpenCode TUI,
+which `taw-tui-session.js` reports for, still shows `blocked` for an error. pi and omp report
+it when a turn ends with `stopReason` `error` that the agent does not retry: through an error
+it retries by itself the pane stays `working` (omp shows `blocked` if no retry comes), and an
+aborted turn or one cut at the output limit ends `idle`. Codex, Gemini and the other agents
+report no error, since none of them gives taw a signal it can trust.
 
 `uninstall` reverts each edited config file byte-for-byte, provided nothing else
 touched it since install; `status` prints installed/not, the file path, and the

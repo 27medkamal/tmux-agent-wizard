@@ -298,7 +298,7 @@ its own. A key passed by name (`pass`) works for any agent.
 | claude | mise (`claude`) | `~/.claude` and `~/.claude.json`, or `$CLAUDE_CONFIG_DIR` | `/login` once on a Mac (on Linux your login is already there) | `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY` | `--dangerously-skip-permissions` | untested |
 | codex | mise (`npm:@openai/codex`) | `$CODEX_HOME` or `~/.codex` | `codex login --device-auth` (device codes allowed in your ChatGPT security settings) | `OPENAI_API_KEY` | `--dangerously-bypass-approvals-and-sandbox` | untested |
 | gemini | mise (`npm:@google/gemini-cli`) | `~/.gemini` | log in on your machine first; Google's login needs a browser to come back to the container | `GEMINI_API_KEY` | `--yolo` | untested |
-| opencode | mise (`opencode`) | `~/.config/opencode` and `~/.local/share/opencode` | `opencode auth login` | the provider's own | `--auto` | untested |
+| opencode | mise (`opencode`) | `$OPENCODE_CONFIG_DIR` or `~/.config/opencode`, and `~/.local/share/opencode` | `opencode auth login` | the provider's own | `--auto` | untested |
 | copilot | mise (`npm:@github/copilot`) | `$COPILOT_HOME` or `~/.copilot` | `/login`, a code you type at github.com/login/device | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` | `--allow-all` | untested |
 | cursor | Cursor's installer | `$CURSOR_CONFIG_DIR` or `~/.cursor` | `cursor-agent login` | `CURSOR_API_KEY` | `--force` | untested |
 | amp | mise (`npm:@sourcegraph/amp`) | `~/.config/amp` | `amp login` | `AMP_API_KEY` | `--dangerously-allow-all` | untested |
@@ -307,6 +307,9 @@ its own. A key passed by name (`pass`) works for any agent.
 | kimi | Kimi Code's installer | `$KIMI_CODE_HOME` or `~/.kimi-code` | `kimi login`, a code you type in a browser | | `--auto` | untested |
 | pi | mise (`npm:@mariozechner/pi-coding-agent`) | `$PI_CODING_AGENT_DIR` or `~/.pi/agent` | `/login` | the provider's own | nothing to add: pi never asks | untested |
 | letta | mise (`npm:@letta-ai/letta-code`) | `~/.letta` | the key | `LETTA_API_KEY` | `--yolo` | untested |
+
+An `OPENCODE_CONFIG_DIR` that is not a full path is left out, with a line saying so, and OpenCode inside
+reads `~/.config/opencode`; an empty one counts as unset.
 
 The default refuses any other agent with its line, `taw sandbox default: no recipe for qodercli;
 add one to a copy (taw sandbox new)`; a recipe is one entry of the script, and `taw skill` tells an

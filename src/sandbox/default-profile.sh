@@ -59,8 +59,15 @@ case "$agent" in
   gemini)   install=npm:@google/gemini-cli
             folders=("$HOME/.gemini")
             skip=(--yolo) ;;
-  opencode) install=opencode
-            folders=("$HOME/.config/opencode" "$HOME/.local/share/opencode")
+  opencode) install=opencode settings_from=OPENCODE_CONFIG_DIR
+            # A variable that is not a full path is left out: Docker would take it for the name of
+            # a volume, and the agent inside would read it from its own working folder.
+            case "${OPENCODE_CONFIG_DIR:-}" in
+              ""|/*) ;;
+              *) say "OPENCODE_CONFIG_DIR is not a full path, so the sandbox leaves it out"
+                 unset OPENCODE_CONFIG_DIR ;;
+            esac
+            folders=("${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}" "$HOME/.local/share/opencode")
             skip=(--auto) ;;
   copilot)  install=npm:@github/copilot settings_from=COPILOT_HOME
             folders=("${COPILOT_HOME:-$HOME/.copilot}")

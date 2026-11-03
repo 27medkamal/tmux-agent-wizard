@@ -787,9 +787,10 @@ fn claudes_config_dir_is_its_one_folder_when_it_is_set() {
 }
 
 /// The agents whose settings folder a variable can name, and the variable.
-const SETTINGS_VARIABLES: [(&str, &str); 7] = [
+const SETTINGS_VARIABLES: [(&str, &str); 8] = [
     ("claude", "CLAUDE_CONFIG_DIR"),
     ("codex", "CODEX_HOME"),
+    ("opencode", "OPENCODE_CONFIG_DIR"),
     ("copilot", "COPILOT_HOME"),
     ("cursor-agent", "CURSOR_CONFIG_DIR"),
     ("qwen", "QWEN_HOME"),
@@ -830,6 +831,42 @@ fn a_settings_folder_named_by_a_variable_goes_in_with_that_variable_beside_home(
         assert!(
             !run.iter().any(|word| word.starts_with(&named)),
             "{command}: {run:?}"
+        );
+    }
+}
+
+/// An OPENCODE_CONFIG_DIR that is empty counts as unset, and one that is not a full path is
+/// left out with a line saying so: Docker would read `-v name:name` as a volume, and OpenCode
+/// inside would look for it in its own working folder. Either way the folder it reads by
+/// default is the one mounted.
+#[test]
+fn an_empty_or_relative_opencode_config_dir_is_left_out_of_the_sandbox() {
+    for (value, said) in [("", false), ("elsewhere/opencode", true)] {
+        let rig = Rig::new();
+
+        let out = rig.run_with(&["opencode"], &[("OPENCODE_CONFIG_DIR", value)]);
+
+        assert!(out.status.success(), "{value:?}: {}", stderr(&out));
+        let run = rig.the_run();
+        let default = rig.home.join(".config/opencode").display().to_string();
+        assert!(
+            holds(&run, &["-v", &format!("{default}:{default}")]),
+            "{value:?}: {run:?}"
+        );
+        assert!(
+            !run.iter()
+                .any(|word| word.starts_with("OPENCODE_CONFIG_DIR=")),
+            "{value:?}: {run:?}"
+        );
+        assert!(
+            !run.iter().any(|word| word.contains("elsewhere")),
+            "{value:?}: {run:?}"
+        );
+        assert_eq!(
+            stderr(&out).contains("OPENCODE_CONFIG_DIR is not a full path"),
+            said,
+            "{value:?}: {}",
+            stderr(&out)
         );
     }
 }

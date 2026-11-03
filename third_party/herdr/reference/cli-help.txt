@@ -17,12 +17,10 @@ Commands:
   explain    Explain agent detection state
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr agent list ---
 List agents
@@ -240,12 +238,10 @@ Commands:
   report-metadata       Report display-only pane metadata
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr pane list ---
 List panes
@@ -757,12 +753,10 @@ Commands:
   close            Close a workspace
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr workspace list ---
 List workspaces
@@ -862,12 +856,10 @@ Commands:
   close   Close a tab
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr tab list ---
 List tabs
@@ -947,12 +939,10 @@ Commands:
   remove  Remove a worktree checkout
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr worktree list ---
 List worktree workspaces
@@ -1052,12 +1042,10 @@ Commands:
   show  Show a notification
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr notification show ---
 Show a notification
@@ -1090,12 +1078,10 @@ Commands:
   delete  Delete a stopped session
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr session list ---
 List sessions
@@ -1148,12 +1134,10 @@ Commands:
   status     Show integration status
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr integration install ---
 Install an integration
@@ -1200,12 +1184,10 @@ Commands:
   pane        Manage plugin-owned panes
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr plugin install ---
 Install a plugin from GitHub
@@ -1325,12 +1307,10 @@ Commands:
   schema    Print or write the bundled API schema
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr api snapshot ---
 Print the live session snapshot
@@ -1358,12 +1338,10 @@ Commands:
   reset-keys  Reset custom keybindings
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr config check ---
 Validate config.toml and print diagnostics
@@ -1385,12 +1363,10 @@ Commands:
   set   Choose the update channel
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr channel show ---
 Print the configured update channel
@@ -1419,12 +1395,10 @@ Commands:
   reload-agent-manifests  Reload local agent detection manifest overrides
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr server stop ---
 Stop the running server
@@ -1468,12 +1442,10 @@ Commands:
   title    Manage the outer terminal title
 
 Are you an AI? Use these resources ONLY IF your task specifically asks you to:
-  Help a human understand or set up Herdr for the first time:
-    https://herdr.dev/agent-guide.md
-  Debug or investigate a problem with Herdr:
-    https://herdr.dev/llms.txt
   Control Herdr panes, agents, or workspaces:
     SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill
+  Help a human understand or set up Herdr, or debug a problem with it:
+    read the source and docs: https://github.com/herdrdev/herdr
 
 --- herdr terminal attach ---
 Attach directly to a terminal stream

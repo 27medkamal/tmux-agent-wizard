@@ -273,7 +273,7 @@ one outside tmux; taw is for the people who stay in tmux.
 
 ### Agents can drive agents
 
-Every verb is a JSON CLI, and `taw skill` prints a skill any agent can read.
+Every verb is a JSON CLI, and `taw --skill` prints a skill any agent can read.
 [CLI](cli.md)
 
 </div>

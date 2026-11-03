@@ -230,3 +230,29 @@ fn the_documents_say_when_the_job_in_front_of_a_pane_is_read() {
         "docs/PARITY.md still says an npm Codex is named only by its launch hint"
     );
 }
+
+/// What the Agents page says of the Claude install's StopFailure entry, and the matcher the page
+/// describes is the one `src/integration/claude.rs` installs: every kind but `max_output_tokens`.
+#[test]
+fn the_agents_page_says_the_claude_install_adds_a_stop_failure_entry_and_to_reinstall() {
+    let page = flat(&read("docs/agents.md"));
+    for needle in [
+        "a `hooks.SessionStart[*]` and a `hooks.StopFailure[*]` entry in `settings.json`",
+        "The Claude install also adds a `hooks.StopFailure[*]` entry that runs the same script with `failure`",
+        "records the error's kind and the first line of Claude's message with `taw pane report-error`, and the pane shows `error` until its next turn starts",
+        "takes every kind Claude names but `max_output_tokens`",
+        "after updating taw, running `taw integration install claude` again adds the `StopFailure` entry once",
+    ] {
+        assert!(
+            page.contains(needle),
+            "the Agents page does not say: {needle}"
+        );
+    }
+    let claude = read("src/integration/claude.rs");
+    let matcher = claude
+        .lines()
+        .find_map(|line| line.strip_prefix("const STOP_FAILURE_MATCHER: &str = \""))
+        .expect("STOP_FAILURE_MATCHER");
+    assert!(matcher.contains("|unknown)$"), "{matcher}");
+    assert!(!matcher.contains("max_output_tokens"), "{matcher}");
+}

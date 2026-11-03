@@ -24,7 +24,7 @@ hook script is named `taw-agent-state` rather than herdr's, and it calls `taw`.
 |---|---|---|---|
 | `pi` | `~/.pi/agent` (`$PI_CODING_AGENT_DIR`) | `extensions/taw-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
 | `omp` | `~/.omp/agent` (`$PI_CONFIG_DIR`, `$PI_CODING_AGENT_DIR`) | `extensions/taw-omp-agent-state.ts` | session identity plus lifecycle (`idle`/`working`/`blocked`) |
-| `claude` | `~/.claude` (`$CLAUDE_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + a `hooks.SessionStart[*]` entry in `settings.json` | session id, transcript path |
+| `claude` | `~/.claude` (`$CLAUDE_CONFIG_DIR`) | `hooks/taw-agent-state.sh` + a `hooks.SessionStart[*]` and a `hooks.StopFailure[*]` entry in `settings.json` | session id, transcript path, a turn that ended on an API error |
 | `codex` | `~/.codex` (`$CODEX_HOME`) | `taw-agent-state.sh` + `hooks.json` + `hooks = true` in the `[features]` table of `config.toml` (below) | session identity |
 | `copilot` | `~/.copilot` (`$COPILOT_HOME`) | `hooks/taw-agent-state.sh` + `settings.json` | session identity |
 | `devin` | `~/.config/devin` (`$XDG_CONFIG_HOME`) | `taw-agent-state.sh` + `config.json` | session identity |
@@ -218,6 +218,16 @@ To move an existing install over, run `taw integration install claude` again: ta
 command is replaced, not added twice (a hook of yours, or another tool's, that sits in
 the same group stays where it is, and so does it on uninstall), and `uninstall` still
 gives back the file as it was before the first install.
+
+The Claude install also adds a `hooks.StopFailure[*]` entry that runs the same script with
+`failure`. Claude runs it when a turn ends on an API error after its own retries (a rate limit,
+an overloaded server, a login that has run out). The script records the error's kind and the
+first line of Claude's message with `taw pane report-error`, and the pane shows `error` until its
+next turn starts; working, done and blocked still come from Claude's screen. The entry's matcher
+takes every kind Claude names but `max_output_tokens`, which Claude itself does not count as a
+failure, and inside a sandbox the entry reports nothing. An install made by an older taw has the
+`SessionStart` entry only: `taw integration status` says so in its `note`, and after updating
+taw, running `taw integration install claude` again adds the `StopFailure` entry once.
 
 An integration is worth installing for the agents it covers, but it is not required:
 without one, a pane's state comes from manifest-based screen detection, which is how

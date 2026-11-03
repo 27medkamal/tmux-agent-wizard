@@ -495,3 +495,68 @@ fn claude_dialog_under_a_running_sub_agent_list_still_reads_blocked() {
     );
     assert!(e.visible_blocker);
 }
+
+// ---------------------------------------------------------------------------
+// Claude Code 2.1.316 draws its spinner line with a tip row under it while a turn runs
+// (`  ⎿  Tip: ...`), and no `esc to interrupt` in its footer. The spinner line is the only
+// sign of the turn, and the turn rules look for it in the bottom 12 non-empty lines.
+// Rows under the prompt box (sub-agent and teammate rows, a draft of several lines in
+// the box) push it out of those 12, and the screen read as the prompt box at rest: a
+// `done`, with the tip as its body, while the turn was still running.
+// ---------------------------------------------------------------------------
+
+fn claude_rule_id(e: &taw::detect::Evaluation) -> Option<&str> {
+    e.matched_rule.as_ref().map(|r| r.id.as_str())
+}
+
+#[test]
+fn claude_2_1_316_turn_with_a_tip_and_little_under_the_box_is_working() {
+    let e = evaluate_screen(&claude_with_supplement(), "claude-2.1.316-working-tip.txt");
+    assert_eq!(e.state, AgentState::Working);
+    assert_eq!(claude_rule_id(&e), Some("live_turn_working"));
+}
+
+#[test]
+fn claude_2_1_316_turn_with_many_rows_under_the_box_is_working() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.316-working-tip-subagents.txt",
+    );
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(
+        claude_rule_id(&e),
+        Some("taw_turn_spinner_above_prompt_box")
+    );
+    assert!(e.visible_working);
+
+    let without_supplement = evaluate_screen(&claude(), "claude-2.1.316-working-tip-subagents.txt");
+    assert_eq!(
+        claude_rule_id(&without_supplement),
+        Some("live_prompt_box"),
+        "upstream behaviour is idle, if this fails herdr fixed it upstream"
+    );
+}
+
+#[test]
+fn claude_2_1_316_turn_with_a_long_draft_in_the_box_is_working() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.316-working-tip-long-input.txt",
+    );
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(
+        claude_rule_id(&e),
+        Some("taw_turn_spinner_above_prompt_box")
+    );
+}
+
+#[test]
+fn claude_2_1_316_finished_turn_with_many_rows_under_the_box_is_idle() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.316-finished-subagents.txt",
+    );
+    assert_eq!(e.state, AgentState::Idle);
+    assert_eq!(claude_rule_id(&e), Some("live_prompt_box"));
+    assert!(e.visible_idle);
+}

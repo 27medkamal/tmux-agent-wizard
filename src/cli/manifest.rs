@@ -282,8 +282,8 @@ mod tests {
             .map(|rule| rule["id"].as_str().unwrap())
             .collect();
 
-        assert_eq!(result["supplement_rules"], 6);
-        assert_eq!(taw_rule_ids.len(), 6);
+        assert_eq!(result["supplement_rules"], 7);
+        assert_eq!(taw_rule_ids.len(), 7);
         for id in [
             "taw_live_turn_working_dot",
             "taw_live_turn_working_vim_footer",
@@ -291,6 +291,7 @@ mod tests {
             "taw_background_agents_working_asterisk",
             "taw_stop_hooks_working",
             "taw_subagent_running",
+            "taw_turn_spinner_above_prompt_box",
         ] {
             assert!(
                 taw_rule_ids.contains(&id),
@@ -332,7 +333,7 @@ mod tests {
             .iter()
             .find(|m| m["id"] == "claude")
             .expect("claude in the list");
-        assert_eq!(claude["supplement_rules"], 6);
+        assert_eq!(claude["supplement_rules"], 7);
 
         let codex = manifests
             .iter()

@@ -1,0 +1,18 @@
+ ▐▛███▜▌   Claude Code v2.1.316
+▝▜█████▛▘  Fable 5.1 · Claude Team
+  ▘▘ ▝▝    /home/you/code/api
+
+❯ Review the parser change with the team and fix what they find.
+
+⏺ I will hand the review to the team and start on the fix list.
+
+⏺ Read(src/parser.rs)
+  ⎿  Read 412 lines
+
+✶ Proofreading… (1m 12s · ↓ 3.4k tokens · thinking)
+  ⎿  Tip: Use /feedback to help us improve!
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ auto mode on · ← for agents

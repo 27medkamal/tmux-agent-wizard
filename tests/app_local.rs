@@ -3565,6 +3565,47 @@ fn going_back_into_the_session_the_app_attached_has_the_one_you_left_as_last_ses
     assert_eq!(back.trim(), other, "switch-client -l goes back to it");
 }
 
+/// The session the popup key sent the client back from has closed since (from the list, or its last pane ended):
+/// Enter on a third session goes through the session the client came to it from, so prefix + L still has somewhere
+/// to go. The app went in plainly here for a while (a new client with no last session, "Can't find last session").
+#[test]
+fn a_session_you_left_that_has_closed_since_goes_in_through_the_one_before_it() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    let term = terminal(120);
+    let (first, other, name) = went_in_and_moved(&mac, &term, "app --child");
+    mac.tmux_ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        "gamma",
+        "-c",
+        &mac.work_dir().display().to_string(),
+    ]);
+    let pid = clients_of(&mac)
+        .into_iter()
+        .find(|(_, client, _)| *client == name)
+        .map(|(pid, _, _)| pid)
+        .expect("the app's client is listed");
+    press(&term, &["F5"]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("gamma")
+    });
+    mac.tmux_ok(&["kill-session", "-t", &format!("={other}")]);
+    let keys: Vec<String> = "/gamma".chars().map(String::from).collect();
+    press(&term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(&term, &["Enter"]);
+    let (_, name, now, last) = new_client_sessions(&mac, pid);
+    assert_eq!(now, "gamma", "Enter went into the third session");
+    assert_eq!(
+        last, first,
+        "the client's last session is the one it came to the closed one from"
+    );
+    mac.tmux_ok(&["switch-client", "-c", &name, "-l"]);
+    let back = mac.tmux_ok(&["display-message", "-p", "-c", &name, "#{session_name}"]);
+    assert_eq!(back.trim(), first, "switch-client -l goes back to it");
+}
+
 /// Back on the list by the popup key from the session the app went into, without moving, Enter on that session again
 /// goes through the session the client came to it from: the app used to go through the session itself, a plain attach
 /// with no last session.

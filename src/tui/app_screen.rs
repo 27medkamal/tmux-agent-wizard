@@ -1151,7 +1151,7 @@ impl Feed<'_> {
     }
 
     /// The session the next attach, to `target`, goes through ([`Feed::last_attached`]), or, when that is the target
-    /// itself, the one before it ([`Feed::before_attached`]); `None` when neither is a live session other than the
+    /// itself or gone, the one before it ([`Feed::before_attached`]); `None` when neither is a live session other than the
     /// target, and the attach is then a plain one. Both are taken: the attach that follows sets them again.
     fn came_from(&mut self, landed: &crate::cli::open::Landed, target: &str) -> Option<String> {
         let last = self.last_attached.take();
@@ -1159,9 +1159,9 @@ impl Feed<'_> {
         if let Some(from) = crate::cli::open::usable_from(last.as_deref(), landed) {
             return Some(from.to_string());
         }
-        // The session the client was in is the target: a client that lands there came from the one before it.
-        let same = last.is_some() && landed.from_id.is_some();
-        let before = before.filter(|_| same)?;
+        // The session the client was in is the target, or it is gone: a client that lands there came from the one
+        // before it, and with that one gone too (or the target itself) the attach is a plain one.
+        let before = before?;
         let landed = crate::cli::open::landed(self.tmux, target, Some(&before));
         crate::cli::open::usable_from(Some(&before), &landed).map(str::to_string)
     }

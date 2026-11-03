@@ -70,10 +70,16 @@
 #    may follow it, up to the box's top border. A reply that ends in an ellipsis higher up
 #    the transcript, or a finished turn's `✻ Worked for 38s` line, never counts.
 #  * The spinner shapes are the two turn rules' own: herdr's frames and taw's `●`,
-#    a verb ending in an ellipsis, then the time in brackets or nothing. Two more shapes
-#    count: `✶ Mustering… (running stop hooks… 1/2 · 6s · ↓ 4 tokens)`, the turn running its
-#    Stop hooks (`taw_stop_hooks_working` reads it only in the bottom lines), and the narrow
-#    pane's `✶ Proofreading… (thinking)`, with no room left for the time.
+#    a verb ending in an ellipsis, then a bracket or nothing. The bracket starts with what
+#    Claude 2.1.316 puts first in it (its spinner component): the time (`(1m 12s · ...)`,
+#    `(12s)`), the tokens (`(↓ 3.4k tokens)`), a hook's status, which ends in an ellipsis
+#    (`(running stop hooks… 1/2 · 6s · ↓ 4 tokens)`, the turn running its Stop hooks, which
+#    `taw_stop_hooks_working` reads only in the bottom lines), or the thinking and tool text
+#    it draws there when the time does not fit, in a pane of about 35 to 47 columns:
+#    `thinking`, `still thinking`, `thinking more`, `thinking some more`, `deep in thought`
+#    (each may end ` with high effort`), `thought for 4s`, `running tool for 12s`,
+#    `ran tool for 3s` and `picking the thought back up`. Any other bracket, such as a reply
+#    that ends `Wait… (see above)`, does not count.
 #  * The frame must stand in the first column, where Claude draws its spinner (every
 #    fixture from 2.1.227 to 2.1.316 has it there). Claude indents each line of a reply
 #    after its first by two columns, so a reply that quotes a spinner line, or a list item
@@ -179,7 +185,7 @@ state = "working"
 priority = 970
 region = "above_prompt_box"
 visible_working = true
-regex = ['(?m)^[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}\x{25CF}][ \t]+\S[^\n]*\x{2026}(?:[ \t]+\((?:\d+[smh](?:[ \t]|\x{00B7})|thinking\)|running stop hooks)[^\n]*|[ \t]*)\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}\z']
+regex = ['(?m)^[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}\x{25CF}][ \t]+\S[^\n]*\x{2026}(?:[ \t]+\((?:\d+[smh](?:[ \t]|\x{00B7}|\))|[\x{2191}\x{2193}][ \t]|thinking|still thinking|deep in thought|thought for \d|running |ran tool for |picking the thought back up|[^\n]*\x{2026})[^\n]*|[ \t]*)\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}\z']
 not = [
   { contains = ["do you want to proceed?"] },
   { contains = ["esc to cancel"] },

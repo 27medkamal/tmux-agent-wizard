@@ -595,6 +595,82 @@ fn claude_2_1_316_other_turn_shapes_with_many_rows_under_the_box_are_working() {
     }
 }
 
+/// In a pane of about 35 to 47 columns Claude 2.1.316 draws its thinking or tool text in
+/// the spinner's bracket in place of the time. Such a turn stays working when sub-agent rows
+/// under the box push the spinner line out of the bottom lines.
+#[test]
+fn claude_2_1_316_mid_width_thinking_text_with_many_rows_under_the_box_is_working() {
+    let fixture = "claude-2.1.316-working-thinking-some-more-narrow-subagents.txt";
+    let e = evaluate_screen(&claude_with_supplement(), fixture);
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(
+        claude_rule_id(&e),
+        Some("taw_turn_spinner_above_prompt_box")
+    );
+    let without_supplement = evaluate_screen(&claude(), fixture);
+    assert_eq!(
+        claude_rule_id(&without_supplement),
+        Some("live_prompt_box"),
+        "upstream behaviour is idle, if this fails herdr fixed it upstream"
+    );
+}
+
+/// Every text Claude 2.1.316 puts first in the spinner's bracket (its spinner component:
+/// the time, the tokens, a hook's status, the thinking and tool text) reads working in place
+/// of the mid-width fixture's spinner line; a bracket that starts with none of them, as a
+/// reply line may, does not.
+#[test]
+fn claude_2_1_316_every_spinner_bracket_shape_with_many_rows_under_the_box_is_working() {
+    let fixture = "claude-2.1.316-working-thinking-some-more-narrow-subagents.txt";
+    let base = screen(fixture);
+    let spinner = "\u{2736} Proofreading\u{2026} (thinking some more)";
+    assert!(base.contains(spinner), "{fixture} has no spinner line");
+    let evaluate_line = |line: &str| {
+        let content = base.replace(spinner, line);
+        evaluate(
+            &claude_with_supplement(),
+            &Snapshot {
+                content: &content,
+                osc_title: FAKE_IDLE_OSC_TITLE,
+                osc_progress: "",
+            },
+        )
+    };
+    for bracket in [
+        "(still thinking)",
+        "(thinking more)",
+        "(deep in thought)",
+        "(still thinking with high effort)",
+        "(thought for 4s)",
+        "(running tool for 12s)",
+        "(ran tool for 3s)",
+        "(picking the thought back up)",
+        "(picking the thought back up (2 of 3))",
+        "(12s)",
+        "(\u{2193} 3.4k tokens)",
+        "(running PostToolUse hooks\u{2026} 1/2)",
+        "(Checking the format\u{2026} \u{b7} 4s)",
+    ] {
+        let line = format!("\u{2736} Proofreading\u{2026} {bracket}");
+        let e = evaluate_line(&line);
+        assert_eq!(
+            claude_rule_id(&e),
+            Some("taw_turn_spinner_above_prompt_box"),
+            "{line}"
+        );
+        assert_eq!(e.state, AgentState::Working, "{line}");
+    }
+    let reply = "\u{25cf} Hmm\u{2026} (see above)";
+    let e = evaluate_line(reply);
+    assert_eq!(
+        e.state,
+        AgentState::Idle,
+        "{reply}: {:?}",
+        claude_rule_id(&e)
+    );
+    assert_eq!(claude_rule_id(&e), Some("live_prompt_box"), "{reply}");
+}
+
 #[test]
 fn claude_2_1_316_finished_turn_with_many_rows_under_the_box_is_idle() {
     let e = evaluate_screen(

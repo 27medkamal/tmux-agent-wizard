@@ -1,0 +1,28 @@
+ ▐▛███▜▌   Claude Code v2.1.316
+▝▜█████▛▘  Fable 5.1 · Claude Team
+  ▘▘ ▝▝    /home/you/code/api
+
+❯ Review the parser change with the team
+  and fix what they find.
+
+⏺ I will hand the review to the team and
+  start on the fix list.
+
+✶ Proofreading… (thinking some more)
+  ⎿  Tip: Use /feedback to help us
+     improve!
+
+─────────────────────────────────────────────
+❯ 
+─────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ auto mode on
+
+  ⏺ main
+  ◯ reviewer   Review the parser c…   idle
+  ◯ builder    Build the release a…   idle
+  ◯ docs       Bring the parser do…   idle
+  ◯ bench      Run the parser benc…   idle
+  ◯ fuzz       Fuzz the tokenizer …   idle
+  ◯ lint       Read the clippy out…   idle
+  ◯ triage     Sort the open parse…   idle
+  ◯ notes      Write the release n…   idle

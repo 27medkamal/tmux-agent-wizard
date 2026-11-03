@@ -372,6 +372,66 @@ fn a_prompt_to_a_blocked_agent_is_refused_and_force_types_it() {
 }
 
 #[test]
+fn a_prompt_whose_turn_ends_on_an_error_returns_the_error_at_once() {
+    let f = Fixture::start();
+    let pane = f.agent("report idle\nmark ready\nread line\nmark errored\nreport error\nsleep 600");
+
+    let (code, envelope, took) = f.prompt(&pane, &[]);
+
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(status_of(&envelope), "error", "{envelope}");
+    assert!(
+        took < GATE,
+        "the verb waited out the gate for an agent that errored: {took:?}"
+    );
+}
+
+/// What Claude's StopFailure hook does: the error is recorded (`pane report-error`) and the state is
+/// left to the watcher. A new error after the prompt is the prompt's doing, so the verb does not wait
+/// out the gate for a turn that ended on it before a look saw it working.
+#[test]
+fn a_prompt_whose_turn_ends_on_a_recorded_error_is_not_a_stalled_prompt() {
+    let f = Fixture::start();
+    let pane = f.agent(
+        "report idle\nmark ready\nread line\n\"$TAW\" pane report-error \"$TMUX_PANE\" --source test \
+         --agent claude --kind rate_limit --message 'API Error: Rate limited' > /dev/null 2>&1\n\
+         mark errored\nsleep 600",
+    );
+
+    let (code, envelope, took) = f.prompt(&pane, &[]);
+
+    assert_eq!(code, 0, "{envelope}");
+    assert!(f.marked("errored"), "the fake never recorded its error");
+    assert!(
+        took < GATE,
+        "the verb waited out the gate for an agent that errored: {took:?}"
+    );
+}
+
+#[test]
+fn a_flagless_agent_wait_returns_an_agent_in_error() {
+    let f = Fixture::start();
+    let pane =
+        f.agent("report working\nmark ready\nsleep 1\nmark errored\nreport error\nsleep 600");
+
+    let began = Instant::now();
+    let (code, envelope) = f
+        .server
+        .taw(&["agent", "wait", &pane, "--timeout", "15000"]);
+
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(status_of(&envelope), "error", "{envelope}");
+    assert!(
+        f.marked("errored"),
+        "the wait returned before the error: {envelope}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "the wait ran on past the error: {envelope}"
+    );
+}
+
+#[test]
 fn an_agent_that_is_working_when_the_prompt_is_sent_is_waited_for_to_the_end_of_its_turn() {
     let f = Fixture::start();
     let pane = f.agent(

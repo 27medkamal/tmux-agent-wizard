@@ -44,9 +44,15 @@ impl StatusArg {
     }
 }
 
-/// The states a flagless `agent wait` / `agent prompt --wait` settles on — herdr's
-/// documented default ("matches idle, done, or blocked").
-const SETTLED: &[AgentState] = &[AgentState::Idle, AgentState::Done, AgentState::Blocked];
+/// The states a flagless `agent wait` / `agent prompt --wait` settles on: herdr's documented default
+/// ("matches idle, done, or blocked"), and `error`, an agent that hit an error and waits on the person
+/// as a blocked one does, which no turn of its own will end.
+const SETTLED: &[AgentState] = &[
+    AgentState::Idle,
+    AgentState::Done,
+    AgentState::Blocked,
+    AgentState::Error,
+];
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
@@ -449,6 +455,9 @@ struct Seen {
     /// `@agent_turn`: the stamp of the agent's last report of work or a wait, which moves with each
     /// one and with nothing else, so it shows a turn that began and ended between two looks.
     turn: String,
+    /// When the agent's last error was recorded (`@agent_error`, in milliseconds), if the pane holds
+    /// one: a new one is the turn ending on it.
+    error_at: Option<u64>,
 }
 
 /// Whether the agent shows that the prompt sent when it was `before` did something to it: it is
@@ -462,14 +471,21 @@ struct Seen {
 /// the text was sent to it (sent only with `--force`), an `idle` or a `done` it was at rest in, and
 /// the `done` that `taw seen` turns back into `idle` are none of them activity, and neither is
 /// anything else that is not working or blocked.
+///
+/// An error the agent hit since is: the `error` state entered since, or an error recorded since (a
+/// mark that is there and is not the one that was), so a prompt whose turn ends on an error before a
+/// look saw it working does not wait out the gate.
 fn activity_since(before: &Seen, now: &Seen) -> bool {
     let at_work = now.state == Some(AgentState::Working);
-    let blocked_anew = now.state == Some(AgentState::Blocked)
-        && (before.state != Some(AgentState::Blocked) || now.since != before.since);
+    let anew = |state: AgentState| {
+        now.state == Some(state) && (before.state != Some(state) || now.since != before.since)
+    };
+    let errored =
+        anew(AgentState::Error) || now.error_at.is_some() && now.error_at != before.error_at;
     // A stamp that is there and is not the one that was: the stamp going is the agent going, which
     // is the watcher taking its record off the pane, and no turn.
     let began_a_turn = !now.turn.is_empty() && now.turn != before.turn;
-    at_work || blocked_anew || began_a_turn
+    at_work || anew(AgentState::Blocked) || errored || began_a_turn
 }
 
 /// Who an agent is, as far as its pane tells, which a wait keeps from the look that began it: another
@@ -569,6 +585,7 @@ fn look_of(out: &str) -> Option<Look> {
         state: record.state,
         since: record.state_since,
         turn: column(0).to_string(),
+        error_at: record.error.as_ref().map(|error| error.at_ms),
     };
     let identity = Identity {
         kind: record.kind.clone(),
@@ -2380,7 +2397,39 @@ mod tests {
             state,
             since: Some(since),
             turn: turn.to_string(),
+            error_at: None,
         }
+    }
+
+    #[test]
+    fn an_error_the_agent_hit_after_the_prompt_is_activity() {
+        let before = seen(Some(AgentState::Idle), 100, "");
+        // The watcher wrote `error` since, at whatever second.
+        assert!(activity_since(
+            &before,
+            &seen(Some(AgentState::Error), 100, "")
+        ));
+        // An error recorded since, while the state is still the one it was.
+        let marked = |state, at| Seen {
+            error_at: Some(at),
+            ..seen(state, 100, "")
+        };
+        assert!(activity_since(
+            &before,
+            &marked(Some(AgentState::Idle), 1_700_000_000_000)
+        ));
+        // The error it was already in, its mark the one it had, is not; a new mark on it is.
+        let errored = marked(Some(AgentState::Error), 1_700_000_000_000);
+        assert!(!activity_since(&errored, &errored.clone()));
+        assert!(activity_since(
+            &errored,
+            &marked(Some(AgentState::Error), 1_700_000_005_000)
+        ));
+        // A mark that has gone is no error.
+        assert!(!activity_since(
+            &marked(Some(AgentState::Idle), 1_700_000_000_000),
+            &seen(Some(AgentState::Idle), 100, "")
+        ));
     }
 
     #[test]
@@ -3123,8 +3172,17 @@ mod tests {
     }
 
     #[test]
-    fn a_flagless_wait_settles_on_idle_done_or_blocked() {
-        assert_eq!(wanted_states(&[]), SETTLED.to_vec());
+    fn a_flagless_wait_settles_on_idle_done_blocked_or_error() {
+        // An agent in `error` waits on the person as a blocked one does: no turn of its own ends it.
+        assert_eq!(
+            wanted_states(&[]),
+            vec![
+                AgentState::Idle,
+                AgentState::Done,
+                AgentState::Blocked,
+                AgentState::Error
+            ]
+        );
         assert_eq!(
             wanted_states(&[StatusArg::Working]),
             vec![AgentState::Working]

@@ -1216,6 +1216,15 @@ fn arbitrate(
         arb.worked();
     }
     let to = if ready { read } else { promote_done(read, o) };
+    // The turn ended on an error the agent's hook recorded (R1): the `idle` or `done` it is at rest in
+    // is `error`, which waits on the person, and is no agent becoming ready. Looking at the pane does
+    // not change that; the next turn does (R2), and so does a question (R3).
+    let to = if matches!(to, AgentState::Idle | AgentState::Done) && live_error(&o.prev).is_some() {
+        AgentState::Error
+    } else {
+        to
+    };
+    let ready = ready && to != AgentState::Error;
     if o.prev.state == Some(to) {
         // The state did not move. If the *occupant* did, that is a kind update and
         // nothing more: reporting it as a transition would re-fire the notification for
@@ -1573,9 +1582,13 @@ fn reported_change(
     let ready = via.is_none() && said == AgentState::Idle && arb.first_idle();
     let to = match via {
         Some(work) => completion(said, Some(work), o.prev.seen, o.foreground()),
+        // A reported `idle` over the `error` the pane holds leaves it `error` (R4), as one over an
+        // unseen `done` leaves it `done`: OpenCode reports `session.idle` after `session.error`.
+        None if said == AgentState::Idle && basis == Some(AgentState::Error) => AgentState::Error,
         None if ready => said,
         None => to,
     };
+    let ready = ready && to != AgentState::Error;
     arb.taken = Taken::after(to, Some(&kind), o);
     if from == Some(to) && via.is_none() && to == record && replaced.is_none() {
         return nothing;
@@ -1794,10 +1807,22 @@ pub struct Update {
     pub acquiring: Option<MarkWrite>,
     /// The notification the change earns (see [`notice`]).
     pub notice: Option<Notice>,
+    /// The error record goes (`store::ERROR_OPTIONS`), taken off only while `@agent_error` still holds
+    /// this mark, or in the same invocation as a `working` or `blocked` state written with it (see
+    /// [`error_unset`]).
+    pub unset_error: Option<String>,
 }
 
 /// The writes `decision` makes to a pane whose record is `prev` (see [`Update`]).
 pub fn update(prev: &AgentRecord, decision: &Decision) -> Update {
+    Update {
+        unset_error: error_unset(prev, decision),
+        ..decided(prev, decision)
+    }
+}
+
+/// [`update`], less the error record's end.
+fn decided(prev: &AgentRecord, decision: &Decision) -> Update {
     // The kind is written only when it changed, and the name goes with the agent it was
     // given to.
     let recorded = |kind: &str| Update {
@@ -2511,12 +2536,57 @@ fn is_summary_words(text: &str) -> bool {
     })
 }
 
-/// The notification body for a transition into `error`, the one place it is made: the pane
-/// title, which is what the blocked class shows when its rule has no text of its own. The
-/// error record (`@agent_error_message`) is not kept yet; once it is, its first line goes
-/// here ahead of the title, so the toast says what went wrong.
+/// The notification body for a transition into `error`, the one place it is made: the message the
+/// error record keeps (`@agent_error_message`, its first line, as `store::error_message` cut it), so
+/// the toast says what went wrong, and the pane title, which is what the blocked class shows when its
+/// rule has no text of its own, when the agent said nothing of it.
 fn error_detail(o: &Observed) -> String {
-    o.title.trim().to_string()
+    o.prev
+        .error
+        .as_ref()
+        .map(|error| error.message.trim())
+        .filter(|message| !message.is_empty())
+        .map_or_else(|| o.title.trim().to_string(), str::to_string)
+}
+
+/// The error mark the pane's record holds (`@agent_error`), unless it is stale (R5): older than the
+/// `working` state written after it, which a new turn began at. `@agent_state_since` is in whole
+/// seconds and the mark in milliseconds, so a mark is stale only when it is older than the start of
+/// the second the turn was written in: one recorded in that same second is kept, as it may be the
+/// error the turn ended on, recorded while its spinner still showed.
+fn live_error(prev: &AgentRecord) -> Option<&store::ErrorMark> {
+    prev.error.as_ref().filter(|_| !stale_error(prev))
+}
+
+/// Whether the pane's error mark is older than the `working` state written after it (R5): a hook that
+/// landed late, which the next read takes off.
+fn stale_error(prev: &AgentRecord) -> bool {
+    match (&prev.error, prev.state, prev.state_since) {
+        (Some(error), Some(AgentState::Working), Some(since)) => {
+            error.at_ms < since.saturating_mul(1000)
+        }
+        _ => false,
+    }
+}
+
+/// The error mark a decision takes off the pane, as `@agent_error` holds it, for the write to take it
+/// off only while the pane still holds it: a transition into `working` (R2) or `blocked` (R3), a
+/// report of either or of a turn between two reads (R4), and a stale mark (R5). A read of `working`
+/// over `working` takes off no live mark: the hook can land while the spinner still shows (the
+/// working-to-idle hold), and the `idle` read after it is the error.
+fn error_unset(prev: &AgentRecord, decision: &Decision) -> Option<String> {
+    let mark = prev.error.as_ref()?;
+    // A clear takes the record off whole.
+    if matches!(decision, Decision::NoAgent { .. }) {
+        return None;
+    }
+    let new_turn = |state: &AgentState| matches!(state, AgentState::Working | AgentState::Blocked);
+    let clears = match decision {
+        Decision::Transition { to, .. } => new_turn(to),
+        Decision::Reported { reported, via, .. } => new_turn(reported) || via.is_some(),
+        _ => false,
+    };
+    (clears || stale_error(prev)).then(|| mark.value())
 }
 
 /// True for a line that is only an input caret or box and rule glyphs (and spaces): the
@@ -8595,5 +8665,250 @@ mod tests {
         back.rule = Some(store::SUSPENDED_RULE.to_string());
         let decision = decide_at(&observed("claude", "", back), Instant::now(), 100, &mut arb);
         assert_eq!(decision, Decision::RuleChanged { rule: None });
+    }
+
+    /// What the StopFailure hook records: an error mark at `at_ms`, with the agent's first line.
+    const ERROR_LINE: &str = "API Error: Rate limited, try again later";
+
+    fn with_error(mut record: AgentRecord, at_ms: u64) -> AgentRecord {
+        record.error = Some(store::ErrorMark::new(at_ms, "rate_limit", Some(ERROR_LINE)));
+        record
+    }
+
+    fn error_notice() -> Option<Notice> {
+        Some(Notice {
+            class: Class::Error,
+            state: AgentState::Error,
+            exit: false,
+        })
+    }
+
+    #[test]
+    fn r1_an_idle_read_over_an_error_mark_is_error_noticed_with_its_message() {
+        // A claude whose turn ended on an error its hook recorded, read at its prompt: from the
+        // working it was in, the done an unseen finish left, and the idle it was looked at in.
+        for from in [AgentState::Working, AgentState::Done, AgentState::Idle] {
+            let prev = with_error(prev(Some("claude"), Some(from), false), 1_000);
+            let o = observed("claude", IDLE, prev.clone());
+            let decision = decide_on(&o);
+            match &decision {
+                Decision::Transition {
+                    from: was,
+                    to,
+                    detail,
+                    ready,
+                    ..
+                } => {
+                    assert_eq!((*was, *to), (Some(from), AgentState::Error), "{from}");
+                    assert_eq!(detail, ERROR_LINE, "the message is the body ({from})");
+                    assert!(!ready, "{from}");
+                }
+                other => panic!("{from}: {other:?}"),
+            }
+            let update = update(&prev, &decision);
+            assert_eq!(
+                update.state.map(|(state, _)| state),
+                Some(AgentState::Error)
+            );
+            assert_eq!(update.notice, error_notice(), "{from}");
+            assert_eq!(
+                update.unset_error, None,
+                "the error stays with its state ({from})"
+            );
+        }
+        // Without the mark the same read is the completion it always was.
+        let o = observed(
+            "claude",
+            IDLE,
+            prev(Some("claude"), Some(AgentState::Working), false),
+        );
+        assert!(matches!(
+            decide_on(&o),
+            Decision::Transition {
+                to: AgentState::Done,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_body_of_an_error_with_no_message_is_the_pane_title() {
+        let mut prev = prev(Some("claude"), Some(AgentState::Working), false);
+        prev.error = Some(store::ErrorMark::new(1_000, "unknown", None));
+        let o = observed("claude", IDLE, prev);
+        assert!(matches!(
+            decide_on(&o),
+            Decision::Transition { to: AgentState::Error, detail, .. } if detail == "\u{2733} fake task"
+        ));
+    }
+
+    #[test]
+    fn r2_working_over_working_keeps_the_mark_and_the_idle_after_it_is_error() {
+        // The hook landed while the spinner still showed: the mark must last to the idle read.
+        let prev = with_error(working_turn(), 1_000);
+        let o = observed("claude", WORKING, prev.clone());
+        let decision = decide_on(&o);
+        assert!(
+            matches!(decision, Decision::Keep | Decision::RuleChanged { .. }),
+            "{decision:?}"
+        );
+        assert_eq!(update(&prev, &decision).unset_error, None);
+        let o = observed("claude", IDLE, prev);
+        assert!(matches!(
+            decide_on(&o),
+            Decision::Transition {
+                to: AgentState::Error,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn r2_r3_a_new_turn_or_a_question_takes_the_error_off_with_the_state() {
+        for (screen, to) in [
+            (WORKING, AgentState::Working),
+            (BLOCKED, AgentState::Blocked),
+        ] {
+            let prev = with_error(prev(Some("claude"), Some(AgentState::Error), true), 1_000);
+            let o = observed("claude", screen, prev.clone());
+            let decision = decide_on(&o);
+            assert!(
+                matches!(decision, Decision::Transition { to: now, .. } if now == to),
+                "{decision:?}"
+            );
+            let update = update(&prev, &decision);
+            assert_eq!(update.state.map(|(state, _)| state), Some(to));
+            assert_eq!(
+                update.unset_error.as_deref(),
+                Some("1000 rate_limit"),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn r5_a_mark_older_than_the_turn_after_it_is_dropped() {
+        // Working since the second 2000; a mark from before it is a late hook's, and goes.
+        let stale = || {
+            let mut record = with_error(working_turn(), 1_999_999);
+            record.state_since = Some(2_000);
+            record
+        };
+        let o = observed("claude", WORKING, stale());
+        let decision = decide_on(&o);
+        assert_eq!(
+            update(&stale(), &decision).unset_error.as_deref(),
+            Some("1999999 rate_limit")
+        );
+        // And is no error at the end of the turn.
+        let o = observed("claude", IDLE, stale());
+        let decision = decide_on(&o);
+        assert!(
+            matches!(
+                decision,
+                Decision::Transition {
+                    to: AgentState::Done,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        assert!(update(&stale(), &decision).unset_error.is_some());
+        // A mark of the same second may be the turn's own end: kept.
+        let mut live = with_error(working_turn(), 2_000_500);
+        live.state_since = Some(2_000);
+        let o = observed("claude", IDLE, live.clone());
+        let decision = decide_on(&o);
+        assert!(matches!(
+            decision,
+            Decision::Transition {
+                to: AgentState::Error,
+                ..
+            }
+        ));
+        assert_eq!(update(&live, &decision).unset_error, None);
+    }
+
+    #[test]
+    fn looking_at_an_error_keeps_it_and_moves_it_to_looked_at() {
+        let errored = with_error(prev(Some("claude"), Some(AgentState::Error), false), 1_000);
+        let looked = marked_seen(&errored).unwrap();
+        assert_eq!(looked.state, Some(AgentState::Error));
+        assert!(looked.error.is_some());
+        assert!(looked.seen);
+        assert_eq!(
+            (
+                crate::attention::tier(errored.state, errored.seen),
+                crate::attention::tier(looked.state, looked.seen)
+            ),
+            (0, 1)
+        );
+        // A read with the user looking at the pane keeps it too, and announces nothing.
+        let mut o = observed("claude", IDLE, looked.clone());
+        o.window_active = true;
+        o.session_attached = 1;
+        let decision = decide_on(&o);
+        assert!(
+            matches!(decision, Decision::Keep | Decision::RuleChanged { .. }),
+            "{decision:?}"
+        );
+        let update = update(&looked, &decision);
+        assert_eq!(
+            (update.state, update.notice, update.unset_error),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn an_idle_read_after_an_error_is_no_new_notice() {
+        // E2's question: an error and then the idle prompt under it is the error still, no change.
+        let errored = with_error(prev(Some("claude"), Some(AgentState::Error), false), 1_000);
+        let o = observed("claude", IDLE, errored.clone());
+        let decision = decide_on(&o);
+        assert!(
+            matches!(decision, Decision::Keep | Decision::RuleChanged { .. }),
+            "{decision:?}"
+        );
+        assert_eq!(update(&errored, &decision).notice, None);
+    }
+
+    #[test]
+    fn r4_a_reported_idle_over_error_stays_error_and_a_reported_working_replaces_it() {
+        let (mut arb, base) = watching(AgentState::Error);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.prev = with_error(idle.prev, 1_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        let mut stays = reported(
+            Some(AgentState::Error),
+            AgentState::Error,
+            AgentState::Idle,
+            false,
+        );
+        if let Decision::Reported { detail, .. } = &mut stays {
+            *detail = ERROR_LINE.to_string();
+        }
+        assert_eq!(decision, stays);
+        let written = update(&idle.prev, &decision);
+        assert_eq!(
+            written.complete,
+            Some((AgentState::Idle, AgentState::Error))
+        );
+        assert_eq!((written.notice, written.unset_error), (None, None));
+        // The watcher wrote the error back over the report; the next report is of a new turn.
+        let mut working = reported_pane(AgentState::Working, false, false);
+        working.prev = with_error(working.prev, 1_000);
+        let decision = read(&mut arb, base, 600, &working);
+        assert_eq!(
+            decision,
+            reported(
+                Some(AgentState::Error),
+                AgentState::Working,
+                AgentState::Working,
+                false
+            )
+        );
+        let written = update(&working.prev, &decision);
+        assert_eq!(written.complete, None);
+        assert_eq!(written.unset_error.as_deref(), Some("1000 rate_limit"));
     }
 }

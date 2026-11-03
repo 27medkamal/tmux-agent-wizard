@@ -207,6 +207,15 @@ const DISPLAY_FORMAT: &str = concat!(
     // claimed the pane after this read is not cleared with the one that left.
     folded!("@agent_report_stamp"),
     "\t",
+    // When the state was written, and the error the agent's hook recorded (`store::ERROR_OPTIONS`):
+    // an `idle` read while the pane holds an error is the error the turn ended on, and a mark older
+    // than the `working` written after it is a late hook's, which the read takes off.
+    folded!("@agent_state_since"),
+    "\t",
+    folded!("@agent_error"),
+    "\t",
+    folded!("@agent_error_message"),
+    "\t",
     // The runtime an earlier read of this pane found its agent running under, by this watcher or
     // one before it (`@agent_container`): a watcher started again takes up from it, and announces
     // no container that was already there.
@@ -225,7 +234,7 @@ const DISPLAY_FORMAT: &str = concat!(
     // version, a `:` and `0`/`1` marks, or to nothing. It stays the last column.
     crate::notify::terminal_focus_format!()
 );
-const DISPLAY_FIELDS: usize = 28;
+const DISPLAY_FIELDS: usize = 31;
 
 // Follows herdr's src/app/actions.rs, the completion reset of #4457 (lines 1686
 // to 1712), which takes a pane's pending notification away when its session or its agent changes.
@@ -2020,6 +2029,7 @@ impl Watcher<'_> {
         // and the CLI take for one), so a reader that sees the agent sees where it runs.
         self.sync_container(update, observation)?;
         let (with_state, alone) = marks(update);
+        let mut error_written = false;
         if let Some((to, rule)) = &update.state {
             // What the agent leaves with, before the state that says it has left: a wait that sees
             // the new state sees the status it left with too.
@@ -2047,6 +2057,10 @@ impl Watcher<'_> {
                     );
                 }
             } else {
+                // A new turn or a question takes the error off in the invocation that writes it (R2,
+                // R3 of `state::update`).
+                let unset_error = update.unset_error.is_some()
+                    && matches!(to, AgentState::Working | AgentState::Blocked);
                 store::write_decided_state(
                     self.t,
                     self.pane,
@@ -2054,9 +2068,20 @@ impl Watcher<'_> {
                     rule.as_deref(),
                     MANIFEST_SOURCE,
                     unix_seconds(),
-                    with_state,
+                    store::DecidedMarks {
+                        seen: with_state,
+                        unset_error,
+                    },
                 )?;
+                error_written = unset_error;
             }
+        }
+        // Any other end of the error record (a report of a new turn, a stale mark) on its own, and only
+        // while the pane still holds the mark that was read.
+        if let Some(mark) = &update.unset_error
+            && !error_written
+        {
+            store::unset_error(self.t, self.pane, mark)?;
         }
         if let Some((over, to)) = update.complete {
             store::write_state_over(self.t, self.pane, over, to, unix_seconds(), with_state)?;
@@ -2839,6 +2864,8 @@ impl Observation {
             reported_kind: set(15),
             session_id: set(16),
             session_path: set(17),
+            state_since: fields[24].trim().parse().ok(),
+            error: store::ErrorMark::parse(fields[25], fields[26]),
             ..Default::default()
         };
         let label = [fields[11], fields[12], fields[8]]
@@ -4327,6 +4354,9 @@ mod tests {
             "",
             "",
             "",
+            "",
+            "",
+            "",
             "3.6b:1",
         ]
         .join("\t");
@@ -4443,38 +4473,50 @@ mod tests {
     #[test]
     fn parses_a_display_line_into_an_observation() {
         let line = [
-            "claude",                // pane_current_command
-            "\u{2733} fake task",    // pane_title
-            "1",                     // window_active
-            "2",                     // session_attached
-            "",                      // @agent_kind_hint
-            "manifest",              // @agent_source
-            "working",               // @agent_state
-            "1",                     // @agent_seen
-            "claude",                // @agent_kind
-            "main",                  // session_name
-            "3",                     // window_index
-            "Reviewer",              // @agent_display
-            "reviewer",              // @agent_name
-            "live_turn_working",     // @agent_rule
-            "4",                     // @agent_wizard_reload
-            "claude",                // @agent_reported_kind
-            "conv-1",                // @agent_session_id
-            "/s/conv-1.jsonl",       // @agent_session_path
-            "1790800000123456789",   // @agent_turn
-            "1",                     // @agent_acquiring
-            "3 120 8 10 claude --x", // @agent_typed_line
-            "130",                   // history_size
-            "0",                     // alternate_on
-            "1790800000123456790",   // @agent_report_stamp
-            "",                      // @agent_container
-            "",                      // @agent_sandbox
-            "",                      // @agent_sandbox_pid
-            "3.6b:01",               // terminal focus: one of two clients' terminals has it
+            "claude",                   // pane_current_command
+            "\u{2733} fake task",       // pane_title
+            "1",                        // window_active
+            "2",                        // session_attached
+            "",                         // @agent_kind_hint
+            "manifest",                 // @agent_source
+            "working",                  // @agent_state
+            "1",                        // @agent_seen
+            "claude",                   // @agent_kind
+            "main",                     // session_name
+            "3",                        // window_index
+            "Reviewer",                 // @agent_display
+            "reviewer",                 // @agent_name
+            "live_turn_working",        // @agent_rule
+            "4",                        // @agent_wizard_reload
+            "claude",                   // @agent_reported_kind
+            "conv-1",                   // @agent_session_id
+            "/s/conv-1.jsonl",          // @agent_session_path
+            "1790800000123456789",      // @agent_turn
+            "1",                        // @agent_acquiring
+            "3 120 8 10 claude --x",    // @agent_typed_line
+            "130",                      // history_size
+            "0",                        // alternate_on
+            "1790800000123456790",      // @agent_report_stamp
+            "1790800000",               // @agent_state_since
+            "1790800000500 rate_limit", // @agent_error
+            "API Error: Rate limited",  // @agent_error_message
+            "",                         // @agent_container
+            "",                         // @agent_sandbox
+            "",                         // @agent_sandbox_pid
+            "3.6b:01",                  // terminal focus: one of two clients' terminals has it
         ]
         .join("\t");
         let o = Observation::parse(&line, "screen text".to_string(), "4;1;40", None).unwrap();
         assert_eq!(o.report_stamp, "1790800000123456790");
+        assert_eq!(o.observed.prev.state_since, Some(1_790_800_000));
+        assert_eq!(
+            o.observed.prev.error,
+            Some(store::ErrorMark::new(
+                1_790_800_000_500,
+                "rate_limit",
+                Some("API Error: Rate limited")
+            ))
+        );
         assert_eq!(o.observed.command, "claude");
         assert_eq!(o.observed.title, "\u{2733} fake task");
         assert!(o.observed.window_active);
@@ -4557,7 +4599,7 @@ mod tests {
     fn parses_a_display_line_for_a_pane_with_no_agent() {
         let line = [
             "zsh", "", "0", "0", "", "", "", "", "", "one", "0", "", "", "", "", "", "", "", "",
-            "", "", "0", "0", "", "", "", "", "",
+            "", "", "0", "0", "", "", "", "", "", "", "", "",
         ]
         .join("\t");
         let o = Observation::parse(&line, String::new(), "", None).unwrap();
@@ -4576,6 +4618,8 @@ mod tests {
         assert_eq!(o.reload_token, "");
         assert_eq!(o.typed_line, None);
         assert_eq!(o.report_stamp, "");
+        assert_eq!(o.observed.prev.state_since, None);
+        assert_eq!(o.observed.prev.error, None);
     }
 
     #[test]
@@ -4587,7 +4631,7 @@ mod tests {
         let line = |focus: &str| {
             [
                 "claude", "", "1", "1", "", "manifest", "working", "0", "claude", "one", "0", "",
-                "", "", "", "", "", "", "", "", "", "0", "0", "", "", "", "", focus,
+                "", "", "", "", "", "", "", "", "", "0", "0", "", "", "", "", "", "", "", focus,
             ]
             .join("\t")
         };
@@ -4611,7 +4655,7 @@ mod tests {
     fn the_label_falls_back_from_display_to_name_to_kind() {
         let with_name = [
             "claude", "", "0", "0", "", "", "", "", "claude", "s", "0", "", "rev", "", "", "", "",
-            "", "", "", "", "", "0", "", "", "", "", "0",
+            "", "", "", "", "", "0", "", "", "", "", "", "", "", "0",
         ]
         .join("\t");
         assert_eq!(
@@ -4622,7 +4666,7 @@ mod tests {
         );
         let bare = [
             "claude", "", "0", "0", "", "", "", "", "claude", "s", "0", "", "", "", "", "", "", "",
-            "", "", "", "", "0", "", "", "", "", "0",
+            "", "", "", "", "0", "", "", "", "", "", "", "", "0",
         ]
         .join("\t");
         assert_eq!(
@@ -4669,6 +4713,9 @@ mod tests {
             "0",               // history_size
             "0",               // alternate_on
             "",                // @agent_report_stamp
+            "",                // @agent_state_since
+            "",                // @agent_error
+            "",                // @agent_error_message
             "",                // @agent_container
             "",                // @agent_sandbox
             "",                // @agent_sandbox_pid
@@ -4731,6 +4778,9 @@ mod tests {
             "0",        // history_size
             "0",        // alternate_on
             "",         // @agent_report_stamp
+            "",         // @agent_state_since
+            "",         // @agent_error
+            "",         // @agent_error_message
             "",         // @agent_container
             "",         // @agent_sandbox
             "",         // @agent_sandbox_pid

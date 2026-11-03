@@ -15,7 +15,8 @@ pub enum AgentState {
     Working,
     Blocked,
     Done,
-    /// The agent hit an error and waits on the person (herdr's `error`); like `Blocked` it needs you.
+    /// The agent hit an error and waits on the person (herdr's `error`); like `Blocked` it needs
+    /// you.
     Error,
     Unknown,
 }
@@ -330,8 +331,23 @@ pub fn write_decided_state(
     rule: Option<&str>,
     source: &str,
     now: u64,
-    seen: Option<bool>,
+    marks: DecidedMarks,
 ) -> anyhow::Result<()> {
+    decided_state_commands(pane, state, rule, source, now, marks)
+        .run(t)
+        .map(|_| ())
+        .with_context(|| format!("writing agent state for pane '{pane}'"))
+}
+
+/// The commands of [`write_decided_state`], one invocation.
+fn decided_state_commands(
+    pane: &str,
+    state: AgentState,
+    rule: Option<&str>,
+    source: &str,
+    now: u64,
+    marks: DecidedMarks,
+) -> Commands {
     let mut commands = Commands::default();
     commands.add_decided_state(
         pane,
@@ -342,13 +358,39 @@ pub fn write_decided_state(
             source,
             now,
             since: Since::Always,
-            seen,
+            seen: marks.seen,
         },
     );
+    // A new turn, or a question, ends the error the last turn ended on, in the invocation that writes
+    // it: a reader never finds the new state with the old error, nor the error gone before the state.
+    if marks.unset_error {
+        for option in ERROR_OPTIONS {
+            commands.unset(pane, option);
+        }
+    }
     commands
-        .run(t)
-        .map(|_| ())
-        .with_context(|| format!("writing agent state for pane '{pane}'"))
+}
+
+/// What [`write_decided_state`] writes with the state, in the same invocation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecidedMarks {
+    /// `@agent_seen`, when the change leaves a mark.
+    pub seen: Option<bool>,
+    /// The error record goes ([`ERROR_OPTIONS`]): the state is a new turn or a question.
+    pub unset_error: bool,
+}
+
+/// Takes the error record off the pane ([`ERROR_OPTIONS`]) while `@agent_error` still holds `mark`
+/// (what [`ErrorMark::value`] made of it), in one invocation: an error recorded since the pane was read
+/// is a new one, and stays.
+pub fn unset_error(t: &Tmux, pane: &str, mark: &str) -> anyhow::Result<()> {
+    let still = format!("#{{==:#{{{ERROR_OPTION}}},{}}}", format_literal(mark));
+    let mut unsets = Commands::default();
+    for option in ERROR_OPTIONS {
+        unsets.unset(pane, option);
+    }
+    t.run_ok(&["if-shell", "-F", "-t", pane, &still, &unsets.line()])
+        .with_context(|| format!("taking the error record off pane '{pane}'"))
 }
 
 /// `away`, the commands that write a `done`, made into one `if-shell` that runs them only while
@@ -2816,6 +2858,54 @@ mod tests {
         // White space around a value is none of it.
         assert_eq!(Acquired::parse("taken "), Some(Acquired::At(None)));
         assert_eq!(Acquired::Unknown.value(), "1");
+    }
+
+    #[test]
+    fn a_new_turn_takes_the_error_record_off_in_the_invocation_that_writes_it() {
+        let marks = |unset_error| DecidedMarks {
+            seen: Some(false),
+            unset_error,
+        };
+        let args = decided_state_commands(
+            "%3",
+            AgentState::Working,
+            Some("live_turn_working"),
+            "manifest",
+            1_700_000_000,
+            marks(true),
+        )
+        .args();
+        let state = args
+            .windows(2)
+            .position(|pair| pair == ["@agent_state", "working"])
+            .expect("the state is written");
+        for option in ERROR_OPTIONS {
+            let at = args
+                .iter()
+                .position(|word| word == option)
+                .unwrap_or_else(|| panic!("{option} is not unset: {args:?}"));
+            assert!(
+                at > state,
+                "{option} goes after the state is written: {args:?}"
+            );
+            assert_eq!(args[at - 5..at], ["set-option", "-u", "-p", "-t", "%3"]);
+        }
+        // Without it, the record is not touched.
+        let args = decided_state_commands(
+            "%3",
+            AgentState::Working,
+            None,
+            "manifest",
+            1_700_000_000,
+            marks(false),
+        )
+        .args();
+        assert!(
+            !args
+                .iter()
+                .any(|word| ERROR_OPTIONS.contains(&word.as_str())),
+            "{args:?}"
+        );
     }
 
     #[test]

@@ -679,6 +679,9 @@ impl Sim {
         if let Some(seen) = update.seen {
             self.record.seen = seen;
         }
+        if update.unset_error.is_some() {
+            self.record.error = None;
+        }
         if let Some(notice) = update.notice {
             let delay = delay_for(notice.class, &self.toast).as_millis() as u64;
             self.pending.push((t + delay, Pending { notice, earned }));

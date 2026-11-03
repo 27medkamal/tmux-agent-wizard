@@ -4606,10 +4606,11 @@ pre_close = "~/bin/keep-agents-open"
         named, expected,
         "every name, in the order the README lists them"
     );
+    // `agent.error` made the agent states five.
     assert_eq!(
         hooks.len(),
-        28,
-        "19 lifecycle events, 4 agent states, a container coming and going, the notification and 2 vetoes"
+        29,
+        "19 lifecycle events, 5 agent states, a container coming and going, the notification and 2 vetoes"
     );
     for hook in hooks {
         assert!(!hook["when"].as_str().unwrap().is_empty(), "{hook}");

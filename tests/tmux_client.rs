@@ -1436,7 +1436,10 @@ fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_check
         Some(rule),
         "manifest",
         5,
-        Some(false),
+        store::DecidedMarks {
+            seen: Some(false),
+            unset_error: false,
+        },
     )
     .unwrap();
     let record = store::read(&s.0, &pane).unwrap();
@@ -1545,7 +1548,10 @@ fn a_decided_done_keeps_a_rule_with_a_space_and_quotes_through_the_in_view_branc
         Some(rule),
         "manifest",
         5,
-        Some(false),
+        store::DecidedMarks {
+            seen: Some(false),
+            unset_error: false,
+        },
     )
     .unwrap();
     let record = store::read(&s.0, &pane).unwrap();

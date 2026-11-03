@@ -1306,6 +1306,129 @@ fn the_agent_hooks_fire_for_each_state_the_watcher_writes_and_for_nothing_else()
     watcher.join().unwrap().unwrap();
 }
 
+/// An error the agent's hook recorded while its spinner still showed (R2) is the `error` its idle
+/// prompt is read as (R1), which fires `agent.error`; the idle under it fires nothing more, looking
+/// does not clear it, and the next turn takes the record off with it.
+#[test]
+fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_ends_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let recorded = tmp.path().join("agent-events.txt");
+    let record = format!(
+        "echo \"$TAW_EVENT $TAW_STATE/$TAW_PREVIOUS_STATE\" >> {}",
+        recorded.display()
+    );
+    let mut cfg = test_config();
+    cfg.ui.toast.delivery = ToastDelivery::Off;
+    cfg.hooks = toml::from_str::<Config>(&format!(
+        "[hooks]\n\"agent.idle\" = {r}\n\"agent.working\" = {r}\n\"agent.error\" = {r}\n\"agent.done\" = {r}\n",
+        r = toml::Value::String(record)
+    ))
+    .unwrap()
+    .hooks;
+
+    let server = Server::start(Some(fake_agent()));
+    let pane = server.pane();
+    let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    server
+        .0
+        .set_pane_option(&pane, "@agent_kind_hint", "claude")
+        .unwrap();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let watcher = {
+        let t = server.0.clone();
+        let (cfg, paths, pane) = (cfg.clone(), paths.clone(), pane.clone());
+        let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
+        std::thread::spawn(move || {
+            watch::run_with_reader(
+                &t,
+                &cfg,
+                &paths,
+                &taw_bin,
+                &pane,
+                test_timing(),
+                Box::new(reader),
+            )
+        })
+    };
+    let lines = || -> Vec<String> {
+        std::fs::read_to_string(&recorded)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let fired = |line: &str| poll_until(SETTLE, || lines().iter().any(|seen| seen == line));
+
+    assert!(await_state(&server, &pane, &mut writer, "idle"));
+    signal(&agent_pid, "-USR1");
+    assert!(await_state(&server, &pane, &mut writer, "working"));
+    // The hook lands while the spinner still shows: what `taw pane report-error` writes.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    server
+        .0
+        .set_pane_option(&pane, "@agent_error", &format!("{at} rate_limit"))
+        .unwrap();
+    server
+        .0
+        .set_pane_option(&pane, "@agent_error_message", "API Error: Rate limited")
+        .unwrap();
+    // Reads of the spinner keep it.
+    for _ in 0..3 {
+        let _ = writer.write_all(b".");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!(server.option(&pane, "@agent_state"), "working");
+    assert_eq!(
+        server.option(&pane, "@agent_error"),
+        format!("{at} rate_limit")
+    );
+
+    // The turn ends at the prompt: the error it ended on.
+    signal(&agent_pid, "-USR1");
+    assert!(await_state(&server, &pane, &mut writer, "error"));
+    assert!(
+        fired("agent.error error/working"),
+        "no agent.error: {:?}",
+        lines()
+    );
+
+    // Looking keeps it, and more reads of the idle prompt under it fire nothing.
+    watch::mark_seen(&server.0, &cfg, &paths, &pane).unwrap();
+    assert_eq!(server.option(&pane, "@agent_seen"), "1");
+    let before = lines();
+    for _ in 0..4 {
+        let _ = writer.write_all(b".");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!(server.option(&pane, "@agent_state"), "error");
+    assert_eq!(lines(), before, "an idle read over the error fired a hook");
+
+    // The next turn ends it, the record with it.
+    signal(&agent_pid, "-USR1");
+    assert!(await_state(&server, &pane, &mut writer, "working"));
+    assert!(fired("agent.working working/error"), "{:?}", lines());
+    assert_eq!(server.option(&pane, "@agent_error"), "");
+    assert_eq!(server.option(&pane, "@agent_error_message"), "");
+
+    drop(writer);
+    assert!(poll_until(SETTLE, || watcher.is_finished()));
+    watcher.join().unwrap().unwrap();
+}
+
 /// Runs `sleep` in the pane, in front of its shell: a program that names no agent and is no shell.
 ///
 /// An agent whose integration reports its state, and that no process in the pane names, is kept

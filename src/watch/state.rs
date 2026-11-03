@@ -1206,7 +1206,16 @@ fn arbitrate(
         && !evaluation.visible_blocker
         && o.prev.kind.as_deref() == Some(kind.as_str())
         && !agent_exited;
-    if arb.hold_working_to_idle(plain_idle_after_working, now) {
+    // So is the `unknown` of a frame no rule knows over the `error` of an agent only its hint names,
+    // while its process is there: a redraw caught half-way, as often as not. Written at once, the
+    // idle under it went back to `error` at the next read, with a second `agent.error` and notice.
+    let unknown_over_error = o.prev.state == Some(AgentState::Error)
+        && read == AgentState::Unknown
+        && hint_only
+        && rule.is_none()
+        && o.prev.kind.as_deref() == Some(kind.as_str())
+        && !agent_exited;
+    if arb.hold_working_to_idle(plain_idle_after_working || unknown_over_error, now) {
         return Decision::Keep;
     }
     // The agent being taken (step 11): a working read ends that, and the first idle before one
@@ -8079,6 +8088,30 @@ mod tests {
         for ms in [0, 100, 200] {
             assert_eq!(decide_at(&o, base, ms, &mut arb), Decision::Keep);
         }
+    }
+
+    /// A hint-only agent in error whose frame was caught mid-redraw keeps its error: the `unknown` is
+    /// held as a plain idle after `working` is, and the idle prompt under it is the error still, so
+    /// no second transition into `error` fires its event and notice again.
+    #[test]
+    fn a_half_drawn_frame_of_a_hint_only_agent_in_error_keeps_the_error() {
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let mut o = hint_only_exited("\n\n", AgentState::Error, false);
+        o.title = String::new();
+        o.prev = with_error(o.prev, 1_000);
+        for ms in [0, 100, 200] {
+            assert_eq!(decide_at(&o, base, ms, &mut arb), Decision::Keep, "{ms} ms");
+        }
+        let mut drawn = hint_only_exited(IDLE, AgentState::Error, false);
+        drawn.prev = with_error(drawn.prev, 1_000);
+        let decision = decide_at(&drawn, base, 300, &mut arb);
+        assert!(
+            matches!(decision, Decision::Keep | Decision::RuleChanged { .. }),
+            "{decision:?}"
+        );
+        assert_eq!(update(&drawn.prev, &decision).notice, None);
+        assert!(!arb.hold_active(), "the drawn frame ends the hold");
     }
 
     /// A plain idle after `working` is held for three more reads, and an exit that comes while it is

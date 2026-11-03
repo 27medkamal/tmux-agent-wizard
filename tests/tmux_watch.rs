@@ -1371,7 +1371,10 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
     let fired = |line: &str| poll_until(SETTLE, || lines().iter().any(|seen| seen == line));
 
     assert!(await_state(&server, &pane, &mut writer, "idle"));
+    // The watcher reads the pane only when it is fed output: each screen is whole before it is. A
+    // frame caught half-drawn is `unknown` for an agent only its hint names.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     // The hook lands while the spinner still shows: what `taw pane report-error` writes.
     let at = std::time::SystemTime::now()
@@ -1399,6 +1402,7 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
 
     // The turn ends at the prompt: the error it ended on.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "error"));
     assert!(
         fired("agent.error error/working"),
@@ -1419,11 +1423,11 @@ fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_
 
     // The next turn ends it, the record with it.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     assert!(fired("agent.working working/error"), "{:?}", lines());
     assert_eq!(server.option(&pane, "@agent_error"), "");
     assert_eq!(server.option(&pane, "@agent_error_message"), "");
-
     drop(writer);
     assert!(poll_until(SETTLE, || watcher.is_finished()));
     watcher.join().unwrap().unwrap();

@@ -276,7 +276,7 @@
   ];
   const baseAgents = () => [
     { pane: '%7',  session: '$1', win: 1, pidx: 1, kind: 'claude', state: 'working', seen: true,  since: t(17, 40), title: '✳ Fix flaky auth test' },
-    { pane: '%66', session: '$1', win: 2, pidx: 1, kind: 'claude', state: 'idle',    seen: true,  since: t(16, 10), title: '✳ Review PR 42' },
+    { pane: '%66', session: '$1', win: 2, pidx: 1, kind: 'claude', state: 'idle',    seen: true,  worked: true, since: t(16, 10), title: '✳ Review PR 42' },
     { pane: '%16', session: '$2', win: 2, pidx: 1, kind: 'claude', state: 'working', seen: false, since: t(17, 52), title: '✳ Add signup form validation' },
     { pane: '%17', session: '$2', win: 2, pidx: 2, kind: 'gemini', state: 'idle',    seen: true,  since: t(15, 5), title: '' },
     { pane: '%31', session: '$2', win: 3, pidx: 1, kind: 'codex',  state: 'done',    seen: false, since: t(17, 50), title: 'update the snapshot tests' },
@@ -1197,6 +1197,8 @@
   const agentNameError = v => !v ? 'name must not be empty' : v.length > 32 ? 'name must be at most 32 characters' : !/^[a-z]/.test(v) ? 'name must start with a lowercase letter' : /[^a-z0-9_-]/.test(v) ? `'${v.match(/[^a-z0-9_-]/)[0]}' is not allowed in a name (a-z, 0-9, _, -)` : null;
   const agentNameProblem = (a, v) => agentNameError(v) || (S.agents.some(x => x !== a && x.machine === a.machine && x.named && x.kind === v) ? `another agent is already named '${v}'` : null);
   const badName = v => !v ? 'a name is needed' : /[.:]/.test(v) ? 'tmux would rewrite "." and ":" to "_", so pick a name without them' : null;
+  const UNREAD_NOT_AN_AGENT = 'only an agent row can be marked unread', UNSEEN_NOT_IDLE = 'it is not idle after a finished turn', UNSEEN_NO_TURN = 'it has not finished a turn', UNSEEN_NOT_LOOKED = 'its last turn has not been looked at';
+  const unreadRefused = why => `not marked unread: ${why}`;
   const A = {
     killPane() { const h0 = cur(); if (h0 && h0.kind === 'machine') { headerKill(h0.mach); return; } if (remoteAct('close')) return; const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'agent' || r.kind === 'pane') { const win = rowWin(r), pidx = r.kind === 'agent' ? r.a.pidx : r.pidx, w = winOf(r.s.id, win), last = w.cmds.length === 1; const target = `${r.s.name}:${win}` + (last ? '' : `.${pidx}`); const what = r.kind === 'agent' ? r.a.kind : whatOf(r); const killIt = () => { removePane(r.s.id, win, pidx); }; const sessionLast = last && S.windows.filter(x => x.s === r.s.id).length === 1; const wts = sessionLast ? S.sessions.filter(x => x.wtOf === r.s.id) : []; const closes = sessionLast ? " It is the session's last pane, so the session closes with it." : last ? " It is the window's last pane, so the window closes too." : ''; if (wts.length) groupClose(r.s, `kill-pane ${target} (${what})?${closes}`, wts, killIt); else S.overlay = { type: 'confirm', message: `kill-pane ${target} (${what})?${closes}`, onYes: killIt }; } else if (r.kind === 'session') {
       const wts = S.sessions.filter(x => x.wtOf === r.s.id);
@@ -1215,6 +1217,10 @@
     newWorktree() { if (cur() && cur().kind === 'machine') { toast(NEEDS_ROW('w')); return; } if (remoteAct('worktree')) return; const r = cur(); if (!r || r.kind === 'project') return; const label = r.s.name; S.overlay = { type: 'prompt', title: `new worktree in ${label}: branch`, q: '', onSubmit: v => { rpage(`here taw makes the worktree ~/.tmux-agent-wizard/worktrees/${wtFolder(r.s, v)} on a new branch ${v}, opens its session, and the popup closes`); } }; },
     settings() { S.overlay = { type: 'settings' }; },
     pasteImage() { const r = cur(); if (!r || r.kind !== 'agent') { toast('only an agent row takes an image'); return; } const m = r.s.machine; if (m && !machineLive(m)) { rtoast(notConnected(m)); return; } if (r.a.state === 'blocked') { (m ? rtoast : toast)('the agent is waiting on a question: answer it, then paste the image'); return; } const pane = m ? r.a.pane.slice(m.length) : r.a.pane; if (m) rtoast(`pasting the image into ${m}:${pane}`); else toast(`pasting the image into ${pane}`); setTimeout(() => { if (m) rtoast(`image pasted into ${pane} on ${m}`); else toast(`image pasted into ${pane}`); draw(); }, 900); },
+    markUnread() { const h = cur(); if (h && h.kind === 'machine') { toast(NEEDS_ROW('u')); return; } const r = forRow(h); if (!r || r.kind !== 'agent') { toast(UNREAD_NOT_AN_AGENT); return; } const a = r.a, m = r.s.machine, say = m ? rtoast : toast; if (m && !machineLive(m)) { rtoast(notConnected(m)); return; }
+      if (a.state === 'done' && !a.seen) { a.seen = true; a.worked = true; a.state = 'idle'; return; }
+      const looked = a.state === 'idle' || (a.state === 'done' && a.seen);
+      if (!looked) say(unreadRefused(UNSEEN_NOT_IDLE)); else if (!a.worked && a.state === 'idle') say(unreadRefused(UNSEEN_NO_TURN)); else if (!a.seen) say(unreadRefused(UNSEEN_NOT_LOOKED)); else { a.state = 'done'; a.seen = false; } },
     help() { S.overlay = { type: 'help' }; },
   };
   function contextMenu() { const r = cur(); if (!r || r.kind === 'project') return; if (r.kind === 'machine') { toast(NEEDS_ROW('the menu')); return; } const items = [];
@@ -1296,6 +1302,7 @@
       case 'x': A.killPane(); break;
       case 'n': A.newSession(); break;
       case 'w': A.newWorktree(); break;
+      case 'u': A.markUnread(); break;
       case 'o': A.settings(); break;
       case '?': A.help(); break;
       case 'q': case 'Escape': if (appMode()) { appEsc(); break; } rpage('here the popup closes'); break;
@@ -1333,7 +1340,7 @@
     const sc = b.dataset.sc;
     if (sc === 'reset') { S.sessions = baseSessions(); S.windows = baseWindows(); S.agents = baseAgents(); S.worktrees = baseWorktrees(); remoteReset(); S.q = ''; S.qc = undefined; S.filter = null; applyNaming(); ROWS_CACHE = buildRows(); cursorToStart(); }
     if (sc === 'ask') { const a = S.agents.find(x => x.pane === '%16'); if (a) { a.state = 'blocked'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`⏸ blocked claude · ${s.name}:${a.win} · Do you want to proceed?   prefix+O next up`); } }
-    if (sc === 'finish') { const a = S.agents.find(x => x.pane === '%94'); if (a) { a.state = 'done'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`✓ done claude · ${s.name}:${a.win}   prefix+O next up`); } }
+    if (sc === 'finish') { const a = S.agents.find(x => x.pane === '%94'); if (a) { a.state = 'done'; a.seen = false; a.worked = true; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`✓ done claude · ${s.name}:${a.win}   prefix+O next up`); } }
     if (sc === 'err') { const a = S.agents.find(x => x.pane === '%16'); if (a) { a.state = 'error'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`✗ error claude · ${s.name}:${a.win} · API Error: 429 rate limited   prefix+O next up`); } }
     if (sc === 'retry') { S.agents.filter(x => x.state === 'error').forEach(a => { a.state = 'working'; a.seen = true; a.since = now(); }); }
     if (sc === 'look') { const a = S.agents.find(x => x.pane === '%31'); if (a) { a.seen = true; } }

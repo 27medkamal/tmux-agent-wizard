@@ -814,6 +814,29 @@ fn the_window_is_160_columns_by_34_rows_sized_to_the_viewport() {
     );
 }
 
+/// The page shows what taw 0.1.6 adds, in taw's own words: an agent in error (a red cross, counted in
+/// "need you" after blocked, a legend row) and the `u` key that marks an agent unread or read, with the
+/// words of its refusals and the help line it shares with `n` and `w`.
+#[test]
+fn the_page_shows_an_agent_in_error_and_the_unread_key_in_taws_words() {
+    let page = read(PAGE);
+    for part in [
+        "state: 'error'",
+        "error: 'c-red'",
+        "'error  hit an error, waiting on you'",
+        "'blocked or error, not looked at'",
+        "K('n   w   u', 'new session  \u{b7}  new worktree  \u{b7}  mark unread (done again), or a done one read')",
+        "'only an agent row can be marked unread'",
+        "'it is not idle after a finished turn'",
+        "'it has not finished a turn'",
+        "'its last turn has not been looked at'",
+        "`not marked unread: ${why}`",
+        "case 'u': A.markUnread(); break;",
+    ] {
+        assert!(page.contains(part), "{PAGE} lacks {part:?}");
+    }
+}
+
 /// Whether `node` runs here. The smoke run below needs it; a machine without it prints a skip
 /// line, unless `TAW_REQUIRE_NODE` is set (the gate sets it), which makes the skip a failure.
 fn node_available() -> bool {

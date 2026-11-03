@@ -1579,8 +1579,11 @@ fn reported_change(
     let turn_error = said == AgentState::Idle
         && live_error(&o.prev)
             .is_some_and(|mark| !worked || recorded_in_turn(mark, o.turn.as_deref()));
-    let via =
-        (worked && basis == Some(to) && !under_way && !turn_error).then_some(AgentState::Working);
+    // A whole turn after an error is one too: the error a reported `idle` would keep is the last
+    // turn's, and the new `idle` is the end of the turn that ran since.
+    let after_error = said == AgentState::Idle && basis == Some(AgentState::Error);
+    let via = (worked && (basis == Some(to) || after_error) && !under_way && !turn_error)
+        .then_some(AgentState::Working);
     // Work reported since the last read ends an acquisition (step 11): that turn, or a report of
     // working this read takes in. A `working` the pane held before this read is not news of work.
     if via.is_some() || (said == AgentState::Working && (basis != Some(said) || worked)) {
@@ -1594,9 +1597,7 @@ fn reported_change(
         // A reported `idle` over the `error` the pane holds leaves it `error`, as one over an
         // unseen `done` leaves it `done`: OpenCode reports `session.idle` after `session.error`.
         // So does one over the error mark of the turn it ends, recorded since the last read.
-        None if turn_error || (said == AgentState::Idle && basis == Some(AgentState::Error)) => {
-            AgentState::Error
-        }
+        None if turn_error || after_error => AgentState::Error,
         None if ready => said,
         None => to,
     };
@@ -8929,6 +8930,49 @@ mod tests {
                 &decision,
                 Decision::Reported {
                     from: Some(AgentState::Idle),
+                    via: None,
+                    to: AgentState::Error,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        assert_eq!(update(&idle.prev, &decision).unset_error, None);
+    }
+
+    #[test]
+    fn a_whole_turn_between_two_reads_after_an_error_ends_as_a_new_turn_not_as_the_error() {
+        // The turn stamp moved since the read that took the error in, and the record says idle: a
+        // turn ran and ended between the two reads, and the mark is the last turn's.
+        let (mut arb, base) = watching(AgentState::Error);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = Some("2000000000".to_string());
+        idle.prev = with_error(idle.prev, 1_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        let mut done = reported(
+            Some(AgentState::Error),
+            AgentState::Done,
+            AgentState::Idle,
+            false,
+        );
+        if let Decision::Reported { via, .. } = &mut done {
+            *via = Some(AgentState::Working);
+        }
+        assert_eq!(decision, done);
+        let written = update(&idle.prev, &decision);
+        assert_eq!(written.unset_error.as_deref(), Some("1000 rate_limit"));
+        assert_ne!(written.notice, error_notice());
+
+        // The turn that ran since ended on an error of its own, recorded after the stamp: error.
+        let (mut arb, base) = watching(AgentState::Error);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = Some("2000000000".to_string());
+        idle.prev = with_error(idle.prev, 3_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        assert!(
+            matches!(
+                &decision,
+                Decision::Reported {
                     via: None,
                     to: AgentState::Error,
                     ..

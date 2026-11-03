@@ -74,17 +74,23 @@
 #    lines of a draft, the bottom border, and no rule under that to the end of the screen.
 #    A dialog drawn in place of the box, or under it with a rule of its own, breaks that, so
 #    a spinner above a dialog with two rules never reads working here.
-#  * The spinner shapes are the two turn rules' own: herdr's frames and taw's `●`,
-#    a verb ending in an ellipsis, then a bracket or nothing. The bracket starts with what
-#    Claude 2.1.316 puts first in it (its spinner component): the time (`(1m 12s · ...)`,
-#    `(12s)`), the tokens (`(↓ 3.4k tokens)`), a hook's status, which ends in an ellipsis
-#    (`(running stop hooks… 1/2 · 6s · ↓ 4 tokens)`, the turn running its Stop hooks, which
-#    `taw_stop_hooks_working` reads only in the bottom lines), or the thinking and tool text
-#    it draws there when the time does not fit, in a pane of about 35 to 47 columns:
-#    `thinking`, `still thinking`, `thinking more`, `thinking some more`, `deep in thought`
-#    (each may end ` with high effort`), `thought for 4s`, `running tool for 12s`,
-#    `ran tool for 3s` and `picking the thought back up`. Any other bracket, such as a reply
-#    that ends `Wait… (see above)`, does not count.
+#  * The spinner shapes: a frame, a verb ending in an ellipsis, then a bracket, or nothing
+#    after a frame only the spinner draws. Claude 2.1.316 draws its turn spinner with the
+#    frames `·✢✳✶✻✽` (`✻` twice on Ghostty), and with reduced motion a still `●`; its reply
+#    bullet is `⏺` on macOS and `●` elsewhere, so a `●` line counts only with the whole
+#    bracket of a spinner: a reply line that ends `Let me check…` never counts.
+#  * The bracket is the spinner's own, to the end of the line. Its parts, joined by ` · `,
+#    come in the order of its spinner component: a hook's status (`Checking the format…`,
+#    `running stop hooks… 1/2`, `running Stop hook`), the time (`1m 12s`, `12s`), the
+#    tokens (`↓ 3.4k tokens`), and the thinking or tool text it draws when the time does
+#    not fit, in a pane of about 35 to 47 columns: `thinking`, `still thinking`,
+#    `thinking more`, `thinking some more`, `deep in thought` (each may end
+#    ` with high effort`), `thought for 4s`, `running tool for 12s`, `ran tool for 3s`
+#    and `picking the thought back up` (with ` (2 of 3)`). The first part must be one of
+#    these, followed by ` · ` or the closing bracket, and nothing but blanks may follow
+#    that bracket, so a reply line such as `Let me think… (thinking it over).` or
+#    `Wait… (see above)` does not count. The hook status is how a turn running its Stop
+#    hooks reads working here; `taw_stop_hooks_working` reads it only in the bottom lines.
 #  * The frame must stand in the first column, where Claude draws its spinner (every
 #    fixture from 2.1.227 to 2.1.316 has it there). Claude indents each line of a reply
 #    after its first by two columns, so a reply that quotes a spinner line, or a list item
@@ -190,7 +196,15 @@ state = "working"
 priority = 970
 region = "whole_recent"
 visible_working = true
-regex = ['(?m)^[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}\x{25CF}][ \t]+\S[^\n]*\x{2026}(?:[ \t]+\((?:\d+[smh](?:[ \t]|\x{00B7}|\))|[\x{2191}\x{2193}][ \t]|thinking|still thinking|deep in thought|thought for \d|running |ran tool for |picking the thought back up|[^\n]*\x{2026})[^\n]*|[ \t]*)\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}\x{2500}{3,}[^\n]*\n[\x{276F}>!][^\n]*\n(?:[ \t]*(?:[^\x{2500} \t\n][^\n]*)?\n)*\x{2500}{3,}[^\n]*(?:\n[ \t]*(?:[^\x{2500} \t\n][^\n]*)?)*\z']
+regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*…']
+any = [
+  # No bracket: only after a frame Claude never starts a reply with.
+  { regex = ['(?m)^[*·✢✳✶✻✽] +\S[^\n]*… *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
+  # The bracket starts with the time or the tokens.
+  { regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*… +\((?:\d+[smh]|[↑↓])(?:[ ·][^()\n]*(?:\(\d+ of \d+\))?)?\) *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
+  # The bracket starts with the thinking or tool text, or a hook's status.
+  { regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*… +\((?:(?:still |deep in )?th(?:inking|ought)(?: (?:some )?more)?(?: with [a-z]+ effort)?|(?:thought|ran tool|running tool) for [\dhms ]+|running [A-Za-z]+ hooks?|picking the thought back up(?: \(\d+ of \d+\))?|[^()\n·]*…(?: \d+/\d+)?)(?: · [^()\n]*(?:\(\d+ of \d+\))?)?\) *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
+]
 not = [
   { contains = ["do you want to proceed?"] },
   { contains = ["esc to cancel"] },

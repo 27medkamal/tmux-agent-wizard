@@ -660,15 +660,47 @@ fn claude_2_1_316_every_spinner_bracket_shape_with_many_rows_under_the_box_is_wo
         );
         assert_eq!(e.state, AgentState::Working, "{line}");
     }
-    let reply = "\u{25cf} Hmm\u{2026} (see above)";
-    let e = evaluate_line(reply);
-    assert_eq!(
-        e.state,
-        AgentState::Idle,
-        "{reply}: {:?}",
-        claude_rule_id(&e)
+    // Claude draws its spinner as a still `●` with reduced motion.
+    for line in [
+        "\u{25cf} Proofreading\u{2026} (12s \u{b7} \u{2193} 3.4k tokens)",
+        "\u{25cf} Proofreading\u{2026} (thinking some more)",
+    ] {
+        let e = evaluate_line(line);
+        assert_eq!(e.state, AgentState::Working, "{line}");
+    }
+    // A reply under the `●` bullet Claude draws off macOS: no bracket, or one that is not the
+    // spinner's whole tail.
+    for reply in [
+        "\u{25cf} Hmm\u{2026} (see above)",
+        "\u{25cf} Let me check\u{2026}",
+        "\u{25cf} Let me think\u{2026} (thinking it over, the parser is fine).",
+        "\u{25cf} Checked the lexer\u{2026} (and the parser\u{2026} both fine).",
+        "\u{25cf} Ran the suite\u{2026} (running it twice):",
+        "\u{25cf} Let me think\u{2026} (thinking it over)",
+    ] {
+        let e = evaluate_line(reply);
+        assert_eq!(
+            e.state,
+            AgentState::Idle,
+            "{reply}: {:?}",
+            claude_rule_id(&e)
+        );
+        assert_eq!(claude_rule_id(&e), Some("live_prompt_box"), "{reply}");
+    }
+}
+
+/// A finished turn off macOS, where Claude's reply bullet is `●`, whose last reply starts
+/// with a verb, an ellipsis and a bracket (`● Ran the suite… (running it twice):`), with no
+/// `✻ Worked for` line and many rows under the box: the reply is no spinner, so the screen
+/// reads idle and the turn gets its done.
+#[test]
+fn claude_2_1_316_finished_dot_reply_with_an_ellipsis_and_a_bracket_is_idle() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.316-finished-dot-reply-with-an-ellipsis-and-a-bracket-subagents.txt",
     );
-    assert_eq!(claude_rule_id(&e), Some("live_prompt_box"), "{reply}");
+    assert_eq!(e.state, AgentState::Idle, "{:?}", claude_rule_id(&e));
+    assert_eq!(claude_rule_id(&e), Some("live_prompt_box"));
 }
 
 /// A dialog drawn in place of the prompt box, holding two rules of its own, under a spinner

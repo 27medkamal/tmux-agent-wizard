@@ -2154,21 +2154,23 @@ fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> 
 /// the user's last message are read, and not the lines that wrap it (`❯ fix the parser`,
 /// drawn in the first column, with its wrapped words indented under it), so a turn
 /// interrupted before the agent said anything has nothing to say rather than the user's
-/// words.
+/// words, even when the message is taller than the screen.
 fn last_said_line(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     // The user's message runs to the next line drawn in the first column: Claude indents
     // the words that wrap it and the `⎿  Interrupted` row under it, and starts each line of
-    // its own (a reply, a tool call, a spinner) in the first column.
-    let start = lines
+    // its own (a reply, a tool call, a spinner) in the first column. With no user line on
+    // screen (a message taller than the screen has scrolled its `❯` line off), the
+    // indented lines at the top are still the rest of a block whose first line is gone, so
+    // the body comes only from a block whose first line is on screen.
+    let after_the_user = lines
         .iter()
         .rposition(|line| is_user_message_line(line))
-        .map_or(0, |user| {
-            lines[user + 1..]
-                .iter()
-                .position(|line| starts_in_the_first_column(line))
-                .map_or(lines.len(), |next| user + 1 + next)
-        });
+        .map_or(0, |user| user + 1);
+    let start = lines[after_the_user..]
+        .iter()
+        .position(|line| starts_in_the_first_column(line))
+        .map_or(lines.len(), |next| after_the_user + next);
     let below = &lines[start..];
     let headers = tool_header_lines(below);
     below.iter().zip(headers).rev().find_map(|(raw, header)| {
@@ -7378,6 +7380,24 @@ mod tests {
                 "{header}"
             );
         }
+    }
+
+    #[test]
+    fn a_done_detail_is_never_the_words_of_a_user_message_taller_than_the_screen() {
+        // The user's message is so long that its `❯` line has scrolled off: only its
+        // indented wrapped words are left above the interrupt, and they were the body.
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        let tail = "  of the parser, then run the\n  whole suite.";
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(&format!("{tail}\n{interrupted}"))),
+            ""
+        );
+        // A reply block whose bullet line is on screen is still the body.
+        let answered = format!("{tail}\n\n\u{23fa} Stopped before the suite.");
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(&answered)),
+            "\u{23fa} Stopped before the suite."
+        );
     }
 
     #[test]

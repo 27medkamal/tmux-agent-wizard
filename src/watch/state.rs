@@ -2150,31 +2150,44 @@ fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> 
 /// The last line above an agent's input box that is something the agent said since the
 /// user's last message: not a blank, not box chrome, not a line of the agent's own
 /// interface, not a tool call's header (`⏺ Read(src/parser.rs)`) and not its folded output
-/// (`… +12 lines (ctrl+o to expand)`). The walk up stops at the user's own message (`❯ fix
-/// the parser`, drawn in the first column), so a turn interrupted before the agent said
+/// (`… +12 lines (ctrl+o to expand)`). Only the lines under the user's last message are
+/// read, and not the lines that wrap it (`❯ fix the parser`, drawn in the first column,
+/// with its wrapped words indented under it), so a turn interrupted before the agent said
 /// anything has nothing to say rather than the user's words.
 fn last_said_line(text: &str) -> Option<String> {
-    for raw in text.lines().rev() {
-        if is_user_message_line(raw) {
-            return None;
-        }
+    let lines: Vec<&str> = text.lines().collect();
+    // The user's message runs to the next line drawn in the first column: Claude indents
+    // the words that wrap it and the `⎿  Interrupted` row under it, and starts each line of
+    // its own (a reply, a tool call, a spinner) in the first column.
+    let start = lines
+        .iter()
+        .rposition(|line| is_user_message_line(line))
+        .map_or(0, |user| {
+            lines[user + 1..]
+                .iter()
+                .position(|line| starts_in_the_first_column(line))
+                .map_or(lines.len(), |next| user + 1 + next)
+        });
+    let below = &lines[start..];
+    below.iter().rev().find_map(|raw| {
         let line = raw.trim();
-        if line.is_empty()
-            || is_chrome_line(line)
-            || is_interface_line(line)
-            || is_tool_header_line(line)
-            || is_folded_output_line(line)
-        {
-            continue;
-        }
-        return Some(line.to_string());
-    }
-    None
+        let said = !line.is_empty()
+            && !is_chrome_line(line)
+            && !is_interface_line(line)
+            && !is_tool_header_line(line)
+            && !is_folded_output_line(line);
+        said.then(|| line.to_string())
+    })
 }
 
-/// True for a line of the transcript that is the user's own message: Claude draws it in
-/// the first column after its caret (`❯ fix the parser`, `> fix the parser` before 2.1),
-/// where its own reply lines start with `⏺` or are indented.
+/// True for a line that starts in the first column with something other than a blank.
+fn starts_in_the_first_column(line: &str) -> bool {
+    !line.trim().is_empty() && !line.starts_with(char::is_whitespace)
+}
+
+/// True for the user's own message: Claude draws it in the first column after its caret
+/// (`❯ fix the parser`, `> fix the parser` before 2.1), where its own reply lines start
+/// with `⏺` or are indented.
 fn is_user_message_line(line: &str) -> bool {
     line.starts_with("\u{276f} ") || line.starts_with("> ")
 }
@@ -7123,6 +7136,45 @@ mod tests {
         // What Claude said in an earlier turn is not this turn's body either.
         let earlier = "\u{23fa} Fixed the lexer.\n\n\u{276f} now the parser\n  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
         assert_eq!(done_detail_of(&screen_with(earlier)), "");
+    }
+
+    /// The screen of [`done_detail_of`]'s tests: the transcript, then Claude's empty input
+    /// box and its footer.
+    fn screen_with_an_empty_box(transcript: &str) -> String {
+        let rule = "\u{2500}".repeat(70);
+        format!("{transcript}\n\n{rule}\n\u{276f} \n{rule}\n  ? for shortcuts\n")
+    }
+
+    #[test]
+    fn a_done_detail_is_never_the_words_that_wrap_the_users_message() {
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        // The user's message wraps onto an indented line, and the turn is interrupted
+        // before Claude says anything: that line was the body.
+        let wrapped = format!(
+            "\u{276f} Review the parser change with the team and fix what they find, then run the\n  whole suite.\n{interrupted}"
+        );
+        assert_eq!(done_detail_of(&screen_with_an_empty_box(&wrapped)), "");
+        // A real wrapped prompt, from Claude Code 2.1.258's capture, interrupted the same way.
+        let capture =
+            include_str!("../../tests/fixtures/screens/claude-2.1.258-shell-running-dialog.txt");
+        let prompt: Vec<&str> = capture
+            .lines()
+            .skip_while(|line| !line.starts_with("\u{276f} Use the Bash tool"))
+            .take_while(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(
+            prompt.len(),
+            2,
+            "the capture's prompt wraps once: {prompt:?}"
+        );
+        let real = format!("{}\n{interrupted}", prompt.join("\n"));
+        assert_eq!(done_detail_of(&screen_with_an_empty_box(&real)), "");
+        // What Claude said under the wrapped message is still the body.
+        let answered = format!("{wrapped}\n\n\u{23fa} Stopped before the suite.");
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(&answered)),
+            "\u{23fa} Stopped before the suite."
+        );
     }
 
     #[test]

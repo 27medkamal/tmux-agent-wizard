@@ -830,15 +830,15 @@
   const FAILS = { rdrop: m => `${m} did not answer; look again before trying once more`, rerr: (m, what) => RERR[what || 'worktree'](m), rgone: m => `${m}: that row is gone` };
   const slow = (m, what) => { if (S.rmFail) { const f = S.rmFail; S.rmFail = null; rtoast(FAILS[f](m, what)); return true; } if (!S.rmSlow) return false; S.rmSlow = false; S.rmPending = m; rtoast(`waiting for ${m}`); return true; };
   function headerKill(m) {
-    if (m && !appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return; }
     if (m && !machineLive(m)) { rtoast(notConnected(m)); return; }
+    if (m && !appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return; }
     if (m && S.rmPending === m) { rtoast(`${m} is still answering the last action`); return; }
     toast(NEEDS_ROW('x'));
   }
   function remoteAct(kind) {
     const r = cur(); if (!r || !r.s || !r.s.machine) return false; const m = r.s.machine;
-    if (!appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return true; }
     if (!machineLive(m)) { rtoast(notConnected(m)); return true; }
+    if (!appMode()) { rtoast(`${m}'s rows are acted on from the app: Enter goes there`); return true; }
     if (S.rmPending === m) { rtoast(`${m} is still answering the last action`); return true; }
     if (kind === 'close') remoteClose(r, m); else if (kind === 'rename') remoteRename(r, m); else remoteWorktree(r, m);
     return true;

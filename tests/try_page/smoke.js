@@ -460,6 +460,17 @@ for (const persisted of [true, false]) {
     p.radio('rmwhere', 'app'); p.on('● studio'); p.u(); ok(where, p.said().includes('only an agent row can be marked unread'), `the app's toast is not the not-an-agent words: ${p.said().trim()}`);
     ok(where, !p.text().some(r => r.includes('needs a session row')), 'the page-only words are drawn'); } }
 
+  // A machine that is away says the not-connected words before the read-only words, in the popup too, as taw's refusal does:
+  // x, r and w on its row, and x on its name row. Once it answers, the same keys say the read-only words.
+  { const where = "x, r and w on an away machine's rows in the popup"; const p = fresh(where); if (p) {
+    p.radio('rmwhere', 'popup');
+    for (const [sub, keys] of [['restic prune sch', ['x', 'r', 'w']], ['● pi', ['x']]]) for (const k of keys) {
+      p.on(sub); p.flush(); p.key(k);
+      ok(where, p.said().includes('pi is not connected'), `${k} on ${sub} does not say the not-connected words: ${p.said().trim()}`);
+      ok(where, !p.said().includes('acted on from the app'), `${k} on ${sub} says the read-only words: ${p.said().trim()}`); }
+    p.radio('rmpi', 'live');
+    for (const k of ['x', 'r', 'w']) { p.on('restic prune sch'); p.flush(); p.key(k); ok(where, p.said().includes(READ_ONLY('pi')), `${k} on a live pi row does not say the read-only words: ${p.said().trim()}`); } } }
+
   // The help scrolls as taw's does, so every line can be reached: j and k by a line, PageDown and PageUp by ten, Home
   // to the top, the last line reachable at each width, and Esc closes it.
   for (const cols of [160, 100, 60]) {

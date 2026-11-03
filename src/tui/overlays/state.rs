@@ -1732,13 +1732,6 @@ mod tests {
         }
     }
 
-    /// The legend: `*` is the session you are in
-    /// (`current`) and `-` the one you came from (`previous`), the connector's note says what
-    /// hangs from it (a row, whatever it is, not an agent) and that it is coloured only when
-    /// it needs you, the place column is written the way tmux writes it, and idle says a
-    /// finished agent you have looked at is idle too. No dash, arrow or curly quote. A line of
-    /// its own, under the connector's, says what colour the tree line is: white on the window
-    /// each session has open, blue down your own session.
     /// The legend has a line for an agent in `error`, right after blocked's, that says it hit an
     /// error and waits on you.
     #[test]
@@ -1766,6 +1759,13 @@ mod tests {
         }
     }
 
+    /// The legend: `*` is the session you are in
+    /// (`current`) and `-` the one you came from (`previous`), the connector's note says what
+    /// hangs from it (a row, whatever it is, not an agent) and that it is coloured only when
+    /// it needs you, the place column is written the way tmux writes it, and idle says a
+    /// finished agent you have looked at is idle too. No dash, arrow or curly quote. A line of
+    /// its own, under the connector's, says what colour the tree line is: white on the window
+    /// each session has open, blue down your own session.
     #[test]
     fn the_legend_says_what_the_star_the_connector_and_the_place_mean() {
         let legend = |preset| -> Vec<(&'static str, &'static str)> {

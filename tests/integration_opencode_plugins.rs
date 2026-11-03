@@ -256,6 +256,38 @@ fn kilos_plugin_reports_a_session_error_as_error_with_its_message_but_not_an_abo
 }
 
 #[test]
+fn the_tui_plugin_reports_a_failed_session_as_error_with_its_message_but_not_an_abort_or_an_output_limit()
+ {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let files = installed();
+    run_node_tests("tui-session-error.test.mjs", &files.tui_plugin);
+}
+
+/// The three OpenCode family plugins read a `session.error` with one piece of code, so what counts as
+/// an error cannot drift apart between the server plugin, Kilo's and the TUI plugin.
+#[test]
+fn the_server_kilo_and_tui_plugins_read_a_session_error_with_the_same_code() {
+    fn reading(name: &str) -> String {
+        let text = template(name);
+        let start = text
+            .find("const NOT_ERRORS")
+            .unwrap_or_else(|| panic!("{name} has no NOT_ERRORS"));
+        let end = text[start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("{name}: errorMessage does not end"))
+            + start;
+        text[start..end].to_string()
+    }
+    let server = reading("taw-agent-state-opencode.js");
+    assert!(server.contains("function errorMessage"), "{server}");
+    for name in ["taw-agent-state-kilo.js", "taw-tui-session.js"] {
+        assert_eq!(reading(name), server, "{name} reads an error differently");
+    }
+}
+
+#[test]
 fn pis_and_omps_plugins_report_an_error_they_do_not_retry_as_error_with_its_message() {
     if !node_with_module_hooks() || !node_strips_types() {
         return;

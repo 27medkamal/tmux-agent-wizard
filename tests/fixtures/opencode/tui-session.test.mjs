@@ -627,7 +627,7 @@ test("V2 completes and interrupts without legacy idle events", async () => {
     tui.emit("session.execution.started", { sessionID: "a" });
     tui.emit(`session.execution.${terminal}`, { sessionID: "a" });
     await flushReports();
-    assert.deepEqual(states(), ["working", terminal === "failed" ? "blocked" : "idle"]);
+    assert.deepEqual(states(), ["working", terminal === "failed" ? "error" : "idle"]);
     dispose();
   }
 });

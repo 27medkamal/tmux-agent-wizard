@@ -11,7 +11,7 @@
 // managed by taw; reinstalling or updating the integration overwrites this file.
 //
 // TAW_INTEGRATION_AGENT={{AGENT}}
-// TAW_INTEGRATION_VERSION=5
+// TAW_INTEGRATION_VERSION=6
 
 import { execFile } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
@@ -43,7 +43,7 @@ function writeReport(file, sessionID) {
   }
 }
 
-function requestOnce(sessionID, state, seq, isCurrent = () => true) {
+function requestOnce(sessionID, state, seq, isCurrent = () => true, message = undefined) {
   const report = process.env.TAW_REPORT_FILE;
   if (report) {
     // Another agent's plugin in here writes nothing over the sandbox's own agent's report.
@@ -73,6 +73,7 @@ function requestOnce(sessionID, state, seq, isCurrent = () => true) {
         "--seq", String(seq),
         "--state", state,
         "--agent-session-id", sessionID,
+        ...(message === undefined ? [] : ["--message", message]),
       ];
 
   return new Promise((resolve) => {
@@ -86,6 +87,36 @@ function requestOnce(sessionID, state, seq, isCurrent = () => true) {
     } catch {
       resolve(false);
     }
+  });
+}
+
+// A `session.error` or a failed run that is an error to show: its message's first line, else its
+// name. A reply cut at the model's output limit (`MessageOutputLengthError`) is not, and keeps the
+// `blocked` this plugin always reported for it; the person pressing Esc (`MessageAbortedError`) is
+// not either, and is not recorded here at all. An event with no error keeps `blocked` too.
+// The two names and `errorMessage` below are the same text as in taw-agent-state-opencode.js and
+// taw-agent-state-kilo.js, which a test keeps equal.
+const NOT_ERRORS = new Set(["MessageAbortedError", "MessageOutputLengthError"]);
+
+function errorMessage(error) {
+  if (!error || typeof error !== "object") return undefined;
+  const name = typeof error.name === "string" ? error.name : "";
+  if (NOT_ERRORS.has(name)) return undefined;
+  const text = typeof error.data?.message === "string" ? error.data.message : "";
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part);
+  return line || name || "error";
+}
+
+// OpenCode 2's failed run: an error object, or just its text, in the shape of its retry event
+// (`message`, a `type` or a `name`), put into the shape `errorMessage` reads. A failed run with
+// nothing readable is still an error.
+function failedMessage(error) {
+  if (error === undefined || error === null) return "error";
+  if (typeof error === "string") return errorMessage({ data: { message: error } });
+  if (typeof error !== "object") return "error";
+  return errorMessage({
+    name: error.name ?? error.type,
+    data: { message: error.data?.message ?? error.message },
   });
 }
 
@@ -170,7 +201,7 @@ async function tui(api) {
     for (const request of ctx.blockers.values()) {
       if (root(ctx, request.sessionID) === ctx.selected) return "blocked";
     }
-    if (ctx.errors.has(ctx.selected)) return "blocked";
+    if (ctx.errors.has(ctx.selected)) return ctx.errors.get(ctx.selected) === undefined ? "blocked" : "error";
     for (const id of ctx.statuses.keys()) {
       if (root(ctx, id) === ctx.selected) return "working";
     }
@@ -198,10 +229,13 @@ async function tui(api) {
         ctx.lastState = undefined;
       }
       const value = state(ctx);
-      if (value === undefined || value === ctx.lastState) return;
-      const delivered = await requestOnce(selected, value, ++sequence, isCurrent);
+      if (value === undefined) return;
+      const message = value === "error" ? ctx.errors.get(selected) : undefined;
+      const key = message === undefined ? value : `${value}\n${message}`;
+      if (key === ctx.lastState) return;
+      const delivered = await requestOnce(selected, value, ++sequence, isCurrent, message);
       if (!isCurrent()) return;
-      ctx.lastState = delivered ? value : undefined;
+      ctx.lastState = delivered ? key : undefined;
       if (!delivered) ctx.retryAt = Date.now() + 500;
     }).catch(() => {
       if (current(ctx)) {
@@ -297,7 +331,8 @@ async function tui(api) {
         break;
       }
       case "session.error":
-        if (data.error?.name !== "MessageAbortedError") ctx.errors.add(id);
+        // An abort is not recorded; an output limit records no message and stays `blocked`.
+        if (data.error?.name !== "MessageAbortedError") ctx.errors.set(id, errorMessage(data.error));
         break;
       case "permission.asked":
       case "question.asked":
@@ -379,7 +414,7 @@ async function tui(api) {
       context?.controller?.abort();
       const ctx = {
         route: id, boundary, controller: new AbortController(), sessions: new Map(), lookups: new Map(),
-        statuses: new Map(), blockers: new Map(), errors: new Set(), deleted: new Set(),
+        statuses: new Map(), blockers: new Map(), errors: new Map(), deleted: new Set(),
         events: [], hydrated: false, loading: false, resolving: false,
         retryAt: Infinity, selectionAt: 0, retryIndex: 0,
       };
@@ -441,6 +476,8 @@ function setup(api) {
   let retryIndex = 0;
   let nextSelectionAt = 0;
   let state = "idle";
+  // The first line of why the last run failed, while `state` is "error".
+  let failure;
   let retryTimer;
   const sessions = new Map();
   let blockers = new Map();
@@ -466,13 +503,15 @@ function setup(api) {
 
   // Selection and lifecycle use one queue. Recheck attribution at dispatch,
   // not just when receiving the event, and reject A -> B -> A stale work too.
-  function enqueue(value) {
+  function enqueue(value, message) {
     const sessionID = selected;
     const revision = generation;
     const isCurrent = () => !disposed && revision === generation && !!sessionID && current() === sessionID;
     chain = chain.then(async () => {
       if (!isCurrent()) return;
-      const delivered = await requestOnce(sessionID, value, value === undefined ? undefined : ++sequence, isCurrent);
+      const delivered = await requestOnce(
+        sessionID, value, value === undefined ? undefined : ++sequence, isCurrent, message,
+      );
       if (!delivered) scheduleStateRetry();
     }).catch(() => {});
   }
@@ -490,7 +529,8 @@ function setup(api) {
   }
 
   function publish() {
-    enqueue(blockers.size ? "blocked" : state);
+    if (blockers.size) enqueue("blocked");
+    else enqueue(state, state === "error" ? failure : undefined);
   }
 
   function changeBlocker(id, kind, requestID, present) {
@@ -545,6 +585,7 @@ function setup(api) {
       blockerChanges.clear();
       if (id) {
         state = api.data.session.status(id) === "running" ? "working" : "idle";
+        failure = undefined;
       }
     }
     if (!id) return;
@@ -599,15 +640,18 @@ function setup(api) {
       case "session.execution.started":
         if (id !== selected) return;
         state = "working";
+        failure = undefined;
         break;
       case "session.execution.succeeded":
       case "session.execution.interrupted":
         if (id !== selected) return;
         state = "idle";
+        failure = undefined;
         break;
       case "session.execution.failed":
         if (id !== selected) return;
-        state = "blocked";
+        failure = failedMessage(data.error);
+        state = failure === undefined ? "blocked" : "error";
         break;
       default:
         return;

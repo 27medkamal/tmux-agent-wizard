@@ -166,7 +166,7 @@ fn a_fresh_install_writes_the_plugins_and_registers_the_tui_plugin_for_both_vers
         );
     }
     let tui_plugin = m.read("taw-tui-session.js");
-    assert!(tui_plugin.contains("// TAW_INTEGRATION_VERSION=5"));
+    assert!(tui_plugin.contains("// TAW_INTEGRATION_VERSION=6"));
     assert!(tui_plugin.contains(&m.taw.display().to_string()));
     assert!(
         !tui_plugin.contains("{{"),

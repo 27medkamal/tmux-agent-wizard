@@ -185,9 +185,16 @@ pub enum Master {
 /// The longest `ssh -O stop` is waited for. The master only has to take a message on its socket.
 const RETIRE_BOUND: Duration = Duration::from_secs(3);
 
-/// How long a stuck master is given to answer, and a connection of its own to connect (both at once),
+/// How long a stuck master is given to answer, and a connection of its own to connect (between them),
 /// when none is told (see [`super::conn::Timing::probe`]).
 pub const PROBE_BOUND: Duration = Duration::from_secs(10);
+
+/// How long a look gives the shared connection alone, at most, before a connection of its own is started
+/// beside it. A healthy master answers `exit` in one round trip and the start of a shell there, well under a
+/// second even on a slow link, so a look at a healthy master opens no connection of its own (one cut before
+/// it has logged in reads as a failed login in the machine's log, and a security key may want a touch for
+/// it). A tenth of the bound when that is less, so that a connection of its own keeps most of the bound.
+const HEAD_START: Duration = Duration::from_secs(1);
 
 /// Looks at the shared connection of `m` after a call through it came to nothing at the connection
 /// level (the feed said nothing for the quiet time, or ssh itself gave up): when a command through the
@@ -197,8 +204,10 @@ pub const PROBE_BOUND: Duration = Duration::from_secs(10);
 /// takes its socket away and lets what already runs on it finish), so that the next call makes a new
 /// connection instead of every call waiting out the dead one.
 ///
-/// The two commands are started together and given one `bound` between them, so a machine that is down
-/// costs one check and not two. The only command ever run on the machine is `exit`, which does nothing
+/// The command through the shared connection is started alone, and the one on a connection of its own
+/// only when the first has not answered within a head start (see [`HEAD_START`]) or has failed; both are
+/// given one `bound` between them, so a look at a healthy master opens no connection of its own and a
+/// machine that is down costs one check and not two. The only command ever run on the machine is `exit`, which does nothing
 /// there. What the caller was running is never run again: a call that may have reached the machine
 /// (starting an agent, typing into a pane, closing a session) fails as it did, and the next call is the
 /// one that gets the new connection. When `cancel` is set (the app is ending), whatever runs for the look
@@ -208,7 +217,7 @@ pub const PROBE_BOUND: Duration = Duration::from_secs(10);
 /// Modifications: herdr retries its own read-only status check once after this says the transport was
 /// retired, and taw retries nothing (the feed is made again by the connection's own backoff); herdr runs
 /// the look through the shared connection first and the one of its own after it, each with its own bound,
-/// and taw runs both at once under one; herdr leaves a master that does not answer `-O stop` as it is,
+/// and taw starts the one of its own after a head start, beside the first, under one; herdr leaves a master that does not answer `-O stop` as it is,
 /// and taw takes away the socket it pinned, so that a master that cannot read its own socket does not
 /// keep the machine from recovering; a probe counts as answered on exit 0, as herdr's does.
 pub fn retire_stuck_master(
@@ -260,14 +269,16 @@ fn retire_stuck_master_in(
         .arg("-o")
         .arg(control_option(&pin.alias));
     mux.arg(&m.ssh).arg("exit");
-    // The same allowance as the shared one, at the same time: a slow shell there must not read as a stuck
-    // master, and a machine that is down costs one bound.
+    // Started when the shared one has not answered within the head start, then beside it until the one
+    // bound: a slow shell there must not read as a stuck master, and a machine that is down costs one bound.
     let mut fresh = probe_command(ssh);
     fresh.args(["-o", "ControlPath=none"]);
     fresh.arg(&m.ssh).arg("exit");
     // Settled when the shared one answered (healthy), the one of its own failed (down, or the shared one
     // answers too: either way nothing is done), or both have ended.
-    let Some(ended) = run_together(vec![mux, fresh], bound, cancel, |ended| {
+    let head_start = HEAD_START.min(bound / 10);
+    let cmds = vec![(mux, Duration::ZERO), (fresh, head_start)];
+    let Some(ended) = run_together(cmds, bound, cancel, |ended| {
         ended[0] == Some(true) || ended[1] == Some(false) || ended.iter().all(Option::is_some)
     }) else {
         return Master::Cancelled;
@@ -289,7 +300,14 @@ fn retire_stuck_master_in(
         .arg("-o")
         .arg(control_option(&pin.alias));
     stop.arg(&m.ssh);
-    if run_together(vec![stop], RETIRE_BOUND, cancel, |ended| ended[0].is_some()).is_none() {
+    if run_together(
+        vec![(stop, Duration::ZERO)],
+        RETIRE_BOUND,
+        cancel,
+        |ended| ended[0].is_some(),
+    )
+    .is_none()
+    {
         return Master::Cancelled;
     }
     settle_stop(&pin)
@@ -425,33 +443,41 @@ fn socket_identity(path: &Path, uid: u32) -> Option<(u64, u64)> {
     (!meta.file_type().is_symlink() && meta.uid() == uid).then(|| (meta.dev(), meta.ino()))
 }
 
-/// Runs `cmds` at once, each with nothing on its streams, until `settled` says the ends so far are enough,
-/// `bound` has passed, or `cancel` is set. Each end is `Some(true)` for exit 0 and `Some(false)` for any
-/// other end or a command that could not be run; `None` is one still running when the wait stopped, which
-/// is then ended by its own pid and waited for (see [`end_children`]), so that nothing it started is left
-/// behind. `None` in place of the ends: `cancel` was set.
+/// Runs `cmds`, each with nothing on its streams, until `settled` says the ends so far are enough, `bound`
+/// has passed, or `cancel` is set. Each command is started once its delay has passed, or sooner when every
+/// one before it has ended, so that they run side by side. Each end is `Some(true)` for exit 0 and
+/// `Some(false)` for any other end or a command that could not be run; `None` is one still running when the
+/// wait stopped, which is then ended by its own pid and waited for (see [`end_children`]), so that nothing it
+/// started is left behind, or one never started. `None` in place of the ends: `cancel` was set.
 fn run_together(
-    cmds: Vec<Command>,
+    cmds: Vec<(Command, Duration)>,
     bound: Duration,
     cancel: &AtomicBool,
     settled: impl Fn(&[Option<bool>]) -> bool,
 ) -> Option<Vec<Option<bool>>> {
-    let mut children: Vec<Option<Child>> = cmds
-        .into_iter()
-        .map(|mut cmd| {
-            cmd.stdin(Stdio::null())
+    let started = Instant::now();
+    let until = started + bound;
+    let mut waiting: Vec<Option<(Command, Duration)>> = cmds.into_iter().map(Some).collect();
+    let mut children: Vec<Option<Child>> = waiting.iter().map(|_| None).collect();
+    let mut ended: Vec<Option<bool>> = vec![None; waiting.len()];
+    let cancelled = loop {
+        for at in 0..waiting.len() {
+            let due = waiting[at].as_ref().is_some_and(|(_, after)| {
+                started.elapsed() >= *after || ended[..at].iter().all(Option::is_some)
+            });
+            let Some((mut cmd, _)) = waiting[at].take_if(|_| due) else {
+                continue;
+            };
+            match cmd
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .ok()
-        })
-        .collect();
-    let mut ended: Vec<Option<bool>> = children
-        .iter()
-        .map(|child| child.is_none().then_some(false))
-        .collect();
-    let until = Instant::now() + bound;
-    let cancelled = loop {
+            {
+                Ok(child) => children[at] = Some(child),
+                Err(_) => ended[at] = Some(false),
+            }
+        }
         for (child, end) in children.iter_mut().zip(ended.iter_mut()) {
             let Some(running) = child.as_mut().filter(|_| end.is_none()) else {
                 continue;

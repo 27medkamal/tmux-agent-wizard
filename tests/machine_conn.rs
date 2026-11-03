@@ -2066,12 +2066,13 @@ fn a_healthy_shared_connection_is_left_alone_and_a_command_that_reached_the_mach
     let ssh_bin = Ssh {
         bin: stand_in.bin.clone(),
     };
+    // The bound a look is given by default, so that the shared connection has its whole head start alone.
     let look = || {
         ssh::retire_stuck_master(
             &ssh_bin,
             &paths,
             &machine("studio"),
-            Duration::from_secs(1),
+            ssh::PROBE_BOUND,
             &NO_CANCEL,
         )
     };
@@ -2092,9 +2093,17 @@ fn a_healthy_shared_connection_is_left_alone_and_a_command_that_reached_the_mach
         "{:?}",
         stand_in.ran()
     );
-    // The check on a connection of its own was started with it, and ended when the shared one answered.
+    // The shared one answered within its head start: no connection of its own was opened, and nothing else
+    // was run (the command, then the one look through the shared connection).
     assert_eq!(count(&stand_in, is_retire), 0);
-    assert!(count(&stand_in, is_fresh_probe) <= 1);
+    assert_eq!(
+        count(&stand_in, is_fresh_probe),
+        0,
+        "{:?}",
+        stand_in.calls()
+    );
+    assert_eq!(count(&stand_in, is_mux_probe), 1, "{:?}", stand_in.calls());
+    assert_eq!(stand_in.calls().len(), 2, "{:?}", stand_in.calls());
     assert!(
         stand_in
             .pids()
@@ -2172,11 +2181,13 @@ fn a_stuck_master_is_told_to_stop_when_the_users_ssh_config_says_control_master_
         let ssh_bin = Ssh {
             bin: stand_in.bin.clone(),
         };
+        // A stuck master takes the whole bound: 3 s leaves the check on a connection of its own room after
+        // the head start, at the gate's load too.
         let found = ssh::retire_stuck_master(
             &ssh_bin,
             &paths,
             &machine("studio"),
-            Duration::from_secs(1),
+            Duration::from_secs(3),
             &NO_CANCEL,
         );
         assert_eq!(found, Master::Retired, "{value}");

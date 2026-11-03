@@ -132,7 +132,7 @@ A header says one of these. The first group is what the machine's header and `ta
 |---|---|
 | `connected: taw 0.1.0` | the feed runs and the taw there is this protocol |
 | `not answering` | `taw machine check` could not reach it in time |
-| `not answering, last seen 3m ago, trying again in 30s` | it was heard before; taw tries again by itself, and when only the connection it shares between its calls has hung (after a sleep or a change of network) while a new one works, it ends the hung one and the machine is back at the next try, without waiting for the hung one to give up |
+| `not answering, last seen 3m ago, trying again in 30s` | it was heard before; taw tries again by itself, and when only the connection it shares between its calls has hung (after a sleep or a change of network) while a new one works, it stops using the hung one (what already runs on it is not cut) and the machine is back at the next try, without waiting for the hung one to give up |
 | `not answering, trying again in 30s` | it has not been heard since the app started |
 | `connecting, last seen 3m ago` | the first answer has not come yet; it was heard before |
 | `connecting` | the same, never heard |

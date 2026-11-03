@@ -253,6 +253,14 @@ enum Group {
         /// Mark it only if someone is looking at it as this runs (a client shows it: the active pane of the active window of the session some client is on)
         #[arg(long)]
         if_looked_at: bool,
+        /// The tmux hook that runs this: a focus hook (pane-focus-in, client-focus-in) leaves a pane `taw unseen` marked as it is, since nobody went into it
+        #[arg(long, value_name = "HOOK")]
+        hook: Option<String>,
+    },
+    /// Mark a pane as not seen: an agent idle after a finished turn becomes done again
+    Unseen {
+        #[arg(value_name = "PANE")]
+        pane: String,
     },
     /// Show the status rail, or refresh `@agent_wizard_status`
     Status {
@@ -902,7 +910,16 @@ fn dispatch_envelope(ctx: &Ctx, command: Group) -> (&'static str, Sub, anyhow::R
             let (sub, result) = watch::run(ctx, cmd);
             ("watch", sub, result)
         }
-        Group::Seen { pane, if_looked_at } => ("seen", "", watch::seen(ctx, &pane, if_looked_at)),
+        Group::Seen {
+            pane,
+            if_looked_at,
+            hook,
+        } => (
+            "seen",
+            "",
+            watch::seen(ctx, &pane, if_looked_at, hook.as_deref()),
+        ),
+        Group::Unseen { pane } => ("unseen", "", watch::unseen(ctx, &pane)),
         Group::Status { cmd } => {
             let (sub, result) = misc::status(ctx, cmd);
             ("status", sub, result)

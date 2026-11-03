@@ -118,6 +118,26 @@ pub struct AgentRecord {
     /// its own report recorded it. `None` when the pane holds none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorMark>,
+    /// `@agent_unread` ([`UNREAD_OPTION`]): the `@agent_state_since` of the `done` that `taw unseen`
+    /// wrote, while the pane still holds it ([`AgentRecord::marked_unread`]).
+    #[serde(skip)]
+    pub unread_since: Option<u64>,
+    /// `@agent_worked` ([`WORKED_OPTION`]): the agent has been `working` or `blocked` since it took
+    /// the pane, so an `idle` it holds came after a turn.
+    #[serde(skip)]
+    pub worked: bool,
+}
+
+impl AgentRecord {
+    /// Whether the pane holds the `done` that `taw unseen` put back ([`write_unseen`]), not seen
+    /// since: its mark is the stamp of that `done`'s since, and any state written after it moves the
+    /// since, which ends the mark with no write of its own.
+    pub fn marked_unread(&self) -> bool {
+        self.state == Some(AgentState::Done)
+            && !self.seen
+            && self.unread_since.is_some()
+            && self.unread_since == self.state_since
+    }
 }
 
 /// `#{...}` format strings for the fixed `@agent_*` pane options, in the exact column
@@ -148,6 +168,8 @@ pub const OPTION_FORMATS: &[&str] = &[
     "#{@agent_claude_flags}",
     "#{@agent_error}",
     "#{@agent_error_message}",
+    "#{@agent_unread}",
+    "#{@agent_worked}",
 ];
 
 /// Builds an `AgentRecord` from `OPTION_FORMATS.len()` fields in that same order. tmux
@@ -183,6 +205,8 @@ pub fn parse_record(fields: &[&str]) -> AgentRecord {
         restore_saved: get(20).map(str::to_string),
         claude_flags: get(21).map(crate::claude_flags::decode).unwrap_or_default(),
         error: get(22).and_then(|mark| ErrorMark::parse(mark, get(23).unwrap_or_default())),
+        unread_since: get(24).and_then(|s| s.parse().ok()),
+        worked: get(25).is_some(),
     }
 }
 
@@ -274,6 +298,35 @@ pub fn write_state_with_kind(
         .run(t)
         .map(|_| ())
         .with_context(|| format!("writing agent state for pane '{pane}'"))
+}
+
+/// `@agent_unread`: the `@agent_state_since` of the `done` that `taw unseen` wrote, written with it.
+/// A mark of that one `done` ([`AgentRecord::marked_unread`]): the watcher keeps it over a read that
+/// finds the pane in view, and a focus hook does not mark it seen; any later state moves the since.
+pub const UNREAD_OPTION: &str = "@agent_unread";
+
+/// `@agent_worked`: `1` once the pane's agent has been `working` or `blocked`, written with that
+/// state by the watcher and by a report. An `idle` with it came after a turn, which `taw unseen`
+/// asks of a pane; an agent that only became ready has none. It goes with the agent.
+pub const WORKED_OPTION: &str = "@agent_worked";
+
+/// What `taw unseen` writes over: an `idle` that was looked at, as tmux sees it at the write.
+const UNSEEN_OVER: &str = "#{&&:#{==:#{@agent_state},idle},#{==:#{@agent_seen},1}}";
+
+/// `taw unseen`'s write: the unseen `done` a completion nobody saw leaves (`@agent_state done`, its
+/// since, `@agent_seen 0`) and its mark ([`UNREAD_OPTION`]), in one invocation and only while the pane
+/// still holds the looked-at `idle` `taw unseen` read, the check `taw seen` makes of its own write
+/// ([`write_seen_state`]): a report that landed since (a new prompt, and `working`) is not undone.
+pub fn write_unseen(t: &Tmux, pane: &str, now: u64) -> anyhow::Result<()> {
+    let now = now.to_string();
+    let mut writes = Commands::default();
+    writes.set(pane, "@agent_state", AgentState::Done.as_str());
+    writes.set(pane, "@agent_state_since", &now);
+    writes.set(pane, "@agent_seen", seen_value(false));
+    writes.set(pane, UNREAD_OPTION, &now);
+    t.run_ok(&["if-shell", "-F", "-t", pane, UNSEEN_OVER, &writes.line()])
+        .map(|_| ())
+        .with_context(|| format!("marking pane '{pane}' not seen"))
 }
 
 /// `taw seen` on a pane whose state moves when it is looked at (`done` back to `idle`): the state,
@@ -1723,6 +1776,9 @@ impl Commands {
         if let Some(seen) = seen {
             self.set(pane, "@agent_seen", seen_value(seen));
         }
+        if matches!(state, AgentState::Working | AgentState::Blocked) {
+            self.set(pane, WORKED_OPTION, "1");
+        }
     }
 
     /// [`Commands::add_state`] for a state the watcher decided: a `done` goes in only while the pane
@@ -1752,7 +1808,10 @@ impl Commands {
     /// the agent is where it was is nothing it did.
     fn add_turn_stamp(&mut self, pane: &str, state: AgentState, stamp: &str) {
         match state {
-            AgentState::Working => self.set(pane, TURN_OPTION, stamp),
+            AgentState::Working => {
+                self.set(pane, TURN_OPTION, stamp);
+                self.set(pane, WORKED_OPTION, "1");
+            }
             AgentState::Blocked => {
                 let anew = format!("#{{!=:#{{@agent_state}},{}}}", state.as_str());
                 let sets = format!("set-option -p -t {pane} {TURN_OPTION} {stamp}");
@@ -1948,6 +2007,8 @@ const CLEARED_ON_AGENT_EXIT: &[&str] = &[
     "@agent_seen",
     "@agent_reported_kind",
     TURN_OPTION,
+    UNREAD_OPTION,
+    WORKED_OPTION,
     ACQUIRING_OPTION,
     TYPED_LINE_OPTION,
     REPORT_SEQ_OPTION,
@@ -2415,7 +2476,7 @@ mod tests {
 
     #[test]
     fn parse_record_treats_empty_fields_as_no_agent() {
-        let fields = [""; 24];
+        let fields = [""; 26];
         assert_eq!(fields.len(), OPTION_FORMATS.len());
         let record = parse_record(&fields);
         assert!(record.kind.is_none());
@@ -3757,5 +3818,89 @@ mod tests {
             expected.extend(["set-option", "-u", "-p", "-t", "%3", option].map(String::from));
         }
         assert_eq!(commands.args(), expected);
+    }
+}
+
+#[cfg(test)]
+mod unseen_tests {
+    use super::*;
+
+    /// `taw unseen`'s write is one tmux invocation: the `done`, its since, seen 0 and the mark, under
+    /// the check that the pane still holds the looked-at `idle`.
+    #[test]
+    fn unseen_writes_the_done_and_its_mark_in_one_invocation_under_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls");
+        let bin = dir.path().join("tmux");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho CALL >> '{0}'\nprintf '%s\\n' \"$@\" >> '{0}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        crate::test_exec::make_executable(&bin);
+        let t = Tmux {
+            bin,
+            socket: Some(crate::tmux::Socket::Name("s".to_string())),
+        };
+        write_unseen(&t, "%3", 42).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = calls.lines().collect();
+        assert_eq!(
+            lines.iter().filter(|line| **line == "CALL").count(),
+            1,
+            "{calls}"
+        );
+        let at = lines
+            .iter()
+            .position(|line| *line == "if-shell")
+            .expect("an if-shell");
+        assert_eq!(
+            lines[at + 1..at + 5],
+            ["-F", "-t", "%3", UNSEEN_OVER],
+            "{calls}"
+        );
+        let writes = lines[at + 5];
+        for set in [
+            "@agent_state done",
+            "@agent_state_since 42",
+            "@agent_seen 0",
+            "@agent_unread 42",
+        ] {
+            assert!(writes.contains(set), "{set}: {writes}");
+        }
+    }
+
+    /// Work written for a pane marks it worked, so its next `idle` is one after a turn: the watcher's
+    /// `working` and a report's.
+    #[test]
+    fn work_marks_the_agent_worked() {
+        let mut commands = Commands::default();
+        commands.add_state(
+            "%3",
+            &StateWrite {
+                kind: None,
+                state: AgentState::Working,
+                rule: None,
+                source: "manifest",
+                now: 1,
+                since: Since::Always,
+                seen: Some(false),
+            },
+        );
+        assert!(
+            commands.line().contains("@agent_worked 1"),
+            "{}",
+            commands.line()
+        );
+        assert!(report_line(AgentState::Working).contains("@agent_worked 1"));
+    }
+
+    fn report_line(state: AgentState) -> String {
+        let mut commands = Commands::default();
+        commands.add_turn_stamp("%3", state, "9");
+        commands.line()
     }
 }

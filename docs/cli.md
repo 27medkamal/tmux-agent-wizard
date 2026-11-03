@@ -29,9 +29,15 @@ new` and `taw sandbox list` print the envelope). `taw app` is a screen and print
 
 Groups: `agent`, `pane`, `workspace`, `tab`, `worktree`, `layout`, `notification`,
 `hooks`, `session`, `integration`, `plugin`, `manifest`, `terminal`, `watch`, `seen`,
-`status`, `open`, `ui`, `popup`, `config`, `skill`, `sandbox`, `app`, `machine`, `image`.
+`unseen`, `status`, `open`, `ui`, `popup`, `config`, `skill`, `sandbox`, `app`, `machine`, `image`.
 
 `taw image paste` prints the envelope, with the pane the image went to.
+
+`taw seen <PANE>` marks a pane looked at: `done` becomes `idle`. `taw unseen <PANE>` marks it not seen: an agent idle
+after a finished turn that was looked at becomes `done` again, with no notification and no sound, and stays `done` until
+someone goes into the pane (selects it, its window or its session; a popup closing over it is not going in), or `taw
+seen` marks it read. When there is nothing to mark (the agent is working, blocked, in error or unknown, is done already,
+has not finished a turn, or there is no agent) it answers `"marked": false` with a `reason`, and does not fail.
 
 Targets accept a public id (`w3`, `w3:t7`, `w3:p31`), a raw tmux id (`$3`, `@7`,
 `%31`), a tmux target (`session:window.pane`), or, for agent commands, a live

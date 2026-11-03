@@ -207,10 +207,14 @@ const DISPLAY_FORMAT: &str = concat!(
     // claimed the pane after this read is not cleared with the one that left.
     folded!("@agent_report_stamp"),
     "\t",
-    // When the state was written, and the error the agent's hook recorded (`store::ERROR_OPTIONS`):
-    // an `idle` read while the pane holds an error is the error the turn ended on, and a mark older
-    // than the `working` written after it is a late hook's, which the read takes off.
+    // When the state was written, the mark `taw unseen` left with its `done`, which is that since
+    // while the pane holds it (`AgentRecord::marked_unread`): a marked `done` is kept in view; and
+    // the error the agent's hook recorded (`store::ERROR_OPTIONS`): an `idle` read while the pane
+    // holds an error is the error the turn ended on, and a mark older than the `working` written
+    // after it is a late hook's, which the read takes off.
     folded!("@agent_state_since"),
+    "\t",
+    folded!("@agent_unread"),
     "\t",
     folded!("@agent_error"),
     "\t",
@@ -234,7 +238,7 @@ const DISPLAY_FORMAT: &str = concat!(
     // version, a `:` and `0`/`1` marks, or to nothing. It stays the last column.
     crate::notify::terminal_focus_format!()
 );
-const DISPLAY_FIELDS: usize = 31;
+const DISPLAY_FIELDS: usize = 32;
 
 // Follows herdr's src/app/actions.rs, the completion reset of #4457 (lines 1686
 // to 1712), which takes a pane's pending notification away when its session or its agent changes.
@@ -982,6 +986,62 @@ pub fn release_identity(
 /// `cfg`/`paths` are passed in rather than read from the environment: this runs from a
 /// tmux hook on every focus change, and a library function that quietly resolves its own
 /// config cannot be told to use a different one (nor tested against one).
+/// The tmux hooks that run `taw seen` when a pane gains focus without anyone going into it: a popup
+/// closing over the pane in front fires `pane-focus-in` for it, and the terminal regaining focus
+/// fires these too. They leave a pane marked unread ([`store::AgentRecord::marked_unread`]) as it is.
+pub const FOCUS_HOOKS: [&str; 2] = ["pane-focus-in", "client-focus-in"];
+
+/// `taw seen`'s answer when a focus hook leaves a pane marked unread.
+pub const KEPT_UNREAD: &str = "marked unread, and a focus hook is not going into the pane";
+
+/// Whether `taw seen` run by `hook` leaves `pane` as it is: a focus hook ([`FOCUS_HOOKS`]) on a pane
+/// `taw unseen` marked. A pane that cannot be read is not marked unread.
+pub fn focus_keeps_unread(t: &Tmux, pane: &str, hook: &str) -> bool {
+    FOCUS_HOOKS.contains(&hook) && store::read(t, pane).is_ok_and(|record| record.marked_unread())
+}
+
+/// `taw unseen <pane>`: puts an agent `idle` after a finished turn that was looked at back to the
+/// unseen `done` that turn's end leaves when nobody sees it, with no notification (the watcher reads no
+/// completion in it). `Ok(Some(why))` when it marks nothing ([`state::unseen_refusal`]).
+pub fn mark_unseen(
+    t: &Tmux,
+    cfg: &Config,
+    paths: &Paths,
+    pane: &str,
+) -> anyhow::Result<Option<&'static str>> {
+    mark_unseen_then(t, cfg, paths, pane, &mut || {})
+}
+
+/// [`mark_unseen`], with `after_read` run between its read of the record and its write: where a test
+/// lands a change, to show that the write does not undo it.
+#[doc(hidden)]
+pub fn mark_unseen_then(
+    t: &Tmux,
+    cfg: &Config,
+    paths: &Paths,
+    pane: &str,
+    after_read: &mut dyn FnMut(),
+) -> anyhow::Result<Option<&'static str>> {
+    let record = store::read(t, pane)
+        .with_context(|| format!("reading the agent record of pane '{pane}'"))?;
+    after_read();
+    if let Some(why) = state::unseen_refusal(&record) {
+        debug!("`taw unseen` on pane '{pane}': {why}");
+        return Ok(Some(why));
+    }
+    store::write_unseen(t, pane, unix_seconds())?;
+    let after = store::read(t, pane)
+        .with_context(|| format!("reading the agent record of pane '{pane}'"))?;
+    if !after.marked_unread() {
+        return Ok(Some(state::UNSEEN_CHANGED));
+    }
+    rail::refresh(t, cfg)?;
+    if let Err(err) = crate::session::autosave_touch(paths) {
+        warn!("requesting a session autosave failed: {err:#}");
+    }
+    Ok(None)
+}
+
 pub fn mark_seen(t: &Tmux, cfg: &Config, paths: &Paths, pane: &str) -> anyhow::Result<()> {
     mark_seen_then(t, cfg, paths, pane, &mut || {}, &mut || {})
 }
@@ -2865,7 +2925,8 @@ impl Observation {
             session_id: set(16),
             session_path: set(17),
             state_since: fields[24].trim().parse().ok(),
-            error: store::ErrorMark::parse(fields[25], fields[26]),
+            unread_since: fields[25].trim().parse().ok(),
+            error: store::ErrorMark::parse(fields[26], fields[27]),
             ..Default::default()
         };
         let label = [fields[11], fields[12], fields[8]]

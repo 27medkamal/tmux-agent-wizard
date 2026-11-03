@@ -157,14 +157,40 @@ fn status(ctx: &Ctx) -> anyhow::Result<Value> {
 /// through the first, and tmux fires the hooks for it (`client-session-changed`, `client-focus-in`,
 /// `pane-focus-in`): a pane nobody looks at is not marked. The job reads the pane when it runs, after the
 /// switch, and a session a client is on is marked as before. Without the flag the pane is marked as asked.
-pub(crate) fn seen(ctx: &Ctx, pane: &str, if_looked_at: bool) -> anyhow::Result<Value> {
+///
+/// `--hook` names the hook that runs it: a focus hook ([`watch::FOCUS_HOOKS`]) leaves a pane `taw
+/// unseen` marked as it is. Going into such a pane is selecting it, its window or its session.
+pub(crate) fn seen(
+    ctx: &Ctx,
+    pane: &str,
+    if_looked_at: bool,
+    hook: Option<&str>,
+) -> anyhow::Result<Value> {
     let pane_id = common::resolve_pane(&ctx.tmux, pane)
         .map_err(|_| CliError::not_found(format!("pane '{pane}' not found")))?;
     if if_looked_at && !looked_at(&ctx.tmux, &pane_id) {
         return Ok(json!({ "terminal_id": pane_id, "marked": false }));
     }
+    if hook.is_some_and(|hook| watch::focus_keeps_unread(&ctx.tmux, &pane_id, hook)) {
+        let reason = watch::KEPT_UNREAD;
+        return Ok(json!({ "terminal_id": pane_id, "marked": false, "reason": reason }));
+    }
     watch::mark_seen(&ctx.tmux, &ctx.cfg, &ctx.paths, &pane_id)?;
     Ok(json!({ "terminal_id": pane_id }))
+}
+
+/// `taw unseen <pane>`: puts an agent idle after a finished turn that was looked at back to `done`,
+/// with no notification, until someone goes into the pane ([`watch::mark_unseen`]). Marking nothing
+/// is no failure: `marked` is false and `reason` says why.
+pub(crate) fn unseen(ctx: &Ctx, pane: &str) -> anyhow::Result<Value> {
+    let pane_id = common::resolve_pane(&ctx.tmux, pane)
+        .map_err(|_| CliError::not_found(format!("pane '{pane}' not found")))?;
+    Ok(
+        match watch::mark_unseen(&ctx.tmux, &ctx.cfg, &ctx.paths, &pane_id)? {
+            None => json!({ "terminal_id": pane_id, "marked": true }),
+            Some(reason) => json!({ "terminal_id": pane_id, "marked": false, "reason": reason }),
+        },
+    )
 }
 
 /// Whether a client shows `pane` now: it is the active pane of the active window of the session some client is on.

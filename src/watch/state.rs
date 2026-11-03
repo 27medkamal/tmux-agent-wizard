@@ -637,6 +637,12 @@ impl Observed {
     /// window of a session with at least one client attached, and that client's terminal
     /// has not reported losing focus (`notify::in_view`). The inverse of
     /// `notify::is_background`, and the gate for `working -> done` promotion.
+    /// [`Observed::foreground`], for the completion rule: a `done` that `taw unseen` put back
+    /// ([`AgentRecord::marked_unread`]) is kept in view too, until someone goes into the pane.
+    pub fn looking(&self) -> bool {
+        self.foreground() && !self.prev.marked_unread()
+    }
+
     pub fn foreground(&self) -> bool {
         notify::in_view(
             self.window_active,
@@ -1480,7 +1486,7 @@ fn shell_returned(o: &Observed, arb: &mut Arbiter, kind: &str) -> Decision {
         return Decision::Transition {
             kind: kind.to_string(),
             from,
-            to: completion(AgentState::Idle, from, o.prev.seen, o.foreground()),
+            to: completion(AgentState::Idle, from, o.prev.seen, o.looking()),
             rule: Some(PROCESS_EXITED_RULE.to_string()),
             detail: o.title.trim().to_string(),
             seen: o.foreground(),
@@ -1561,6 +1567,10 @@ fn reported_change(
     // and the state the pane was in is the `idle` it is now.
     let from = if last == Some(AgentState::Done) && record == AgentState::Idle && o.prev.seen {
         Some(AgentState::Idle)
+    } else if last == Some(AgentState::Idle) && o.prev.marked_unread() {
+        // A `done` that `taw unseen` put back over the `idle` taken in: nobody reported it and no
+        // completion made it, so the pane was in it already and nothing is announced.
+        Some(AgentState::Done)
     } else {
         last
     };
@@ -1572,7 +1582,7 @@ fn reported_change(
     } else {
         from
     };
-    let to = completion(said, basis, o.prev.seen, o.foreground());
+    let to = completion(said, basis, o.prev.seen, o.looking());
     // A turn that began and ended since the last read: the agent reported work, which moved the
     // stamp, and what it says now is the state the pane was in, so there is no change in the state
     // for this read to see. Not while a turn is under way, which reports work all the way through;
@@ -1602,7 +1612,7 @@ fn reported_change(
     // first `idle` of an agent being taken is not: the agent became ready.
     let ready = via.is_none() && said == AgentState::Idle && arb.first_idle();
     let to = match via {
-        Some(work) => completion(said, Some(work), o.prev.seen, o.foreground()),
+        Some(work) => completion(said, Some(work), o.prev.seen, o.looking()),
         // A reported `idle` over the `error` the pane holds leaves it `error`, as one over an
         // unseen `done` leaves it `done`: OpenCode reports `session.idle` after `session.error`.
         // So does one over the error mark of the turn it ends, recorded since the last read.
@@ -1754,7 +1764,7 @@ pub(crate) fn forget_prompt_of_hook_owned(job: &mut super::job::Probe, o: &Obser
 /// becoming readable rather than finishing (herdr #4457) — and every other evaluated
 /// state pass through untouched.
 fn promote_done(evaluated: AgentState, o: &Observed) -> AgentState {
-    completion(evaluated, o.prev.state, o.prev.seen, o.foreground())
+    completion(evaluated, o.prev.state, o.prev.seen, o.looking())
 }
 
 /// [`promote_done`] for a state that follows `from` (the one the pane was in before it), where
@@ -2020,6 +2030,34 @@ pub fn left_as(
 /// to mark: `@agent_seen = 1`, and a `done` goes back to `idle` with its rule and source
 /// kept — `done` only says "finished while you were not looking". `watch::mark_seen`
 /// writes what changed, and the fake-clock harness keeps the record.
+/// `taw unseen`'s answers when it marks nothing: the pane has no agent.
+pub const UNSEEN_NO_AGENT: &str = "there is no agent in the pane";
+/// The pane is `done` already, and not seen since its turn ended.
+pub const UNSEEN_ALREADY: &str = "it is done already, not seen since its turn ended";
+/// The agent is working, blocked, in error or unknown: not idle after a finished turn.
+pub const UNSEEN_NOT_IDLE: &str = "it is not idle after a finished turn";
+/// The agent is idle and has not been working or blocked since it took the pane.
+pub const UNSEEN_NO_TURN: &str = "it has not finished a turn";
+/// The agent is idle after a turn that nobody has looked at.
+pub const UNSEEN_NOT_LOOKED: &str = "its last turn has not been looked at";
+/// The pane's state changed between `taw unseen`'s read and its write, which was not made.
+pub const UNSEEN_CHANGED: &str = "its state changed as it was marked";
+
+/// Why `taw unseen` leaves `record` as it is, or `None` when it puts it back to the unseen `done`:
+/// only an agent `idle` after a finished turn ([`AgentRecord::worked`]) that was looked at.
+pub fn unseen_refusal(record: &AgentRecord) -> Option<&'static str> {
+    if record.kind.is_none() && record.state.is_none() {
+        return Some(UNSEEN_NO_AGENT);
+    }
+    match record.state {
+        Some(AgentState::Done) if !record.seen => Some(UNSEEN_ALREADY),
+        Some(AgentState::Idle) if !record.worked => Some(UNSEEN_NO_TURN),
+        Some(AgentState::Idle) if !record.seen => Some(UNSEEN_NOT_LOOKED),
+        Some(AgentState::Idle) => None,
+        _ => Some(UNSEEN_NOT_IDLE),
+    }
+}
+
 pub fn marked_seen(record: &AgentRecord) -> Option<AgentRecord> {
     if record.kind.is_none() && record.state.is_none() {
         return None;
@@ -9185,5 +9223,73 @@ mod tests {
         let written = update(&working.prev, &decision);
         assert_eq!(written.complete, None);
         assert_eq!(written.unset_error.as_deref(), Some("1000 rate_limit"));
+    }
+}
+
+#[cfg(test)]
+mod unseen_tests {
+    use super::*;
+
+    /// `taw unseen` marks only an agent idle after a finished turn that was looked at, and says why it
+    /// leaves every other pane as it is.
+    #[test]
+    fn unseen_marks_only_an_idle_after_a_finished_turn_that_was_looked_at() {
+        let record = |state: AgentState, seen: bool, worked: bool| AgentRecord {
+            kind: Some("claude".to_string()),
+            state: Some(state),
+            seen,
+            worked,
+            ..Default::default()
+        };
+        let cases = [
+            (record(AgentState::Idle, true, true), None),
+            (record(AgentState::Idle, true, false), Some(UNSEEN_NO_TURN)),
+            (
+                record(AgentState::Idle, false, true),
+                Some(UNSEEN_NOT_LOOKED),
+            ),
+            (record(AgentState::Done, false, true), Some(UNSEEN_ALREADY)),
+            (
+                record(AgentState::Working, false, true),
+                Some(UNSEEN_NOT_IDLE),
+            ),
+            (
+                record(AgentState::Blocked, false, true),
+                Some(UNSEEN_NOT_IDLE),
+            ),
+            (record(AgentState::Error, true, true), Some(UNSEEN_NOT_IDLE)),
+            (
+                record(AgentState::Unknown, true, true),
+                Some(UNSEEN_NOT_IDLE),
+            ),
+            (AgentRecord::default(), Some(UNSEEN_NO_AGENT)),
+        ];
+        for (record, want) in cases {
+            assert_eq!(unseen_refusal(&record), want, "{record:?}");
+        }
+    }
+
+    /// The completion rule keeps a `done` that `taw unseen` put back while the pane is in view, and
+    /// turns any other unseen `done` in view into `idle`, as before.
+    #[test]
+    fn a_done_marked_unread_is_kept_in_view() {
+        let marked = AgentRecord {
+            state: Some(AgentState::Done),
+            state_since: Some(7),
+            unread_since: Some(7),
+            ..Default::default()
+        };
+        assert!(marked.marked_unread());
+        let moved = AgentRecord {
+            state_since: Some(8),
+            ..marked.clone()
+        };
+        assert!(!moved.marked_unread(), "a later state ends the mark");
+        let in_view = |prev: AgentRecord| {
+            let looking = notify::in_view(true, 1, Some(true)) && !prev.marked_unread();
+            completion(AgentState::Idle, prev.state, prev.seen, looking)
+        };
+        assert_eq!(in_view(marked), AgentState::Done);
+        assert_eq!(in_view(moved), AgentState::Idle);
     }
 }

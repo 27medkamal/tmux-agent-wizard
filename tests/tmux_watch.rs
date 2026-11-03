@@ -6097,3 +6097,185 @@ fn the_last_agents_report_goes_unless_the_new_agent_has_reported_since() {
     assert!(watch::release_identity(&server.0, &pane, None, "1790800000000000002").unwrap());
     assert_eq!(held(), ["", "", ""]);
 }
+
+/// Runs the real `taw` against `server` with `args`, and returns its envelope's `result`.
+fn taw_result(server: &Server, paths: &Paths, args: &[&str]) -> serde_json::Value {
+    let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
+        panic!("the test server should use a named socket");
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_taw"))
+        .args(args)
+        .env("TAW_TMUX_SOCKET_NAME", socket)
+        .env("TAW_CONFIG_DIR", &paths.config_dir)
+        .env("TAW_STATE_DIR", &paths.state_dir)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .output()
+        .unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&out.stdout)));
+    assert!(out.status.success(), "{args:?}: {envelope}");
+    envelope["result"].clone()
+}
+
+/// `taw unseen` on a Claude whose finished turn was looked at puts the pane back to `done` and seen 0,
+/// and nothing announces it: no toast and no agent event over the watcher's reads after it, out of
+/// view and then in view, where the watcher keeps it. A focus hook (a popup closing over the pane)
+/// leaves it so; selecting its window is going into it, and marks it seen.
+#[test]
+fn an_unseen_done_is_announced_by_nothing_and_kept_until_the_pane_is_gone_into() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    count_reads();
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let toasts = Toasts::record_in(tmp.path());
+    let server = Server::start(Some(fake_agent()));
+    let pane = server.pane();
+    let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    seed_idle_claude(&server, &pane);
+    let _client = Client::attach(&server);
+    look_away(&server);
+    let heard = tmp.path().join("hooks-heard.txt");
+    let (watcher, mut writer) = watch_through(&server, &pane, server.0.bin.clone(), &paths, &heard);
+    let thread = watcher.thread().id();
+    let state = || {
+        server
+            .0
+            .display(&pane, "#{@agent_state} #{@agent_seen}")
+            .unwrap()
+    };
+
+    signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
+    assert!(
+        await_state(&server, &pane, &mut writer, "working"),
+        "never working: {}",
+        state()
+    );
+    signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
+    assert!(
+        await_state(&server, &pane, &mut writer, "done"),
+        "never done: {}",
+        state()
+    );
+    assert!(
+        poll_until(SETTLE, || toasts.delivered().len() == 1),
+        "the finish nobody saw: {:?}",
+        toasts.delivered()
+    );
+    taw_result(&server, &paths, &["seen", &pane]);
+    read_twice_more(&mut writer, thread);
+    assert_eq!(state(), "idle 1", "after taw seen");
+    let heard_before = std::fs::read_to_string(&heard).unwrap_or_default();
+
+    let marked = taw_result(&server, &paths, &["unseen", &pane]);
+    assert_eq!(marked["marked"], true, "{marked}");
+    assert_eq!(state(), "done 0", "what taw unseen left");
+    read_twice_more(&mut writer, thread);
+    assert_eq!(state(), "done 0", "after the watcher's reads out of view");
+
+    server.0.run_ok(&["select-window", "-t", &pane]).unwrap();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .display(&pane, "#{window_active}")
+            .is_ok_and(|a| a == "1")),
+        "the pane's window never came in front"
+    );
+    read_twice_more(&mut writer, thread);
+    assert_eq!(state(), "done 0", "after the watcher's reads in view");
+    let kept = taw_result(
+        &server,
+        &paths,
+        &["seen", "--if-looked-at", "--hook", "pane-focus-in", &pane],
+    );
+    assert_eq!(kept["marked"], false, "{kept}");
+    assert_eq!(state(), "done 0", "after a focus hook");
+    taw_result(
+        &server,
+        &paths,
+        &[
+            "seen",
+            "--if-looked-at",
+            "--hook",
+            "after-select-window",
+            &pane,
+        ],
+    );
+    assert_eq!(state(), "idle 1", "after going into the pane");
+    read_twice_more(&mut writer, thread);
+
+    assert_eq!(
+        toasts.delivered().len(),
+        1,
+        "toasts: {:?}",
+        toasts.delivered()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&heard).unwrap_or_default(),
+        heard_before,
+        "agent events after taw unseen"
+    );
+    drop(writer);
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "the watcher did not end on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+}
+
+/// `taw unseen` writes only over the looked-at `idle` it read: a turn that starts between its read and
+/// its write is not undone, and it says so. Without the turn the same pane is marked.
+#[test]
+fn unseen_does_not_undo_a_turn_that_started_after_its_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let server = Server::start(None);
+    let pane = server.pane();
+    let set = |option: &str, value: &str| {
+        server
+            .0
+            .run_ok(&["set-option", "-p", "-t", &pane, option, value])
+            .unwrap();
+    };
+    for (option, value) in [
+        ("@agent_kind", "claude"),
+        ("@agent_state", "idle"),
+        ("@agent_state_since", "5"),
+        ("@agent_seen", "1"),
+        ("@agent_worked", "1"),
+    ] {
+        set(option, value);
+    }
+    let shown = || {
+        server
+            .0
+            .display(&pane, "#{@agent_state} #{@agent_seen} #{@agent_unread}")
+            .unwrap()
+    };
+    let answer = watch::mark_unseen_then(&server.0, &test_config(), &paths, &pane, &mut || {
+        set("@agent_state", "working")
+    })
+    .unwrap();
+    assert_eq!(answer, Some(taw::watch::state::UNSEEN_CHANGED));
+    assert_eq!(shown(), "working 1 ", "a turn that started after the read");
+
+    set("@agent_state", "idle");
+    let answer = watch::mark_unseen(&server.0, &test_config(), &paths, &pane).unwrap();
+    assert_eq!(answer, None);
+    let since = server.0.display(&pane, "#{@agent_state_since}").unwrap();
+    assert_eq!(shown(), format!("done 0 {since}"));
+    let again = watch::mark_unseen(&server.0, &test_config(), &paths, &pane).unwrap();
+    assert_eq!(again, Some(taw::watch::state::UNSEEN_ALREADY));
+}

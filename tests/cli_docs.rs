@@ -116,6 +116,14 @@ fn root_help_holds_no_sentence_about_how_main_reads_the_line() {
 }
 
 #[test]
+fn pretty_alone_is_still_a_usage_error() {
+    let (code, stdout, stderr) = run_taw(&["--pretty"]);
+    assert_eq!(code, 2, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty(), "nothing is printed on stdout: {stdout}");
+    assert!(stderr.contains("Usage: taw"), "{stderr}");
+}
+
+#[test]
 fn skill_flag_with_a_verb_is_refused() {
     // `config path` never talks to tmux, so a broken refusal runs it harmlessly.
     let (code, stdout, stderr) = run_taw(&["--skill", "config", "path"]);

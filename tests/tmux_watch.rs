@@ -6242,6 +6242,79 @@ fn an_unseen_done_is_announced_by_nothing_and_kept_until_the_pane_is_gone_into()
     watcher.join().unwrap().unwrap();
 }
 
+/// A new agent has finished no turn: Claude taking a pane where a Codex worked and was looked at
+/// idle, its first idle is refused by `taw unseen`, the worked flag having gone with the Codex.
+#[test]
+fn a_new_agents_first_idle_is_refused_by_unseen() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+    let _toasts = Toasts::record_in(tmp.path());
+    let server = Server::start(Some(fake_agent()));
+    let pane = server.pane();
+    assert!(
+        poll_until(SETTLE, || server
+            .0
+            .capture_pane(&pane, false)
+            .unwrap()
+            .contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    // What a Codex that finished a turn here left, looked at; the fake agent is named Claude by its hint.
+    for (option, value) in [
+        ("@agent_kind_hint", "claude"),
+        ("@agent_kind", "codex"),
+        ("@agent_state", "idle"),
+        ("@agent_source", "manifest"),
+        ("@agent_seen", "1"),
+        ("@agent_worked", "1"),
+    ] {
+        server.0.set_pane_option(&pane, option, value).unwrap();
+    }
+    let heard = tmp.path().join("hooks-heard.txt");
+    let (watcher, mut writer) = watch_through(&server, &pane, server.0.bin.clone(), &paths, &heard);
+    let record = || {
+        server
+            .0
+            .display(
+                &pane,
+                "#{@agent_kind} #{@agent_state} worked=#{@agent_worked}",
+            )
+            .unwrap()
+    };
+    assert!(
+        await_state(&server, &pane, &mut writer, "unknown"),
+        "Claude was never taken: {}",
+        record()
+    );
+    assert!(
+        await_state(&server, &pane, &mut writer, "idle"),
+        "Claude never became idle: {}",
+        record()
+    );
+    assert_eq!(
+        record(),
+        "claude idle worked=",
+        "the worked flag went with the Codex"
+    );
+
+    let refused = taw_result(&server, &paths, &["unseen", &pane]);
+    assert_eq!(refused["marked"], false, "{refused}");
+    assert_eq!(
+        refused["reason"],
+        taw::watch::state::UNSEEN_NO_TURN,
+        "{refused}"
+    );
+    assert_eq!(record(), "claude idle worked=", "what taw unseen left");
+    drop(writer);
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "the watcher did not end on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+}
+
 /// `taw unseen` writes only over the looked-at `idle` it read: a turn that starts between its read and
 /// its write is not undone, and it says so. Without the turn the same pane is marked.
 #[test]

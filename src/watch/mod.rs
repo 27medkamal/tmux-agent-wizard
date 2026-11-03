@@ -2088,6 +2088,10 @@ impl Watcher<'_> {
         // Before anything that makes the pane an agent's (`@agent_kind` is what the popup
         // and the CLI take for one), so a reader that sees the agent sees where it runs.
         self.sync_container(update, observation)?;
+        if update.drop_worked {
+            // Before the state: a new agent found working writes the flag of its own work with it.
+            self.t.unset_pane_option(self.pane, store::WORKED_OPTION)?;
+        }
         let (with_state, alone) = marks(update);
         let mut error_written = false;
         if let Some((to, rule)) = &update.state {

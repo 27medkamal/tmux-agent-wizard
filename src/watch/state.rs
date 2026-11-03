@@ -1837,6 +1837,11 @@ pub struct Update {
     /// `@agent_acquiring` set or taken off: whether the agent is being taken, or since when, changed
     /// at this read (step 11 of [`decide`], [`Update::finish`]).
     pub acquiring: Option<MarkWrite>,
+    /// `@agent_worked` goes ([`crate::store::WORKED_OPTION`]): the turns it tells of were another
+    /// agent's. Another agent took the pane or its session changed (herdr's completion reset), or a
+    /// new agent is being taken (the `@agent_acquiring` mark set). Written before the state, so a new
+    /// agent found working keeps the flag its own work writes.
+    pub drop_worked: bool,
     /// The notification the change earns (see [`notice`]).
     pub notice: Option<Notice>,
     /// The error record goes (`store::ERROR_OPTIONS`), taken off only while `@agent_error` still holds
@@ -1970,11 +1975,15 @@ impl Update {
     /// [`decide`]), and the `@agent_acquiring` mark when it changed (step 11). A clear takes the
     /// mark off with the rest of the record. `prev` is the record the update is written over.
     pub fn finish(mut self, arb: &mut Arbiter, prev: &AgentRecord) -> Update {
-        if arb.take_reset() {
+        let reset = arb.take_reset();
+        if reset {
             self = self.reset(prev);
         }
         let mark = arb.take_mark();
         if !self.clear {
+            // A new agent has finished no turn: what told of one was the last agent's.
+            self.drop_worked =
+                reset || self.release_identity || matches!(mark, Some(MarkWrite::Set(_)));
             self.acquiring = mark;
         }
         self
@@ -8582,6 +8591,7 @@ mod tests {
         let update = Update::default().finish(&mut arb, &unseen);
         assert_eq!(update.seen, Some(true));
         assert_eq!(update.acquiring, Some(MarkWrite::Set(Acquired::At(None))));
+        assert!(update.drop_worked, "a new agent has finished no turn");
         assert!(!arb.take_reset() && arb.take_mark().is_none(), "taken");
         // A clear takes the mark off with the rest of the record.
         arb.mark = Some(MarkWrite::Unset);

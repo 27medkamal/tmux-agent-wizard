@@ -2029,7 +2029,7 @@ fn the_help_overlay_groups_the_keys_and_carries_the_legend() {
         // The mark-unread key, on the line of `n` and `w` (no line of its own: the help is as tall as this client).
         "n   w   u",
         "new session  \u{b7}  new worktree  \u{b7}  mark unread / read",
-        "menu: go, rename, close, new worktree, paste image",
+        "menu: go, rename, close, new worktree, paste image, mark unread",
         "waiting on you",
         "a worktree whose session is closed",
     ] {

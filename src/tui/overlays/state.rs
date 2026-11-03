@@ -83,8 +83,8 @@ pub const MARK_UNREAD_ENTRY: &str = "mark unread";
 /// [`MARK_UNREAD_ENTRY`] on an unseen done agent.
 pub const MARK_READ_ENTRY: &str = "mark read";
 
-/// What both presets' help says of the right-click menu (a shell row's menu has no paste-image entry).
-pub const MENU_HELP: &str = "menu: go, rename, close, new worktree, paste image";
+/// What both presets' help says of the right-click menu (a shell row's menu has no paste-image or mark-unread entry).
+pub const MENU_HELP: &str = "menu: go, rename, close, new worktree, paste image, mark unread";
 
 /// The overlay currently covering the sidebar, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -1390,7 +1390,7 @@ mod tests {
                 ("double-click", "go to the row"),
                 (
                     "right-click",
-                    "menu: go, rename, close, new worktree, paste image"
+                    "menu: go, rename, close, new worktree, paste image, mark unread"
                 ),
                 ("wheel", "scroll the tree, or the preview under the pointer"),
             ])
@@ -1455,7 +1455,7 @@ mod tests {
                 ("double-click", "go to the row"),
                 (
                     "right-click",
-                    "menu: go, rename, close, new worktree, paste image"
+                    "menu: go, rename, close, new worktree, paste image, mark unread"
                 ),
                 ("wheel", "scroll the tree, or the preview under the pointer"),
             ])

@@ -2060,7 +2060,8 @@ mod render_tests {
         );
         assert!(
             search.iter().any(|line| line.contains("right-click")
-                && line.ends_with("menu: go, rename, close, new worktree, paste image")),
+                && line
+                    .ends_with("menu: go, rename, close, new worktree, paste image, mark unread")),
             "{search:?}"
         );
         let (bound, diagnostics) = crate::tui::keys::from_config(&crate::config::Keys {

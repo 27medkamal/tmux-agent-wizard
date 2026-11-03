@@ -40,6 +40,7 @@ function requestOf(args, options) {
       state: flag(args, "--state"),
       seq: seq === undefined ? undefined : Number(seq),
       session_start_source: flag(args, "--session-start-source"),
+      message: flag(args, "--message"),
     },
   };
 }

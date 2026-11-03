@@ -6,7 +6,7 @@
 //! config file to edit, so uninstall is just deleting the file.
 //!
 //! OMP's extension events cover the whole lifecycle, so — as in herdr — this extension is
-//! the pane's state authority and reports `idle`/`working`/`blocked` as well as session
+//! the pane's state authority and reports `idle`/`working`/`blocked`/`error` as well as session
 //! identity. It additionally holds the pane in `working` through OMP's own auto-retry of a
 //! provider error instead of flickering to `idle` and back.
 //!

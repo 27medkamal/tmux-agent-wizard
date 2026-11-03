@@ -6,7 +6,7 @@
 //! deleting the file.
 //!
 //! Pi's extension events cover the whole lifecycle, so — as in herdr — this extension is
-//! the pane's state authority and reports `idle`/`working`/`blocked` as well as session
+//! the pane's state authority and reports `idle`/`working`/`blocked`/`error` as well as session
 //! identity.
 //!
 //! The gate is the *agent* directory, not `extensions/`: herdr creates `extensions/` when

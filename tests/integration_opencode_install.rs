@@ -631,7 +631,7 @@ fn status_reports_the_server_plugin_and_its_version_marker() {
 
     assert!(during.installed);
     assert_eq!(during.path, m.path("plugins/taw-agent-state.js"));
-    assert_eq!(during.version, Some(5));
+    assert_eq!(during.version, Some(6));
 }
 
 #[cfg(unix)]
@@ -672,7 +672,7 @@ fn a_fresh_install_is_not_outdated() {
     m.install();
     let fresh = status("opencode").unwrap();
 
-    assert_eq!(fresh.current, Some(5));
+    assert_eq!(fresh.current, Some(6));
     assert!(!fresh.outdated(), "{:?}", fresh.note());
     assert_eq!(fresh.note(), None);
 }

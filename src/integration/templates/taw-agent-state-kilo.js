@@ -4,14 +4,14 @@
 // nothing when TAW_REPORT_AGENT names another agent, or for a sub-agent's session.
 //
 // Kilo's plugin events cover the whole lifecycle, so this plugin is the pane's state
-// authority and reports idle/working/blocked as well as session identity.
+// authority and reports idle/working/blocked/error as well as session identity.
 //
 // installed by: taw integration install {{AGENT}}
 // managed by taw; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 //
 // TAW_INTEGRATION_AGENT={{AGENT}}
-// TAW_INTEGRATION_VERSION=2
+// TAW_INTEGRATION_VERSION=3
 
 import { execFile } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
@@ -102,7 +102,7 @@ function reportSession(sessionID) {
   ]);
 }
 
-function reportState(state, sessionID) {
+function reportState(state, sessionID, message) {
   const args = [
     "pane", "report-agent", process.env.TMUX_PANE,
     "--source", `integration:${AGENT}`,
@@ -111,7 +111,23 @@ function reportState(state, sessionID) {
     "--state", state,
   ];
   if (sessionID) args.push("--agent-session-id", sessionID);
+  if (message) args.push("--message", message);
   runTaw(args);
+}
+
+// A `session.error` that is an error to show: its message's first line, else its name. The
+// person pressing Esc (`MessageAbortedError`) and a reply cut at the model's output limit
+// (`MessageOutputLengthError`) are not, and keep the `blocked` this plugin always reported for
+// them, which the idle Kilo sends next replaces. An event with no error keeps it too.
+const NOT_ERRORS = new Set(["MessageAbortedError", "MessageOutputLengthError"]);
+
+function errorMessage(error) {
+  if (!error || typeof error !== "object") return undefined;
+  const name = typeof error.name === "string" ? error.name : "";
+  if (NOT_ERRORS.has(name)) return undefined;
+  const text = typeof error.data?.message === "string" ? error.data.message : "";
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part);
+  return line || name || "error";
 }
 
 export const TawAgentStatePlugin = async () => {
@@ -155,9 +171,13 @@ export const TawAgentStatePlugin = async () => {
           break;
         case "permission.asked":
         case "question.asked":
-        case "session.error":
           reportState("blocked", sessionID);
           break;
+        case "session.error": {
+          const message = errorMessage(properties.error);
+          reportState(message === undefined ? "blocked" : "error", sessionID, message);
+          break;
+        }
         case "session.idle":
           reportState("idle", sessionID);
           break;

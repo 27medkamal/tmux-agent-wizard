@@ -460,7 +460,7 @@ const CASES: &[AgentCase] = &[
         // Pi loads every extension in the directory; there is no config file.
         config: None,
         marker: "// TAW_INTEGRATION_VERSION=",
-        version: 2,
+        version: 3,
         probe: None,
     },
     AgentCase {
@@ -472,7 +472,7 @@ const CASES: &[AgentCase] = &[
         script: ".omp/agent/extensions/taw-omp-agent-state.ts",
         config: None,
         marker: "// TAW_INTEGRATION_VERSION=",
-        version: 4,
+        version: 5,
         probe: None,
     },
     AgentCase {
@@ -484,7 +484,7 @@ const CASES: &[AgentCase] = &[
         // Kilo discovers plugins by directory convention; there is no config file.
         config: None,
         marker: "// TAW_INTEGRATION_VERSION=",
-        version: 2,
+        version: 3,
         probe: None,
     },
     AgentCase {

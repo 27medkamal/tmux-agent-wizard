@@ -1,5 +1,6 @@
 //! The OpenCode plugins taw installs, run under node with taw's own file for each: what they
-//! report, and when, for the panes an OpenCode TUI is showing.
+//! report, and when, for the panes an OpenCode TUI is showing. Kilo's plugin, and Pi's and OMP's,
+//! run under the same fake for the error a turn ends on.
 //!
 //! The behaviour is herdr's, whose tests for the same plugins run under bun and mock its
 //! socket; those are ported to `tests/fixtures/opencode/*.test.mjs`, which run under node with
@@ -62,11 +63,18 @@ fn node_with_module_hooks() -> bool {
 
 /// Runs the node test file `name` from the fixtures against the rendered plugin at `plugin`.
 fn run_node_tests(name: &str, plugin: &Path) {
+    run_node_tests_with(name, plugin, &[], &[]);
+}
+
+/// Runs the node test file `name` with node's `flags` first and `env` set as well.
+fn run_node_tests_with(name: &str, plugin: &Path, flags: &[&str], env: &[(&str, &str)]) {
     let register = fixtures().join("register-fake-child-process.mjs");
     let output = Command::new("node")
+        .args(flags)
         .arg("--import")
         .arg(&register)
         .arg(fixtures().join(name))
+        .envs(env.iter().copied())
         .env("TAW_PLUGIN", plugin)
         .env("TAW_BIN_EXPECTED", TAW)
         .env_remove("TMUX_PANE")
@@ -191,4 +199,78 @@ fn the_version_2_entry_is_the_same_plugin_as_the_version_1_file() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// `template` rendered for `agent` the way an install does, as `file` in `dir`.
+fn rendered_for(dir: &Path, template_name: &str, agent: &str, file: &str) -> PathBuf {
+    let path = dir.join(file);
+    let text = render(&template(template_name), TAW).replace(
+        "const AGENT = \"opencode\"",
+        &format!("const AGENT = \"{agent}\""),
+    );
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// Whether `node` can strip the types from Pi's and OMP's TypeScript (22.7).
+fn node_strips_types() -> bool {
+    let Ok(output) = Command::new("node").arg("--version").output() else {
+        eprintln!("skipping: node is not on PATH");
+        return false;
+    };
+    let version = String::from_utf8_lossy(&output.stdout);
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    if (major, minor) < (22, 7) {
+        eprintln!("skipping: node {} cannot strip types", version.trim());
+        return false;
+    }
+    true
+}
+
+#[test]
+fn the_server_plugin_reports_a_session_error_as_error_with_its_message_but_not_an_abort_or_an_output_limit()
+ {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let files = installed();
+    run_node_tests("session-error.test.mjs", &files.server_plugin);
+}
+
+#[test]
+fn kilos_plugin_reports_a_session_error_as_error_with_its_message_but_not_an_abort_or_an_output_limit()
+ {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = rendered_for(
+        dir.path(),
+        "taw-agent-state-kilo.js",
+        "kilo",
+        "taw-agent-state.js",
+    );
+    run_node_tests("session-error.test.mjs", &plugin);
+}
+
+#[test]
+fn pis_and_omps_plugins_report_an_error_they_do_not_retry_as_error_with_its_message() {
+    if !node_with_module_hooks() || !node_strips_types() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (template, agent) in [
+        ("taw-agent-state-pi.ts", "pi"),
+        ("taw-agent-state-omp.ts", "omp"),
+    ] {
+        let plugin = rendered_for(dir.path(), template, agent, &format!("{agent}.ts"));
+        run_node_tests_with(
+            "pi-error.test.mjs",
+            &plugin,
+            &["--experimental-strip-types"],
+            &[("TAW_AGENT", agent)],
+        );
+    }
 }

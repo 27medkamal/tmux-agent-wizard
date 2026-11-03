@@ -12,7 +12,7 @@
 // add custom hooks/plugins beside this file instead of editing it.
 //
 // TAW_INTEGRATION_AGENT={{AGENT}}
-// TAW_INTEGRATION_VERSION=5
+// TAW_INTEGRATION_VERSION=6
 
 import { execFile } from "node:child_process";
 
@@ -84,6 +84,7 @@ function requestOnce(method, params) {
   args.push("--source", SOURCE, "--agent", AGENT, "--seq", String(nextReportSeq()));
   if (params.state) args.push("--state", params.state);
   if (params.agent_session_id) args.push("--agent-session-id", params.agent_session_id);
+  if (params.message) args.push("--message", params.message);
 
   return new Promise((resolve) => {
     try {
@@ -103,13 +104,28 @@ function reportSession(sessionID) {
   return request("pane.report_agent_session", { agent_session_id: sessionID });
 }
 
-function reportState(state, sessionID) {
-  const params = { state };
+function reportState(state, sessionID, message) {
+  const params = { state, message };
   if (sessionID) {
     reportedRootSessionID = sessionID;
     params.agent_session_id = sessionID;
   }
   return request("pane.report_agent", params);
+}
+
+// A `session.error` that is an error to show: its message's first line, else its name. The
+// person pressing Esc (`MessageAbortedError`) and a reply cut at the model's output limit
+// (`MessageOutputLengthError`) are not, and keep the `blocked` this plugin always reported for
+// them, which the idle OpenCode sends next replaces. An event with no error keeps it too.
+const NOT_ERRORS = new Set(["MessageAbortedError", "MessageOutputLengthError"]);
+
+function errorMessage(error) {
+  if (!error || typeof error !== "object") return undefined;
+  const name = typeof error.name === "string" ? error.name : "";
+  if (NOT_ERRORS.has(name)) return undefined;
+  const text = typeof error.data?.message === "string" ? error.data.message : "";
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part);
+  return line || name || "error";
 }
 
 function ownsLocalLifecycle() {
@@ -190,9 +206,13 @@ export const TawAgentStatePlugin = async () => {
         case "permission.asked":
         case "permission.updated":
         case "question.asked":
-        case "session.error":
           await reportState("blocked", sessionID);
           break;
+        case "session.error": {
+          const message = errorMessage(properties.error);
+          await reportState(message === undefined ? "blocked" : "error", sessionID, message);
+          break;
+        }
         case "session.idle":
           await reportState("idle", sessionID);
           break;

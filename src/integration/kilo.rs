@@ -6,7 +6,7 @@
 //! deleting the file.
 //!
 //! Kilo's plugin events cover the whole lifecycle, so — as in herdr — this plugin is the
-//! pane's state authority and reports `idle`/`working`/`blocked` as well as session
+//! pane's state authority and reports `idle`/`working`/`blocked`/`error` as well as session
 //! identity.
 //!
 //! Like herdr (since 2713feb56e), taw honours `$XDG_CONFIG_HOME` first, so a user with a

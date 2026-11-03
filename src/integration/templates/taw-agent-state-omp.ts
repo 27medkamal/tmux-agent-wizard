@@ -11,14 +11,16 @@
 // OMP's extension events cover the whole lifecycle, so this extension is the pane's state
 // authority and reports idle/working/blocked as well as session identity. It also holds
 // the pane in Working through OMP's own auto-retry of a provider error, rather than
-// flickering to Idle and back.
+// flickering to Idle and back. A turn that ends on an error OMP does not retry is reported
+// as `error` with the first line of its message; an aborted turn (stopReason "aborted") and
+// an output limit ("length") are not errors and end idle as before.
 //
 // installed by: taw integration install {{AGENT}}
 // managed by taw; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 //
 // TAW_INTEGRATION_AGENT={{AGENT}}
-// TAW_INTEGRATION_VERSION=4
+// TAW_INTEGRATION_VERSION=5
 // @ts-nocheck
 
 import { execFile } from "node:child_process";
@@ -82,7 +84,7 @@ function sendRequest(args: string[]): Promise<void> {
   return requestQueue;
 }
 
-type AgentState = "working" | "blocked" | "idle";
+type AgentState = "working" | "blocked" | "idle" | "error";
 
 type QueuedState = {
   state: AgentState;
@@ -244,15 +246,24 @@ function lastAssistantMessage(messages: unknown[]): any | undefined {
   return undefined;
 }
 
-function retryableErrorMessage(event: any): string | undefined {
+// The error message of a run that ended on an error, or undefined for any other end.
+function endErrorMessage(event: any): string | undefined {
   const messages = Array.isArray(event?.messages) ? event.messages : [];
   const assistant = lastAssistantMessage(messages);
   if (assistant?.stopReason !== "error") {
     return undefined;
   }
+  return String(assistant.errorMessage ?? "");
+}
 
-  const errorMessage = String(assistant.errorMessage ?? "");
-  if (!retryableErrorPattern.test(errorMessage)) {
+// The first line of `text` with more than white space, or `fallback`.
+function firstLine(text: string, fallback: string): string {
+  return text.split(/\r?\n/).map((line) => line.trim()).find((line) => line) || fallback;
+}
+
+function retryableErrorMessage(event: any): string | undefined {
+  const errorMessage = endErrorMessage(event);
+  if (errorMessage === undefined || !retryableErrorPattern.test(errorMessage)) {
     return undefined;
   }
   return errorMessage || "retryable provider error";
@@ -276,6 +287,8 @@ export default function (pi) {
   let retryHoldActive = false;
   let failureBlocked = false;
   let failureMessage: string | undefined;
+  // The first line of the error the last turn ended on, which OMP does not retry.
+  let turnError: string | undefined;
   let blockedCount = 0;
   let blockedMessage: string | undefined;
   let lastState: AgentState | undefined;
@@ -301,6 +314,7 @@ export default function (pi) {
     retryHoldActive = false;
     failureBlocked = false;
     failureMessage = undefined;
+    turnError = undefined;
   }
 
   function desiredState() {
@@ -312,6 +326,9 @@ export default function (pi) {
     }
     if (agentActive || retryHoldActive) {
       return { state: "working" as const, message: undefined };
+    }
+    if (turnError !== undefined) {
+      return { state: "error" as const, message: turnError };
     }
     return { state: "idle" as const, message: undefined };
   }
@@ -326,9 +343,10 @@ export default function (pi) {
     queueState(next.state, next.message);
   }
 
-  function scheduleIdle() {
+  function scheduleIdle(error?: string) {
     clearPendingTimers();
     clearFailureState();
+    turnError = error;
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
       publishState();
@@ -341,6 +359,7 @@ export default function (pi) {
     retryHoldActive = true;
     failureBlocked = false;
     failureMessage = message;
+    turnError = undefined;
     publishState();
 
     retryTimer = setTimeout(() => {
@@ -485,7 +504,8 @@ export default function (pi) {
       return;
     }
 
-    scheduleIdle();
+    const errorMessage = endErrorMessage(event);
+    scheduleIdle(errorMessage === undefined ? undefined : firstLine(errorMessage, "provider error"));
   });
 
   pi.on("session_shutdown", () => {

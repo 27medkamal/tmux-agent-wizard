@@ -5,14 +5,18 @@
 // the session to that file instead, and writes nothing when TAW_REPORT_AGENT names another agent.
 //
 // Pi's extension events cover the whole lifecycle, so this extension is the pane's state
-// authority and reports idle/working/blocked as well as session identity.
+// authority and reports idle/working/blocked as well as session identity. A turn that settles
+// on an error is reported as `error` with the first line of its message: Pi retries an error
+// it can retry (and compacts on a context overflow) before it settles, so an error still there
+// at `agent_settled` is one it does not retry. An aborted turn and an output limit ("length")
+// are not errors and settle idle as before.
 //
 // installed by: taw integration install {{AGENT}}
 // managed by taw; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 //
 // TAW_INTEGRATION_AGENT={{AGENT}}
-// TAW_INTEGRATION_VERSION=2
+// TAW_INTEGRATION_VERSION=3
 // @ts-nocheck
 
 import { execFile } from "node:child_process";
@@ -75,7 +79,7 @@ function sendRequest(args: string[]): Promise<void> {
   return requestQueue;
 }
 
-type AgentState = "working" | "blocked" | "idle";
+type AgentState = "working" | "blocked" | "idle" | "error";
 
 type QueuedState = {
   state: AgentState;
@@ -203,6 +207,22 @@ async function drainStateQueue(): Promise<void> {
   }
 }
 
+// The error message of a run that ended on an error, or undefined for any other end.
+function endErrorMessage(event: any): string | undefined {
+  const messages = Array.isArray(event?.messages) ? event.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "assistant") {
+      return messages[i].stopReason === "error" ? String(messages[i].errorMessage ?? "") : undefined;
+    }
+  }
+  return undefined;
+}
+
+// The first line of `text` with more than white space, or `fallback`.
+function firstLine(text: string, fallback: string): string {
+  return text.split(/\r?\n/).map((line) => line.trim()).find((line) => line) || fallback;
+}
+
 export default function (pi) {
   if (!enabled()) {
     return;
@@ -211,6 +231,9 @@ export default function (pi) {
   let agentActive = false;
   let blockedCount = 0;
   let blockedMessage: string | undefined;
+  // The error the last run ended on (Pi may still retry it), and the one the turn settled on.
+  let endError: string | undefined;
+  let turnError: string | undefined;
   let lastState: AgentState | undefined;
   let lastMessage: string | undefined;
   let rootSession = false;
@@ -221,6 +244,9 @@ export default function (pi) {
     }
     if (agentActive) {
       return { state: "working" as const, message: undefined };
+    }
+    if (turnError !== undefined) {
+      return { state: "error" as const, message: turnError };
     }
     return { state: "idle" as const, message: undefined };
   }
@@ -274,15 +300,27 @@ export default function (pi) {
     updateSessionRef(ctx);
     void reportSession();
     agentActive = true;
+    endError = undefined;
+    turnError = undefined;
     publishState();
   });
 
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_end", (event) => {
+    if (!rootSession) {
+      return;
+    }
+    const errorMessage = endErrorMessage(event);
+    endError = errorMessage === undefined ? undefined : firstLine(errorMessage, "provider error");
+  });
+
+  pi.on("agent_settled", (event, ctx) => {
     if (!rootSession || ctx?.isIdle?.() !== true) {
       return;
     }
 
     agentActive = false;
+    turnError = event?.aborted === true ? undefined : endError;
+    endError = undefined;
     publishState();
   });
 }

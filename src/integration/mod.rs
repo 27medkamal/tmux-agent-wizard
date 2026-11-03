@@ -1852,6 +1852,20 @@ pub(crate) fn json_hook_events_in_shell<'a>(
         .collect()
 }
 
+/// What `event` is in the JSON config at `config_path` when it is there and is not a list (`"an
+/// object"`, say): the shape an install refuses to edit. `None` when it is a list or is not there,
+/// or when the config is not there, cannot be read or does not parse. Nothing is written.
+pub(crate) fn json_hook_event_not_a_list(
+    config_path: &Path,
+    container: HookContainer,
+    event: &str,
+) -> Option<&'static str> {
+    let bytes = fs::read(config_path).ok()?;
+    let mut root = parse_json_or_empty(&bytes, config_path).ok()?;
+    let value = existing_event_map(&mut root, container)?.get(event)?;
+    (!value.is_array()).then(|| json_kind(value))
+}
+
 /// [`plan_json_hook`] for several `(event, entry)` pairs at once, all sharing one
 /// `needle`, for the agents whose install registers more than one event.
 pub(crate) fn plan_json_hooks(

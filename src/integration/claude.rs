@@ -19,8 +19,9 @@
 
 use super::{
     HOOKS_KEY, Incomplete, Report, Status, TemplateLang, env_dir, home_dir,
-    json_hook_events_in_shell, parse_version_marker, plan_json_hooks_in_shell, render_template,
-    require_config_dir, sh_word, uninstall_json_hooks_in_shell, write_executable,
+    json_hook_event_not_a_list, json_hook_events_in_shell, parse_version_marker,
+    plan_json_hooks_in_shell, render_template, require_config_dir, sh_word,
+    uninstall_json_hooks_in_shell, write_executable,
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -47,6 +48,12 @@ const STOP_FAILURE_MATCHER: &str = "^(rate_limit|overloaded|authentication_faile
 const STOP_FAILURE_MISSING: &str = "settings.json has taw's SessionStart hook and not its \
      StopFailure hook, so a Claude turn that ends on an API error does not show as error. Run \
      `taw integration install claude` again to add it.";
+/// What `taw integration status` says when taw's SessionStart entry is there and `hooks.StopFailure`
+/// is something other than a list (`{kind}`, "an object" say): an install refuses to edit it, so
+/// the note names the key for the user to fix rather than saying to reinstall.
+const STOP_FAILURE_NOT_A_LIST: &str = "settings.json has `hooks.StopFailure` as {kind}, not a list, \
+     so taw cannot add its StopFailure hook and a Claude turn that ends on an API error does not \
+     show as error. Make `hooks.StopFailure` a list, or take it out.";
 
 fn config_dir() -> Result<PathBuf> {
     match env_dir("CLAUDE_CONFIG_DIR") {
@@ -176,11 +183,20 @@ pub(super) fn status() -> Result<Status> {
 }
 
 /// What a reinstall would add to `settings`: the StopFailure entry, when taw's SessionStart
-/// entry is there without it. A file with neither has nothing of taw's to complete.
+/// entry is there without it. A file with neither has nothing of taw's to complete. A
+/// `hooks.StopFailure` that is not a list is the user's to fix (an install refuses it): named.
 fn settings_incomplete(settings: &Path, script: &Path) -> Option<Incomplete> {
     let needle = script.to_string_lossy();
     let found = json_hook_events_in_shell(settings, HOOKS_KEY, &needle, &EVENTS);
-    (found.contains(&EVENT) && !found.contains(&STOP_FAILURE_EVENT))
+    if !found.contains(&EVENT) {
+        return None;
+    }
+    if let Some(kind) = json_hook_event_not_a_list(settings, HOOKS_KEY, STOP_FAILURE_EVENT) {
+        return Some(Incomplete::Waiting(
+            STOP_FAILURE_NOT_A_LIST.replace("{kind}", kind),
+        ));
+    }
+    (!found.contains(&STOP_FAILURE_EVENT))
         .then(|| Incomplete::Reinstall(STOP_FAILURE_MISSING.to_string()))
 }
 

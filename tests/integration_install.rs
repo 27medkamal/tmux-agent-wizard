@@ -1098,6 +1098,37 @@ fn claude_status_says_to_reinstall_when_the_stop_failure_entry_is_missing() {
     assert_eq!(status("claude").expect("status").incomplete, None);
 }
 
+/// A settings file with taw's SessionStart entry and a `hooks.StopFailure` that is not a list (an
+/// object here): an install refuses to edit it, so `status` does not say to reinstall; its note
+/// names the key, and the integration is not outdated.
+#[test]
+fn claude_status_names_a_stop_failure_key_that_is_not_a_list_instead_of_saying_to_reinstall() {
+    let rig = ClaudeRig::installed();
+    let mut value = rig.settings_json();
+    value["hooks"]["StopFailure"] = serde_json::json!({});
+    fs::write(
+        rig.settings(),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    // The install would refuse it.
+    assert!(install("claude", &rig.config.path().join("taw")).is_err());
+
+    let now = status("claude").expect("status");
+    match &now.incomplete {
+        Some(taw::integration::Incomplete::Waiting(words)) => {
+            assert!(
+                words.contains("`hooks.StopFailure` as an object"),
+                "{words}"
+            );
+            assert!(!words.contains("taw integration install"), "{words}");
+        }
+        other => panic!("not a note naming the key: {other:?}"),
+    }
+    assert!(!now.outdated());
+    assert!(now.note().unwrap().contains("hooks.StopFailure"));
+}
+
 /// The hook run as StopFailure reports the error's kind and the first line of Claude's message
 /// with `report-error`, and nothing else: no `report-agent`.
 #[test]

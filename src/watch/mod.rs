@@ -2090,7 +2090,13 @@ impl Watcher<'_> {
         self.sync_container(update, observation)?;
         if update.drop_worked {
             // Before the state: a new agent found working writes the flag of its own work with it.
-            self.t.unset_pane_option(self.pane, store::WORKED_OPTION)?;
+            // Only while no report has landed since this read: a working report's flag stays.
+            if !store::drop_worked(self.t, self.pane, &observation.report_stamp)? {
+                info!(
+                    "pane {}: an agent reported in it since it was read; its worked flag stays",
+                    self.pane
+                );
+            }
         }
         let (with_state, alone) = marks(update);
         let mut error_written = false;

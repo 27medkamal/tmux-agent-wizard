@@ -1619,6 +1619,17 @@ pub fn drop_identity(t: &Tmux, pane: &str, also: &str, seen: &str) -> anyhow::Re
         .with_context(|| format!("dropping what the last agent of pane '{pane}' reported"))
 }
 
+/// Takes [`WORKED_OPTION`] off `pane` while the pane holds the report stamp `seen` ([`REPORT_STAMP_OPTION`]), as
+/// the watcher's read that found a new agent in it saw it, in one tmux invocation. A report that landed since
+/// that read may be the agent's first work, which sets the flag itself, and an unset made after it would lose
+/// the flag and have `taw unseen` refuse a finished turn. Says whether the flag was taken off.
+pub fn drop_worked(t: &Tmux, pane: &str, seen: &str) -> anyhow::Result<bool> {
+    let mut commands = Commands::default();
+    commands.unset(pane, WORKED_OPTION);
+    run_unless_reported_since(t, pane, seen, None, &commands)
+        .with_context(|| format!("taking the worked flag off pane '{pane}'"))
+}
+
 /// Writes the state the agent of `pane` leaves with, as the watcher does when it finds the agent gone: the
 /// status it leaves with ([`FINAL_OPTION`], with the millisecond it left at) when it leaves one, and the
 /// state, its rule and its owner, all in one tmux invocation, and only while the pane holds the report

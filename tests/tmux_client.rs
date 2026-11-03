@@ -1748,6 +1748,27 @@ fn write_exit_writes_its_mark_only_while_the_pane_holds_the_report_stamp_it_read
     );
 }
 
+/// The worked flag a new agent found in the pane takes off goes only while the pane holds the report stamp the
+/// watcher read: a working report that landed since sets the flag itself, and keeps it.
+#[test]
+fn drop_worked_takes_the_flag_off_only_while_the_pane_holds_the_report_stamp_it_read() {
+    let s = Server::start();
+    let pane = s.0.list_panes().unwrap()[0].pane_id.clone();
+    let worked = || s.0.display(&pane, "#{@agent_worked}").unwrap();
+    s.0.set_pane_option(&pane, store::WORKED_OPTION, "1")
+        .unwrap();
+
+    // A report moved the stamp after the read: the flag stays.
+    s.0.set_pane_option(&pane, store::REPORT_STAMP_OPTION, "18")
+        .unwrap();
+    assert!(!store::drop_worked(&s.0, &pane, "17").unwrap());
+    assert_eq!(worked(), "1", "the flag of a report that landed since");
+
+    // The stamp the read saw is held: the flag goes.
+    assert!(store::drop_worked(&s.0, &pane, "18").unwrap());
+    assert_eq!(worked(), "", "the flag of the last agent");
+}
+
 /// The pid of a pane's watcher comes back from the same invocation that writes the report, and only
 /// when the pane records one that is a number.
 #[test]

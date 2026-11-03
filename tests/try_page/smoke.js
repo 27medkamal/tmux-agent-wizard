@@ -164,7 +164,7 @@ for (const cols of [160, 100, 99, 60]) {
       if (!step(p, cols, where, () => view(p))) continue;
       if (name !== 'the first view' && name !== 'the flat list' && name !== 'the away machine live') continue;
       step(p, cols, where, () => { for (let i = 0; i < 40; i++) p.key('j'); });
-      for (const sc of ['ask', 'finish', 'look', 'reset', 'rask']) {
+      for (const sc of ['ask', 'finish', 'err', 'retry', 'look', 'reset', 'rask']) {
         step(p, cols, where + ', scenario ' + sc, () => p.scenario(sc));
         step(p, cols, where + ', scenario ' + sc + ' and its timers', () => p.flush());
       }
@@ -178,7 +178,7 @@ for (const cols of [160, 100, 99, 60]) {
   try { peeked = load(html, { embed: true, frame: true, peek: true }).ctx.__peek(); } catch (e) { note('the screens', `exception on load ${String(e).slice(0, 90)}`); }
   const { agentScreen, SCREENS } = peeked || { agentScreen: null, SCREENS: {} };
   for (const kind of Object.keys(SCREENS).concat(['unknown-kind'])) {
-    for (const state of ['working', 'blocked', 'done', 'idle', 'unknown']) {
+    for (const state of ['working', 'blocked', 'error', 'done', 'idle', 'unknown']) {
       for (const w of [158, 98, 97, 58, 30, 3, 0, -3]) {
         const where = `${kind} ${state} screen at ${w}`;
         let lines;
@@ -203,7 +203,7 @@ for (const cols of [160, 100, 99, 60]) {
   const WORDS = ['api', '~/o', 'tax', 'docker', 'clau', 'codex', 'gem', 'open', 'studio', 'pi', 'not ans', 'working', 'idle'];
   const RADIOS = { model: ['modal', 'search'], depth: ['agents', 'all', 'sessions'], cursor: ['you', 'attention', 'previous'], naming: ['directory', 'full-path', 'short-path'], layout: ['tree', 'flat'], sort: ['attention', 'sessions'], bar: ['taw', 'own'], width: ['160', '100', '99', '60'], rmpi: ['dropped', 'live', 'connecting', 'notaw', 'oldtaw'], rmwhere: ['app', 'popup'] };
   const CHECKS = ['opt-pif', 'opt-openmark', 'opt-wrap', 'opt-git', 'opt-symbols', 'opt-statustop', 'opt-zoxide', 'opt-dirs', 'opt-labels', 'opt-titles', 'opt-remote', 'opt-preview'];
-  const SC = ['ask', 'finish', 'look', 'reset', 'rask'];
+  const SC = ['ask', 'finish', 'err', 'retry', 'look', 'reset', 'rask'];
   for (let run = 0; run < 6; run++) {
     const r = rng(SEED + run), pick = xs => xs[Math.floor(r() * xs.length)];
     const p = loadPage(`fuzz run ${run}`, { embed: true, frame: true }, 160);

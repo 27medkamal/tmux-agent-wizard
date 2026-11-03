@@ -201,6 +201,8 @@
     <div class="grp acts"><div>
       <button data-sc="ask">web's agent asks a question</button>
       <button data-sc="finish">infra's agent finishes</button>
+      <button data-sc="err">web's agent hits an error</button>
+      <button data-sc="retry">an agent in error tries again</button>
       <button data-sc="rask">studio's agent asks a question</button>
       <button data-sc="look">you look at web's Codex</button>
       <button data-sc="reset">reset</button></div></div>
@@ -234,7 +236,7 @@
 
   <div class="full">
   <h2>What you are looking at</h2>
-  <p>taw is a popup for tmux. It lists every session and the coding agents running in them, each with its state: <span class="c-att">⏸</span> blocked, waiting on you, <span class="c-grn">✓</span> done, finished while you were elsewhere, <span class="c-blu">⏵</span> working, <span class="c-dim">○</span> idle. 📦 after an agent's name says it runs in a container. The top line counts them across every machine.</p>
+  <p>taw is a popup for tmux. It lists every session and the coding agents running in them, each with its state: <span class="c-att">⏸</span> blocked, waiting on you, <span class="c-red">✗</span> error, hit an error, waiting on you, <span class="c-grn">✓</span> done, finished while you were elsewhere, <span class="c-blu">⏵</span> working, <span class="c-dim">○</span> idle. 📦 after an agent's name says it runs in a container. The top line counts them across every machine.</p>
   <p>Here it runs over a made-up setup: this computer, and three others reached over your ssh. Studio and build-box are connected, pi dropped off two minutes ago, so its rows are greyed. With taw installed on your other machines there is no daemon and no account, and a change on one reaches the list within a second. This page runs a copy of the popup's logic on sample data, and nothing in it touches a real tmux. The real popup runs in your own tmux, where herdr's detection engine reads 22 agents: Claude Code, Codex, Gemini CLI, OpenCode, Copilot CLI, Cursor, Amp and more.</p>
 
   <h2>Get it</h2>
@@ -281,6 +283,7 @@
     { pane: '%94', session: '$3', win: 1, pidx: 1, kind: 'claude', state: 'working', seen: true,  since: t(17, 31), title: '✳ Upgrade the staging cluster' },
     { pane: '%52', session: '$3', win: 4, pidx: 1, kind: 'claude', state: 'blocked', seen: true,  since: t(17, 20), title: '✳ Triage the error alerts' },
     { pane: '%71', session: '$6', win: 1, pidx: 1, kind: 'claude', state: 'blocked', seen: false, since: t(17, 49), title: '✳ Fix the login deep link' },
+    { pane: '%24', session: '$1', win: 4, pidx: 1, kind: 'claude', state: 'error',   seen: false, since: t(17, 36), title: '✳ Export the audit log to S3' },
   ];
   const baseWorktrees = () => [ { s: '$2', branch: 'feat/pdf', session: 'web--feat-pdf', open: false, dirty: true } ];
   const zoxide = ['~/code/api', '~/code/mobile', '~/oss/api', '~/code/cli', '~/notes', '~/oss/ratatui', '~/work/billing', '~/code/web', '~/code/docs', '~/code/infra'];
@@ -299,16 +302,17 @@
   function applyNaming() { const named = []; for (const s of S.sessions) { if (s.machine) continue; if (s.renamed) { named.push(s); continue; } s.name = sessionNameFor(s.path, S.naming, named).name; named.push(s); } }
   const runningAt = path => S.sessions.find(s => !s.machine && s.path === path);
 
-  const TIER = a => a.state === 'blocked' ? (a.seen ? 1 : 0) : a.state === 'done' ? (a.seen ? 3 : 2) : a.state === 'idle' ? 3 : a.state === 'working' ? 4 : 5;
-  const TIER_NAME = ['blocked, not looked at', 'blocked, looked at', 'done: finished, not looked at', 'idle: looked at, or quiet', 'working', 'unknown'];
-  const PRIO = a => ({ blocked: 0, working: 1, done: 2, idle: 3, unknown: 4 })[a.state];
+  const TIER = a => a.state === 'blocked' || a.state === 'error' ? (a.seen ? 1 : 0) : a.state === 'done' ? (a.seen ? 3 : 2) : a.state === 'idle' ? 3 : a.state === 'working' ? 4 : 5;
+  const TIER_NAME = ['blocked or error, not looked at', 'blocked or error, looked at', 'done: finished, not looked at', 'idle: looked at, or quiet', 'working', 'unknown'];
+  const PRIO = a => ({ blocked: 0, error: 1, working: 2, done: 3, idle: 4, unknown: 5 })[a.state];
   const sessOrder = id => S.sessions.findIndex(s => s.id === id);
   const cmpKeys = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; return 0; };
   const attnKey = a => [TIER(a), -a.since, sessOrder(a.session), a.win, a.pidx];
   function flatKey(a) { if (S.sort !== 'sessions' && !liveAgent(a)) return [99, sessOrder(a.session), a.win, a.pidx, 0]; if (S.sort === 'sessions') return [sessOrder(a.session), a.win, a.pidx, 0, 0]; return attnKey(a); }
   const attentionOrder = () => S.agents.filter(liveAgent).sort((a, b) => cmpKeys(attnKey(a), attnKey(b)));
   const needsYou = () => { const hot = attentionOrder().filter(a => TIER(a) <= 2); return hot.length ? hot : attentionOrder(); };
-  const needsBy = () => { const g = []; for (const a of attentionOrder().filter(a => TIER(a) <= 2)) { const f = g.find(x => x.st === a.state); if (f) f.n++; else g.push({ st: a.state, n: 1 }); } return g; };
+  const STATE_ORDER = ['blocked', 'error', 'done', 'working', 'idle', 'unknown'];
+  const needsBy = () => { const g = []; for (const a of attentionOrder().filter(a => TIER(a) <= 2)) { const f = g.find(x => x.st === a.state); if (f) f.n++; else g.push({ st: a.state, n: 1, tier: TIER(a) }); } return g.sort((x, y) => x.tier - y.tier || STATE_ORDER.indexOf(x.st) - STATE_ORDER.indexOf(y.st)); };
   const needWords = parts => (parts.reduce((t, p) => t + p.n, 0) === 1 ? 'needs you' : 'need you');
   const herePlace = () => S.appFrom;
   const beforePlace = () => S.appPrev;
@@ -316,14 +320,14 @@
   const previousSession = () => { const cur = currentSession(); if (appMode() && beforePlace() && beforePlace().s !== cur && S.sessions.includes(beforePlace().s)) return beforePlace().s; const others = S.sessions.filter(s => s !== cur && s.last > 0 && (!s.machine || appMode())).sort((a, b) => b.last - a.last); return others[0] || null; };
   const flagOf = s => ((appMode() ? s === currentSession() : s.attached) ? '*' : previousSession() === s ? '-' : '');
   const elapsed = since => { const d = Math.max(0, now() - since); return d < 60 ? 'now' : d < 3600 ? `${Math.floor(d / 60)}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
-  const hotCls = (st, seen) => (st === 'blocked' ? 'c-att bold' : st === 'done' && !seen ? 'c-grn' : null);
+  const hotCls = (st, seen) => (st === 'blocked' ? 'c-att bold' : st === 'error' ? 'c-red bold' : st === 'done' && !seen ? 'c-grn' : null);
   const GROUP = a => { const tier = TIER(a); return tier <= 2 ? 0 : tier === 3 ? 1 : 2; };
   const GROUP_NAME = ['needs you', 'idle', 'the rest'];
   const nextUpPool = pool => (pool.some(a => GROUP(a) === 0) ? pool.filter(a => GROUP(a) === 0) : pool);
   const stripTitle = t => (t || '').replace(/^[✳✻✽✢✶●⏺⚠\s]+/, '');
   const agentsOf = s => S.agents.filter(a => a.session === s.id).sort((a, b) => a.win - b.win || a.pidx - b.pidx);
   const sessionTarget = s => agentsOf(s).find(a => hotCls(a.state, a.seen)) || null;
-  const rollup = s => { const t = sessionTarget(s); if (t) return t.state; const own = agentsOf(s); if (!own.length) return null; const rank = { done: 0, idle: 1, working: 2, unknown: 3, blocked: -1 }; return own.slice().sort((a, b) => rank[a.state] - rank[b.state])[0].state; };
+  const rollup = s => { const t = sessionTarget(s); if (t) return t.state; const own = agentsOf(s); if (!own.length) return null; const rank = { done: 0, idle: 1, working: 2, unknown: 3, error: -1, blocked: -1 }; return own.slice().sort((a, b) => rank[a.state] - rank[b.state])[0].state; };
   const labelOfSession = s => { const i = numbered().indexOf(s); return i >= 0 && i < 9 ? String(i + 1) : ' '; };
   const rowKey = r => r.kind === 'machine' ? 'm ' + r.mach : r.kind === 'project' ? 'p ' + r.path : `${r.kind} ${r.s.id}` + (r.kind === 'agent' ? ` ${r.a.win}.${r.a.pidx}` : r.kind === 'pane' ? ` ${r.win}.${r.pidx}` : r.kind === 'worktree' ? ' ' + r.wt.branch : '');
   function labelsOf(rows) { const out = new Map(); if (S.flat && S.depth !== 'sessions') { let n = 0; rows.forEach(r => { if (r.kind === 'worktree' || r.kind === 'project') return; n++; if (n <= 9) out.set(rowKey(r), { num: String(n), addr: String(n), withNumber: true }); }); return out; } const seen = new Map(); rows.forEach(r => { if (r.kind === 'project') return; const l = labelOfSession(r.s); if (r.kind === 'session') { if (l !== ' ') out.set(rowKey(r), { num: l, addr: l, withNumber: true }); return; } const n = seen.get(r.s) || 0; seen.set(r.s, n + 1); if (n < LETTERS.length) out.set(rowKey(r), { letter: LETTERS[n], addr: (l === ' ' ? '' : l) + LETTERS[n], withNumber: l !== ' ' }); }); return out; }
@@ -586,8 +590,8 @@
     return { score, idx, lab, title: tit };
   }
 
-  const glyph = st => S.symbols ? (({ blocked: '⏸', working: '⏵', done: '✓', idle: '○', unknown: '?' })[st] || '·') : (st ? '●' : '·');
-  const cls = st => ({ blocked: 'c-att', working: 'c-blu', done: 'c-grn', idle: 'c-dim', unknown: 'c-mag' })[st] || 'c-dim';
+  const glyph = st => S.symbols ? (({ blocked: '⏸', error: '✗', working: '⏵', done: '✓', idle: '○', unknown: '?' })[st] || '·') : (st ? '●' : '·');
+  const cls = st => ({ blocked: 'c-att', error: 'c-red', working: 'c-blu', done: 'c-grn', idle: 'c-dim', unknown: 'c-mag' })[st] || 'c-dim';
   const winOf = (sid, idx) => S.windows.find(w => w.s === sid && w.idx === idx) || { name: 'zsh', cmds: ['zsh'] };
   const where = (sid, win, pidx) => { const w = winOf(sid, win); return `${win}:${w.name}` + (w.cmds.length > 1 ? `.${pidx}` : ''); };
   const whatOf = r => r.kind === 'agent' ? r.a.kind : r.kind === 'pane' ? (r.w.cmds[r.pidx - 1] || 'zsh') : '';
@@ -707,7 +711,7 @@
   }
   function machineHeaderHtml(m, width, withCounts = false, hit = null) {
     const st = machineState(m); const live = st === 'live';
-    const counts = live && withCounts ? ['blocked', 'done', 'working', 'idle', 'unknown'].map(k => [k, S.agents.filter(a => (a.machine || '') === m && a.state === k).length]).filter(([, n]) => n).map(([k, n]) => span(glyph(k) + n, cls(k))).join(' ') : '';
+    const counts = live && withCounts ? ['blocked', 'error', 'done', 'working', 'idle', 'unknown'].map(k => [k, S.agents.filter(a => (a.machine || '') === m && a.state === k).length]).filter(([, n]) => n).map(([k, n]) => span(glyph(k) + n, cls(k))).join(' ') : '';
     const [dot, dotCls] = MH_DOT[st];
     const left = span('━━ ', 'mh-rule') + span(dot, dotCls) + ' ' + hl(nameOf(m), hit && hit.idx, 'mh-name') + (live ? '' : span('  ', 'mh-words') + hl(MACHINE_WORDS[st], hit && hit.words, 'mh-words'));
     const right = counts ? ' ' + counts + ' ' + span('━━', 'mh-rule') : '';
@@ -804,7 +808,7 @@
     const msg = !S.toast ? S.notice : !S.notice || S.toastSeq > S.noticeSeq ? S.toast : S.notice;
     if (msg) return `<span class="toast">${esc(pad(' ' + msg, inner + 2))}</span>`;
     const by = {}; S.agents.filter(a => (a.machine || '') === m).forEach(a => by[a.state] = (by[a.state] || 0) + 1);
-    const rail = ['blocked', 'working', 'done', 'idle', 'unknown'].filter(k => by[k]).map(k => span(glyph(k) + by[k], cls(k))).join(' ');
+    const rail = ['blocked', 'error', 'working', 'done', 'idle', 'unknown'].filter(k => by[k]).map(k => span(glyph(k) + by[k], cls(k))).join(' ');
     const wins = S.windows.filter(x => x.s === s.id).map(x => (x.idx === win ? span(`${x.idx}:${x.name}*`, 'c-fg bold') : span(`${x.idx}:${x.name}`, 'c-dim'))).join('  ');
     const left = span(` [${s.name}] `, 'c-acc bold') + wins; const right = rail + span(m ? `  │  ${m}  17:58 ` : '  │  17:58 ', 'c-dim');
     const gap = Math.max(1, inner + 2 - vis(left).length - vis(right).length); const line = left + ' '.repeat(gap) + right;
@@ -885,7 +889,7 @@
   const PHONE = { app: "press it: your phone gets one push, sent by the app (this machine's [hooks] notification, with TAW_MACHINE=studio), while studio's own hook stays quiet under the app's lease", popup: "press it: the app that runs in another terminal keeps the feeds and sends your phone one push, with TAW_MACHINE=studio; studio's own hook stays quiet under its lease" };
   const whereWords = () => (!appMode() ? ['prefix + A opens taw · ', ' · you are in api:1 (its Claude Code), you came from docs'] : S.inside ? [`${nameOf(machineOf(S.inside.id))}'s own tmux, attached by the app in this terminal · `, ' · the app waits behind it, out of sight'] : ['taw app, the program this terminal runs, outside tmux · ', ` · you came out of ${placeLabel(S.appFrom) || 'nowhere yet'}`]);
 
-  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[●✻✽✢✶⏵⏸⎿❯✓○◌▢·…⚠⏺▐▛▜▀▝⟩◆◀▶✔↓↑±▏»←│✦⊷▣✱\u2192┃›•⠏■⬝△]/g, c => `<span class="g">${c}</span>`).replace(/📦/gu, c => `<span class="g2">${c}</span>`);
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/[●✻✽✢✶⏵⏸⎿❯✓✗○◌▢·…⚠⏺▐▛▜▀▝⟩◆◀▶✔↓↑±▏»←│✦⊷▣✱\u2192┃›•⠏■⬝△]/g, c => `<span class="g">${c}</span>`).replace(/📦/gu, c => `<span class="g2">${c}</span>`);
   const span = (txt, c) => `<span class="${c || ''}">${esc(txt)}</span>`;
   const cutAt = (s, a, b) => { const out = s.slice(a, b); return /[\uD800-\uDFFF]/.test(out) ? out.replace(/^[\uDC00-\uDFFF]/, ' ').replace(/[\uD800-\uDBFF]$/, ' ') : out; };
   const clipEnd = (s, n) => s.length <= n ? s : n <= 0 ? '' : cutAt(s, 0, n - 1) + '…';
@@ -915,6 +919,7 @@
       hist: ['❯ the login test fails on CI but passes here, can you look?', '', '⏺ I will read the session code first.', '', '⏺ Read(src/auth/session.ts)', '  ⎿  Read 142 lines', '', '⏺ Search(pattern: "expiresAt", path: "src")', '  ⎿  Found 6 files (ctrl+o to expand)', '', '⏺ The expiry check reads the clock twice, so a session can expire between', '  the two reads.', ''],
       working: w => ['⏺ Now the check takes the time once and reuses it.', '', '⏺ Update(src/auth/session.ts)', '  ⎿  Updated src/auth/session.ts with 3 additions and 2 removals', '', '⏺ Bash(npm test -- src/auth)', '  ⎿  Running…', '', '✻ Brewing… (38s · ↓ 2.4k tokens · esc to interrupt)', '', rule(w), '❯ ', rule(w), '  ⏵⏵ accept edits on (shift+tab to cycle)'],
       idle: w => ['⏺ Update(src/signup/schema.ts)', '  ⎿  Updated src/signup/schema.ts with 12 additions', '', '⏺ Bash(npm test -- src/signup)', '  ⎿  14 passed', '', '⏺ Done. The form checks the email, the password and the terms box.', '', '✻ Brewed for 2m 10s', '', rule(w), '❯ ', rule(w), '  ? for shortcuts'],
+      error: w => ['⏺ Bash(aws s3 sync ./audit s3://acme-audit-log)', '  ⎿  Running…', '', '  ⎿  API Error: 429 rate limited', '', rule(w), '❯ ', rule(w), '  ? for shortcuts'],
       blocked: w => ['⏺ The fix is in; checking nothing else broke.', '', '⏺ Bash(cargo test --workspace)', '  ⎿  Waiting…', '', rule(w), ' Bash command', '', '   cargo test --workspace', '   Run the workspace test suite', '', ' Do you want to proceed?', ' ❯ 1. Yes', "   2. Yes, and don't ask again for: cargo test --workspace", '   3. No, and tell Claude what to do differently (esc)', '', ' Esc to cancel'],
     },
     codex: {
@@ -977,7 +982,7 @@
     if (!rw) return l;
     return l + ' '.repeat(Math.max(0, W - vis(l).length - rw - 1)) + right + ' ';
   }
-  function statusLine(inner) { const cur = currentSession() || { name: '' }; if (S.notice && !appMode()) return `<span class="toast">${esc(pad(' ' + S.notice, inner + 2))}</span>`; const by = {}; S.agents.filter(liveAgent).forEach(a => by[a.state] = (by[a.state] || 0) + 1); const rail = ['blocked', 'working', 'done', 'idle', 'unknown'].filter(k => by[k]).map(k => span(glyph(k) + by[k], cls(k))).join(' '); const wins = S.windows.filter(w => w.s === cur.id).map(w => (w.idx === cur.cur ? span(`${w.idx}:${w.name}*`, 'c-fg bold') : span(`${w.idx}:${w.name}`, 'c-dim'))).join('  '); const ours = S.bar === 'taw' || appMode(); const W = inner + 2; let line;
+  function statusLine(inner) { const cur = currentSession() || { name: '' }; if (S.notice && !appMode()) return `<span class="toast">${esc(pad(' ' + S.notice, inner + 2))}</span>`; const by = {}; S.agents.filter(liveAgent).forEach(a => by[a.state] = (by[a.state] || 0) + 1); const rail = ['blocked', 'error', 'working', 'done', 'idle', 'unknown'].filter(k => by[k]).map(k => span(glyph(k) + by[k], cls(k))).join(' '); const wins = S.windows.filter(w => w.s === cur.id).map(w => (w.idx === cur.cur ? span(`${w.idx}:${w.name}*`, 'c-fg bold') : span(`${w.idx}:${w.name}`, 'c-dim'))).join('  '); const ours = S.bar === 'taw' || appMode(); const W = inner + 2; let line;
     if (appMode()) line = appTopLine(W, S.notice); else if (ours) { const away = awayUnheaded(); const left = span(' taw ', 'c-acc bold') + span(barCounts(), 'c-fg'); const right = (away.length ? span(awayNames(away) + '  \u2502  ', 'c-dim') : '') + span('17:58 ', 'c-dim'); line = left + ' '.repeat(Math.max(1, W - vis(left).length - vis(right).length)) + right; }
     else { const left = span(` [${cur.name}] `, 'c-acc bold') + wins; const right = rail + span('  │  17:58 ', 'c-dim'); line = left + ' '.repeat(Math.max(1, W - vis(left).length - vis(right).length)) + right; }
     return `<span class="b-status">${vis(line).length > inner + 2 ? clipHtml(line, inner + 2) : line}</span>`; }
@@ -1046,7 +1051,7 @@
     if (r.kind === 'session') {
       const gitPart = S.git && r.s.branch ? '  ' + r.s.branch + (r.s.git ? ' ' + r.s.git : '') : '';
       let counts = '', title = '';
-      if (S.depth === 'sessions' && !staleS(r.s)) { const by = {}; agentsOf(r.s).forEach(a => by[a.state] = (by[a.state] || 0) + 1); counts = ['blocked', 'done', 'working', 'idle', 'unknown'].filter(k => by[k]).map(k => '  ' + span(glyph(k) + by[k], cls(k))).join(''); const t = sessionTarget(r.s); if (S.titles && t && stripTitle(t.title)) title = span('  ' + stripTitle(t.title), 'c-dim'); }
+      if (S.depth === 'sessions' && !staleS(r.s)) { const by = {}; agentsOf(r.s).forEach(a => by[a.state] = (by[a.state] || 0) + 1); counts = ['blocked', 'error', 'done', 'working', 'idle', 'unknown'].filter(k => by[k]).map(k => '  ' + span(glyph(k) + by[k], cls(k))).join(''); const t = sessionTarget(r.s); if (S.titles && t && stripTitle(t.title)) title = span('  ' + stripTitle(t.title), 'c-dim'); }
       return span(lab, lab !== ' ' && numbersWork() && !S.overlay ? 'c-yel bold' : 'c-dim') + ' ' + span(flagOf(r.s) || ' ', (appMode() ? r.s === currentSession() : r.s.attached) ? 'c-acc bold' : 'c-dim') + ' ' + hl(r.s.name, sub(r.m, 0, r.s.name.length), staleS(r.s) ? 'c-dim bold' : 'c-acc bold') + span(gitPart, 'c-dim') + counts + title;
     }
     const last = !S.flat && (i + 1 >= ROWS_CACHE.length || ROWS_CACHE[i + 1].kind === 'session' || ROWS_CACHE[i + 1].kind === 'machine' || ROWS_CACHE[i + 1].kind === 'project');
@@ -1109,9 +1114,9 @@
       const L = (g, st, d) => ' ' + span(pad(g, 2), cls(st)) + span(pad(d.split('  ')[0], 9), 'c-fg') + span(d.split('  ').slice(1).join('  '), 'c-dim');
       boxHtml = s
         ? [span(' help ', 'c-acc bold'), H('move'), K('type', filterHelp()), ...(S.labels ? [K('4a', 'row a of session 4: type its number, then its letter')] : []), K('↓ / ↑', rowHelp() + ' (also ctrl-j / ctrl-k, ctrl-n / ctrl-p)'), K('prefix+O', 'next up from anywhere in tmux: what needs you, else every agent'), '', H('go'), K('Enter', enterHelp()), K('Esc', 'quit')]
-        : [span(' help ', 'c-acc bold'), H('move'), K('j / k', rowHelp()), K('J / K', 'next / previous session'), ...(numbersWork() ? [K('1-9', 'jump to that session (yellow: a key that works now)')] : []), ...(S.labels ? [K('a-e   4a', 'jump to a row of your session  ·  row a of session 4, in the search too')] : []), K('Tab / Shift-Tab', 'next up: who to deal with next (what needs you, else every agent)'), K('prefix+O', 'the same next up from anywhere in tmux, straight there without the popup'), K('h / l', 'show less / more: sessions, agents, every pane'), K('f', 'flat: one list of what is in view (agents, or every pane), most urgent first'), K('/', filterHelp()), '', H('go'), K('Enter', enterHelp()), ...(S.remote ? [] : ['']), H('act on the row'), K('r   x   ctrl-v', 'rename  ·  close  ·  paste image'), K('n   w', 'new session  ·  new worktree'), ...(appMode() ? [K('o   ?   Q', 'options  ·  this help  ·  quit the app; Esc and q go back in')] : [K('o   ?   q', 'options  ·  this help  ·  quit')])]
+        : [span(' help ', 'c-acc bold'), H('move'), K('j / k', rowHelp()), K('J / K', 'next / previous session'), ...(numbersWork() ? [K('1-9', 'jump to that session (yellow: a key that works now)')] : []), ...(S.labels ? [K('a-e   4a', 'jump to a row of your session  ·  row a of session 4, in the search too')] : []), K('Tab / Shift-Tab', 'next up: who to deal with next (what needs you, else every agent)'), K('prefix+O', 'the same next up from anywhere in tmux, straight there without the popup'), K('h / l', 'show less / more: sessions, agents, every pane'), K('f', 'flat: one list of what is in view (agents, or every pane), most urgent first'), K('/', filterHelp()), '', H('go'), K('Enter', enterHelp()), H('act on the row'), K('r   x   ctrl-v', 'rename  ·  close  ·  paste image'), K('n   w   u', 'new session  ·  new worktree  ·  mark unread (done again), or a done one read'), ...(appMode() ? [K('o   ?   Q', 'options  ·  this help  ·  quit the app; Esc and q go back in')] : [K('o   ?   q', 'options  ·  this help  ·  quit')])]
       boxHtml.push(H('mouse'), K('click', 'select the row'), K('double-click', 'go to the row'), K('right-click', 'menu: go, rename, close, new worktree, paste image'), K('wheel', 'scroll the tree, or the preview under the pointer'));
-      boxHtml.push(H('legend'), L(glyph('blocked'), 'blocked', 'blocked  waiting on you'), L(glyph('working'), 'working', 'working  busy'), L(glyph('done'), 'done', 'done  finished, you have not looked yet'), L(glyph('idle'), 'idle', 'idle  looked at, or quiet; a finished agent you have looked at is idle too'), L(glyph('unknown'), 'unknown', 'unknown  agent present, state unreadable'), L('▢', null, 'pane  no agent; the column shows the program in it'), L('◌', null, 'closed  a worktree whose session is closed'), markLegend(), ' ' + span(pad('3', 11), numbersWork() ? 'c-yel bold' : 'c-dim') + span(numbersWork() ? (s ? 'session: bold, numbered; typing its number puts the cursor on it  ·  * current  ·  - previous' : 'session: bold, numbered; its number puts the cursor on it  ·  * current  ·  - previous') : 'session: bold, numbered in tmux order  ·  * current  ·  - previous', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span('row: under its session (agent, pane or worktree); coloured only when it needs you', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span("tree line: white on each session's open window, blue down your own session", 'c-dim'), ' ' + span(pad('2:zsh.1', 11), 'c-dim') + span('window 2, named zsh, pane 1, the way tmux writes it', 'c-dim'));
+      boxHtml.push(H('legend'), L(glyph('blocked'), 'blocked', 'blocked  waiting on you'), L(glyph('error'), 'error', 'error  hit an error, waiting on you'), L(glyph('working'), 'working', 'working  busy'), L(glyph('done'), 'done', 'done  finished, you have not looked yet'), L(glyph('idle'), 'idle', 'idle  looked at, or quiet; a finished agent you have looked at is idle too'), L(glyph('unknown'), 'unknown', 'unknown  agent present, state unreadable'), L('▢', null, 'pane  no agent; the column shows the program in it'), L('◌', null, 'closed  a worktree whose session is closed'), markLegend(), ' ' + span(pad('3', 11), numbersWork() ? 'c-yel bold' : 'c-dim') + span(numbersWork() ? (s ? 'session: bold, numbered; typing its number puts the cursor on it  ·  * current  ·  - previous' : 'session: bold, numbered; its number puts the cursor on it  ·  * current  ·  - previous') : 'session: bold, numbered in tmux order  ·  * current  ·  - previous', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span('row: under its session (agent, pane or worktree); coloured only when it needs you', 'c-dim'), ' ' + span(pad('├', 11), 'c-dim') + span("tree line: white on each session's open window, blue down your own session", 'c-dim'), ' ' + span(pad('2:zsh.1', 11), 'c-dim') + span('window 2, named zsh, pane 1, the way tmux writes it', 'c-dim'));
     } else if (o.type === 'menu') { box = [' ' + o.title + ' ', ...o.items.map((it, i) => (i === o.sel ? ' » ' : '   ') + pad(it.key, 2) + ' ' + it.label)]; selLine = o.sel + 1; }
     else if (o.type === 'picker') { const cands = pickerCandidates(o); o.cands = cands; if (o.sel >= cands.length) o.sel = 0; const target = cands.length ? cands[o.sel] : o.q.trim(); const run = target ? runningAt(target) : null; const nm = target ? sessionNameFor(target, S.naming, localSessions()) : null; const outcome = !target ? '' : run ? `Enter: switch to running session "${run.name}"` : `Enter: new-session -s "${nm.name}" -c ${target}` + (nm.why ? `   (${nm.why})` : ''); box = [pickerTitle(), ` > ${withCursor(o.q, o.c)}`, ...cands.map((p, i) => { const tag = sourceTag(p); return (i === o.sel ? ' » ' : '   ') + pad(p, 40) + (tag ? '   ' + tag : ''); }), cands.length ? '' : (o.q.trim() ? '   no such directory yet' : '   type a path (~/…) or a project name'), ' ' + outcome, ...(o.error ? [' ' + o.error] : [])]; if (o.error) errLine = box.length - 1; selLine = cands.length ? o.sel + 2 : -1; }
     else if (o.type === 'prompt') box = [` ${o.title} `, ` > ${withCursor(o.q, o.c)}`, o.error ? ' ' + o.error : ''];
@@ -1329,6 +1334,8 @@
     if (sc === 'reset') { S.sessions = baseSessions(); S.windows = baseWindows(); S.agents = baseAgents(); S.worktrees = baseWorktrees(); remoteReset(); S.q = ''; S.qc = undefined; S.filter = null; applyNaming(); ROWS_CACHE = buildRows(); cursorToStart(); }
     if (sc === 'ask') { const a = S.agents.find(x => x.pane === '%16'); if (a) { a.state = 'blocked'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`⏸ blocked claude · ${s.name}:${a.win} · Do you want to proceed?   prefix+O next up`); } }
     if (sc === 'finish') { const a = S.agents.find(x => x.pane === '%94'); if (a) { a.state = 'done'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`✓ done claude · ${s.name}:${a.win}   prefix+O next up`); } }
+    if (sc === 'err') { const a = S.agents.find(x => x.pane === '%16'); if (a) { a.state = 'error'; a.seen = false; a.since = now(); const s = S.sessions.find(x => x.id === a.session); notice(`✗ error claude · ${s.name}:${a.win} · API Error: 429 rate limited   prefix+O next up`); } }
+    if (sc === 'retry') { S.agents.filter(x => x.state === 'error').forEach(a => { a.state = 'working'; a.seen = true; a.since = now(); }); }
     if (sc === 'look') { const a = S.agents.find(x => x.pane === '%31'); if (a) { a.seen = true; } }
     remoteScenario(sc);
     ROWS_CACHE = buildRows(); draw(); term.focus();

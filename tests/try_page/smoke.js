@@ -434,6 +434,19 @@ for (const persisted of [true, false]) {
     ok(where, p.row('update the snaps').includes('idle') && !p.row('update the snaps').includes('done'), `the done was not marked read: ${p.row('update the snaps').trim().slice(0, 60)}`);
     ok(where, p.chip() === '⏸3 ✗1 ✓1', `the header did not count one fewer done: ${p.chip()}`); } }
 
+  // The right-click menu of an agent row has taw's mark unread entry, or mark read on an unseen done, and its `u`
+  // does what the list's `u` does.
+  { const where = 'the right-click menu marks unread or read'; const p = fresh(where); if (p) {
+    const shown = label => p.text().some(r => r.includes('u  ' + label));
+    p.radio('rmwhere', 'popup'); p.flush(); p.rightClick(p.idx('Review PR 42'));
+    ok(where, shown('mark unread'), `the menu of an idle agent has no mark unread entry: ${p.text().filter(r => r.includes('paste image')).join(' | ').trim()}`);
+    p.key('u');
+    ok(where, p.row('Review PR 42').includes('done') && p.chip() === '⏸3 ✗1 ✓3', `the menu's mark unread did not put done back: ${p.row('Review PR 42').trim().slice(0, 60)} ${p.chip()}`);
+    p.flush(); p.rightClick(p.idx('Review PR 42'));
+    ok(where, shown('mark read') && !shown('mark unread'), 'the menu of an unseen done does not say mark read');
+    p.key('u');
+    ok(where, p.row('Review PR 42').includes('idle') && p.chip() === '⏸3 ✗1 ✓2', `the menu's mark read did not read it: ${p.row('Review PR 42').trim().slice(0, 60)} ${p.chip()}`); } }
+
   // `u` on any other state says why, in taw's words, and changes nothing.
   for (const [what, sub, why] of [['working', 'Add signup form', 'it is not idle after a finished turn'], ['blocked', 'Triage the error', 'it is not idle after a finished turn'], ['error', 'Export the audit', 'it is not idle after a finished turn'], ['idle without a turn', 'gemini     2:zsh.2', 'it has not finished a turn']]) {
     const where = `u on a ${what} agent`; const p = fresh(where); if (!p) continue;

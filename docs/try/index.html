@@ -1233,6 +1233,7 @@
     items.push({ key: 'x', label: r.kind === 'session' ? 'close the session (kill-session)' : r.kind === 'worktree' ? 'remove the worktree' : 'close this pane (kill-pane)', act: A.killPane });
     items.push({ key: 'w', label: 'new worktree…', act: A.newWorktree });
     if (r.kind === 'agent') items.push({ key: 'v', label: 'paste image', act: A.pasteImage });
+    if (r.kind === 'agent') items.push({ key: 'u', label: r.a.state === 'done' && !r.a.seen ? 'mark read' : 'mark unread', act: A.markUnread });
     S.overlay = { type: 'menu', machine: !!r.s.machine, title: r.kind === 'agent' ? `${sessLabel(r.s)}:${where(r.s.id, r.a.win, r.a.pidx)} ${r.a.kind}` : r.kind === 'pane' ? `${sessLabel(r.s)}:${where(r.s.id, r.win, r.pidx)}` : r.kind === 'session' ? sessLabel(r.s) : r.wt.branch, items, sel: 0 }; }
 
   function field(o, text, cursor) { return { get: () => o[text], set: v => { o[text] = v; }, at: () => cursorAt(o[text], o[cursor]), go: n => { o[cursor] = n >= o[text].length ? undefined : Math.max(0, n); } }; }

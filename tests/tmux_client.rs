@@ -967,15 +967,23 @@ fn write_state_sends_all_four_options_in_one_tmux_invocation() {
             "{option} missing from the batch: {argv}"
         );
     }
+    // The four options, plus two more a working state carries: the removal of `@agent_unread` (a
+    // new state takes `taw unseen`'s mark away) and `@agent_worked 1` (the agent has worked since
+    // its last report, which `taw unseen` reads). Six commands, one tmux invocation.
     assert_eq!(
-        argv.matches("set-option").count(),
-        4,
-        "one set-option per option: {argv}"
+        argv,
+        "-u set-option -p -t %7 @agent_state working ; \
+         set-option -p -t %7 @agent_state_since 1700000000 ; \
+         set-option -u -p -t %7 @agent_unread ; \
+         set-option -p -t %7 @agent_rule live_turn_working ; \
+         set-option -p -t %7 @agent_source manifest ; \
+         set-option -p -t %7 @agent_worked 1"
     );
+    assert_eq!(argv.matches("set-option").count(), 6, "{argv}");
     assert_eq!(
         argv.split_whitespace().filter(|a| *a == ";").count(),
-        3,
-        "four commands joined by three separators: {argv}"
+        5,
+        "six commands joined by five separators: {argv}"
     );
 
     // With no rule the batch still holds four commands, the third being the `-u` removal
@@ -1071,19 +1079,32 @@ fn write_state_with_a_kind_sends_all_five_options_in_one_tmux_invocation() {
     ] {
         assert!(argv.contains(option), "{option} missing: {argv}");
     }
-    assert_eq!(argv.matches("set-option").count(), 5, "{argv}");
+    // Seven commands: the five options, the removal of `@agent_unread` (a new state takes `taw
+    // unseen`'s mark away) and `@agent_worked 1` (a working state, which `taw unseen` reads).
+    assert_eq!(
+        argv,
+        "-u set-option -p -t %7 @agent_kind opencode ; \
+         set-option -p -t %7 @agent_state working ; \
+         set-option -p -t %7 @agent_state_since 1700000000 ; \
+         set-option -u -p -t %7 @agent_unread ; \
+         set-option -u -p -t %7 @agent_rule ; \
+         set-option -p -t %7 @agent_source hook:integration:opencode ; \
+         set-option -p -t %7 @agent_worked 1"
+    );
+    assert_eq!(argv.matches("set-option").count(), 7, "{argv}");
     assert_eq!(
         argv.split_whitespace().filter(|a| *a == ";").count(),
-        4,
-        "five commands joined by four separators: {argv}"
+        6,
+        "seven commands joined by six separators: {argv}"
     );
 
-    // Without a kind it is the four options it always was.
+    // Without a kind and without work (idle) there is no `@agent_kind` and no `@agent_worked`.
     std::fs::remove_file(&log).unwrap();
     store::write_state_with_kind(&t, "%7", None, AgentState::Idle, None, "manifest", 1).unwrap();
     let recorded = std::fs::read_to_string(&log).unwrap();
     assert!(!recorded.contains("@agent_kind"), "{recorded}");
-    assert_eq!(recorded.matches("set-option").count(), 4, "{recorded}");
+    assert!(!recorded.contains("@agent_worked"), "{recorded}");
+    assert_eq!(recorded.matches("set-option").count(), 5, "{recorded}");
 }
 
 #[test]

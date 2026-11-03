@@ -550,6 +550,51 @@ fn claude_2_1_316_turn_with_a_long_draft_in_the_box_is_working() {
     );
 }
 
+/// A finished answer whose own lines look like a spinner line (a quoted one, or a list item
+/// ending in an ellipsis) is idle: Claude indents every reply line after the first, and the
+/// rule reads a spinner only in the first column, where Claude draws it.
+#[test]
+fn claude_2_1_316_finished_answer_with_a_spinner_shaped_line_in_it_is_idle() {
+    for fixture in [
+        "claude-2.1.316-finished-quoting-a-spinner-subagents.txt",
+        "claude-2.1.316-finished-list-ending-in-an-ellipsis-subagents.txt",
+    ] {
+        let e = evaluate_screen(&claude_with_supplement(), fixture);
+        assert_eq!(
+            e.state,
+            AgentState::Idle,
+            "{fixture}: {:?}",
+            claude_rule_id(&e)
+        );
+        assert_eq!(claude_rule_id(&e), Some("live_prompt_box"), "{fixture}");
+    }
+}
+
+/// A turn running its Stop hooks, a narrow pane's `(thinking)` spinner and a turn under an
+/// earlier reply that asked "Would you like to ..." all stay working when rows under the box
+/// push the spinner line out of the bottom lines.
+#[test]
+fn claude_2_1_316_other_turn_shapes_with_many_rows_under_the_box_are_working() {
+    for fixture in [
+        "claude-2.1.316-stop-hooks-subagents.txt",
+        "claude-2.1.316-working-narrow-thinking-subagents.txt",
+        "claude-2.1.316-working-after-a-question-subagents.txt",
+    ] {
+        let e = evaluate_screen(&claude_with_supplement(), fixture);
+        assert_eq!(
+            e.state,
+            AgentState::Working,
+            "{fixture}: {:?}",
+            claude_rule_id(&e)
+        );
+        assert_eq!(
+            claude_rule_id(&e),
+            Some("taw_turn_spinner_above_prompt_box"),
+            "{fixture}"
+        );
+    }
+}
+
 #[test]
 fn claude_2_1_316_finished_turn_with_many_rows_under_the_box_is_idle() {
     let e = evaluate_screen(

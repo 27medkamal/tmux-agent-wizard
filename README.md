@@ -88,7 +88,7 @@ Without TPM, from source, or with the download off: see
 | Key | What happens |
 |---|---|
 | `prefix + A` | One tree: every session, its panes, and the worktrees whose session you closed. Each agent shows its state, its task and for how long. The border counts what needs you. |
-| `Tab` | Moves the cursor to the next agent that needs you (blocked, or finished and not looked at yet), else to the next agent. |
+| `Tab` | Moves the cursor to the next agent that needs you (blocked, in error, or finished and not looked at yet), else to the next agent. |
 | `Enter` | Goes there. |
 
 `1`-`9` jump to a session, `/` filters the whole tree with fzf syntax, and `?` lists every key on

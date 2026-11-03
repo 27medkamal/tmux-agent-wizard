@@ -121,7 +121,7 @@ border counts what needs you.
 
 <p class="taw-step-head"><span class="taw-step-n">2</span><span class="taw-key">Tab</span></p>
 
-Moves the cursor to who to deal with next: the next agent that needs you (blocked, or
+Moves the cursor to who to deal with next: the next agent that needs you (blocked, in error, or
 finished and not looked at yet), else the next agent of any kind.
 
 </div>

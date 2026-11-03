@@ -469,13 +469,14 @@ fn sync_file(file: &std::fs::File, path: &std::path::Path) -> std::io::Result<()
 }
 
 /// Does this error say the volume does not do that kind of sync at all? Raw errno values are
-/// matched, not `ErrorKind`: std maps `EOPNOTSUPP` to `Unsupported` but leaves `ENOTSUP` (a
-/// different number on macOS) and `ENOTTY` as `Uncategorized`.
+/// compared, not `ErrorKind`: std maps `EOPNOTSUPP` to `Unsupported` but leaves `ENOTSUP` (a
+/// different number on macOS) and `ENOTTY` as `Uncategorized`. The list is searched, not
+/// matched: on Linux `ENOTSUP` and `EOPNOTSUPP` are the same number, and a `match` naming both
+/// has an unreachable arm, which `-D warnings` turns into a failed build.
 fn sync_not_done_here(err: &std::io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOTTY)
-    )
+    const NOT_DONE_HERE: [i32; 4] = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOTTY];
+    err.raw_os_error()
+        .is_some_and(|errno| NOT_DONE_HERE.contains(&errno))
 }
 
 /// Decides what a sync's outcome means. `full` is what the full sync said; when it says the

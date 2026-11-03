@@ -38,6 +38,9 @@ after a finished turn that was looked at becomes `done` again, with no notificat
 someone goes into the pane (selects it, its window or its session; a popup closing over it is not going in), or `taw
 seen` marks it read. When there is nothing to mark (the agent is working, blocked, in error or unknown, is done already,
 has not finished a turn, or there is no agent) it answers `"marked": false` with a `reason`, and does not fail.
+Seen hooks installed by an earlier plugin load do not say which hook they are, so until tmux loads the plugin again
+(the plugin's own update does) a popup closing over a pane counts as going in, and `taw unseen` on the pane behind a
+popup does not stick.
 
 Targets accept a public id (`w3`, `w3:t7`, `w3:p31`), a raw tmux id (`$3`, `@7`,
 `%31`), a tmux target (`session:window.pane`), or, for agent commands, a live

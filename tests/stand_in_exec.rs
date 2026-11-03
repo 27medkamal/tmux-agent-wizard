@@ -34,8 +34,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/machine/ssh.rs",
-        12,
-        "the private control folder (product, four), the folder modes the tests check",
+        14,
+        "the private control folder and the folders the stuck-connection checks set aside (product), the folder modes the tests check",
     ),
     (
         "src/plugin/update.rs",

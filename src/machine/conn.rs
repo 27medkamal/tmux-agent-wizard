@@ -761,18 +761,27 @@ impl Conn {
         // A machine that stopped answering may only have a shared ssh connection that is stuck: looked at
         // after the words are out, so that they do not wait for it. Nothing is run again here: the feed is
         // made again by the backoff, as before, and what is looked at runs only `exit` there.
-        if look
-            && !self.gone
-            && ssh::retire_stuck_master(
+        if look && !self.gone {
+            let found = ssh::retire_stuck_master(
                 &self.ctx.ssh,
                 &self.ctx.paths,
                 &self.machine,
                 self.ctx.timing.probe,
                 self.ctx.timing.probe_head_start,
                 &self.stopping,
-            ) == Master::Retired
-        {
-            self.live.wake(Instant::now());
+            );
+            match found {
+                // A stuck master was set aside: the next try makes a new connection at once.
+                Master::Retired => self.live.wake(Instant::now()),
+                // Nothing changed, or nothing to change: the backoff decides the next try. `Kept` is a
+                // machine that answers (so it is not told to be down) whose stuck connection stayed.
+                Master::NotShared
+                | Master::Healthy
+                | Master::Replaced
+                | Master::Down
+                | Master::Kept
+                | Master::Cancelled => {}
+            }
         }
         if self.gone { Flow::Stop } else { Flow::Go }
     }

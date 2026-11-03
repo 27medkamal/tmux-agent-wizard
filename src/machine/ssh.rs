@@ -171,9 +171,12 @@ pub enum Master {
     /// call makes a new connection anyway, and the one there now is left alone.
     Replaced,
     /// The shared connection did not answer and a connection of its own did not either: the machine
-    /// is down, and the shared connection is left as it is. Also a stuck one whose socket could be neither
-    /// stopped nor taken away: nothing was changed.
+    /// is down, and the shared connection is left as it is.
     Down,
+    /// The shared connection did not answer and a connection of its own did, so the machine answers, but the
+    /// shared one could be neither stopped nor taken away: nothing was changed, and the next try waits for
+    /// the backoff. Not a machine that is down.
+    Kept,
     /// The shared connection did not answer and a connection of its own did: the shared one is stuck, and
     /// has been told to take no new sessions (its socket is gone), so that the next call makes a new one.
     /// What already runs on it is not cut.
@@ -335,8 +338,9 @@ fn settle_stop(pin: &Pin) -> Master {
     // the old one ends when ssh's own keepalive ends it.
     pin.take_away();
     if pin.current() {
-        // It could not be taken away: nothing changed, and the next try waits for the backoff.
-        Master::Down
+        // It could not be taken away: nothing changed, and the next try waits for the backoff. The machine
+        // answers (a connection of its own did), so this is not `Down`.
+        Master::Kept
     } else {
         Master::Retired
     }
@@ -2051,8 +2055,39 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
         let found = settle_stop(&pin);
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(found, Master::Down);
+        assert_eq!(found, Master::Kept);
         assert!(pin.current());
+    }
+
+    #[test]
+    fn settle_stop_says_retired_when_the_socket_is_gone_or_taken_away_and_kept_when_it_cannot_be() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let path = folder.join("ctl");
+        // Gone, as `-O stop` leaves it: Retired.
+        let socket = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(settle_stop(&pin), Master::Retired);
+        drop((pin, socket));
+        // Still there, and taken away by settle_stop: Retired.
+        let socket = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        assert_eq!(settle_stop(&pin), Master::Retired);
+        assert!(!path.exists());
+        drop((pin, socket));
+        // Still there, and it cannot be taken away: Kept, which is neither Retired nor Down.
+        let socket = UnixListener::bind(&path).unwrap();
+        let pin = Pin::new(&path, uid()).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let found = settle_stop(&pin);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(found, Master::Kept);
+        assert_ne!(found, Master::Down);
+        assert!(pin.current());
+        drop((pin, socket));
     }
 
     #[test]

@@ -155,7 +155,7 @@ impl StandIn {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let log = root.join("calls");
-        for sub in ["calls", "fail", "far", "hangverb"] {
+        for sub in ["calls", "fail", "far", "hangverb", "stuck"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         // The tmux the tests resolve (`$TAW_TMUX_BIN`, else the one on the PATH), so that a run against
@@ -211,6 +211,9 @@ impl StandIn {
 dir={dir}
 n=1
 tty=
+cpath=
+cm=
+op=
 # Ends on a failure that is not "that number is taken" (the folder is gone, or mkdir cannot run).
 while ! mkdir "$dir/calls/$n.d" 2>/dev/null; do [ -e "$dir/calls/$n.d" ] || exit 255; n=$((n + 1)); done
 printf '%s\0' "$@" > "$dir/calls/$n"
@@ -218,7 +221,14 @@ printf '%s\0' "$@" > "$dir/calls/$n"
 echo $$ > "$dir/calls/$n.pid"
 while [ $# -gt 0 ]; do
   case $1 in
-    -o | -p | -l | -i | -F | -J) shift 2 ;;
+    -o)
+      case $2 in
+        ControlPath=*) cpath=${{2#ControlPath=}} ;;
+        ControlMaster=*) cm=${{2#ControlMaster=}} ;;
+      esac
+      shift 2 ;;
+    -O) op=$2; shift 2 ;;
+    -p | -l | -i | -F | -J) shift 2 ;;
     # As ssh does: the far command reads nothing from this side.
     -n) exec </dev/null; shift ;;
     -t) tty=tty; shift ;;
@@ -248,6 +258,27 @@ until_orphaned() {{
 case $dest in '' | */* | .*) unknown ;; esac
 [ -d "$dir/far/$dest" ] || unknown
 bindir=$dir/far/$dest/bin
+# A shared connection whose master is stuck (see `StandIn::stick_master`): a call through its socket says nothing and
+# stays, an `-O exit` to it ends it (unless it is deaf: then that stays too), and a call that is no part of it
+# (`ControlPath=none`) is as it was. The socket is made when it is not there, as a master that is up has made it.
+shared=
+[ -n "$cpath" ] && [ "$cpath" != none ] && shared=1
+if [ -n "$shared" ] && [ -f "$dir/stuck/$dest" ]; then
+  [ -e "$cpath" ] || touch "$cpath" 2>/dev/null
+  if [ "$op" = exit ]; then
+    [ -f "$dir/stuck/$dest.deaf" ] && until_orphaned
+    rm -f "$cpath" "$dir/stuck/$dest" "$dir/stuck/$dest.deaf"
+    echo "Exit request sent." >&2
+    exit 0
+  fi
+  until_orphaned
+fi
+# A control command to a master that is not stuck: `-O exit` ends it by taking its socket away.
+if [ -n "$op" ]; then
+  if [ -e "$cpath" ]; then rm -f "$cpath"; echo "Exit request sent." >&2; exit 0; fi
+  echo "Control socket connect($cpath): No such file or directory" >&2
+  exit 255
+fi
 # A verb that is made to hang (see `StandIn::hang_verb`): a call whose far command is that verb says nothing and stays,
 # whichever machine it is for. Read on each call, so a test can switch it while the app runs.
 for v in "$dir"/hangverb/*; do
@@ -272,6 +303,15 @@ if [ -f "$dir/fail/$dest" ]; then
       trap 'kill $helper 2>/dev/null; exit 0' TERM INT HUP; until_orphaned ;;
   esac
 fi
+# A shared connection that is not there yet: a master is made (its socket), unless the call may only use one.
+if [ -n "$shared" ] && [ ! -e "$cpath" ]; then
+  if [ "$cm" = no ]; then
+    echo "Control socket connect($cpath): No such file or directory" >&2
+    exit 255
+  fi
+  # A folder that cannot hold it is no reason to fail, as for ssh, which goes on without a socket.
+  touch "$cpath" 2>/dev/null
+fi
 # A failing attach (see `StandIn::fail_attach`): a call with a terminal prints the words on standard error, as the
 # far tmux client does when it cannot start, and ends with the status the file starts with.
 if [ -n "$tty" ] && [ -f "$dir/failattach" ]; then
@@ -290,6 +330,8 @@ if [ -n "$tty" ] && [ -f "$dir/stubborn" ]; then
   echo $$ > "$dir/stubborn.pid"
   exec sleep 600
 fi
+# What reached the far side's shell, one line each: the far command line.
+printf '%s\n' "$*" >> "$dir/ran"
 exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
 "#,
             dir = quoted(&root.display().to_string())
@@ -412,6 +454,44 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
     /// Ends [`StandIn::fail_attach`]: the next attach is run on the far side again.
     pub fn attach_again(&self) {
         let _ = std::fs::remove_file(self.dir.path().canonicalize().unwrap().join("failattach"));
+    }
+
+    /// From now on, the shared connection to `destination` is one whose master is up and whose link is dead: a call
+    /// through its control socket (`ControlPath` is a path, not `none`) says nothing and stays, as ssh does through a
+    /// master that hangs, and a call with `ControlPath=none` is answered as before. `ssh -O exit` through the socket
+    /// ends the stuck master (the stand-in takes the socket away and the next shared call is a new master), unless
+    /// `deaf` is set: then the master does not answer that either. The next call sees it: no restart.
+    pub fn stick_master(&self, destination: &str, deaf: bool) {
+        let root = self.dir.path().canonicalize().unwrap();
+        assert!(
+            root.join("far").join(destination).is_dir(),
+            "the stand-in has no machine called {destination}"
+        );
+        std::fs::write(root.join("stuck").join(destination), "").unwrap();
+        if deaf {
+            std::fs::write(root.join("stuck").join(format!("{destination}.deaf")), "").unwrap();
+        }
+    }
+
+    /// Whether the master of `destination` is still stuck (see [`StandIn::stick_master`]).
+    pub fn master_stuck(&self, destination: &str) -> bool {
+        self.dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("stuck")
+            .join(destination)
+            .exists()
+    }
+
+    /// The far command line of every call that reached the far side's shell, in order: a hang, a refusal and a
+    /// stuck master never get there.
+    pub fn ran(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("ran"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// The arguments of every call so far, in order of the calls: what the stand-in was run with, before it

@@ -109,9 +109,10 @@ pub fn any_hook(cfg: &Config, event: &str) -> bool {
 }
 
 /// Runs the `[hooks] notification` commands for a notification taw is showing, and returns
-/// how many started. The payload is what the toast says: `kind` (`request` or `done`), the
-/// plain `message` ([`crate::notify::plain_text`]), its `title` and `body` as they were
-/// decided, and, for a notification about a pane, that pane, its agent and the state it is in.
+/// how many started. The payload is what the toast says: `kind` (`request`, `error` or
+/// `done`), the plain `message` ([`crate::notify::plain_text`]), its `title` and `body` as they
+/// were decided, and, for a notification about a pane, that pane, its agent and the state it is
+/// in.
 /// The agent's state is the one the notification is for when the pane no longer holds an agent
 /// (one that exited mid-turn is notified after its record is cleared).
 ///
@@ -140,6 +141,15 @@ pub fn notification_from(ctx: &PluginCtx, n: &Notification, machine: Option<&str
     } else {
         ctx.tmux.list_panes().unwrap_or_default()
     });
+    let payload = notification_payload(n, panes.as_deref().unwrap_or_default(), machine);
+    fire_with(ctx, events::NOTIFICATION, &payload, &mut panes)
+}
+
+/// The JSON a notification hook is told, for [`notification_from`]: `panes` are this machine's (none for
+/// another machine's notification). A pane that no longer holds an agent is in the state the
+/// notification's class stands for: `blocked` for a request, `error` for an error, `done` for a done.
+fn notification_payload(n: &Notification, panes: &[PaneInfo], machine: Option<&str>) -> Value {
+    let remote = machine.is_some_and(|name| !name.is_empty());
     let mut payload = json!({
         "kind": notify::kind_word(n.class),
         "message": notify::plain_text(n),
@@ -150,7 +160,7 @@ pub fn notification_from(ctx: &PluginCtx, n: &Notification, machine: Option<&str
         payload["machine"] = json!(name);
     }
     if let Some(id) = &n.pane_id {
-        let pane = panes.iter().flatten().find(|pane| pane.pane_id == *id);
+        let pane = panes.iter().find(|pane| pane.pane_id == *id);
         let agent = pane
             .and_then(|pane| pane.agent.kind.clone())
             .or_else(|| Some(n.agent.kind.clone()).filter(|kind| !kind.is_empty()));
@@ -179,7 +189,7 @@ pub fn notification_from(ctx: &PluginCtx, n: &Notification, machine: Option<&str
             });
         }
     }
-    fire_with(ctx, events::NOTIFICATION, &payload, &mut panes)
+    payload
 }
 
 /// What a close is about, by tmux's own id.
@@ -352,6 +362,36 @@ mod tests {
                 .args(["-KILL", pid.trim()])
                 .stderr(std::process::Stdio::null())
                 .status();
+        }
+    }
+
+    /// A notification about a pane that holds no agent any more (the agent exited and its record
+    /// was cleared before the toast came due) tells the hook the state the notification is for:
+    /// `blocked`, `error` or `done` by its class, and the agent it was about.
+    #[test]
+    fn a_notification_about_a_pane_whose_agent_has_gone_is_in_the_state_of_its_class() {
+        for (class, state) in [
+            (notify::Class::Request, "blocked"),
+            (notify::Class::Error, "error"),
+            (notify::Class::Done, "done"),
+        ] {
+            let n = Notification {
+                class,
+                title: format!("claude {state} \u{b7} main:2"),
+                body: String::new(),
+                pane_id: Some("%31".to_string()),
+                sound: notify::SoundChoice::None,
+                agent: notify::NotifiedAgent {
+                    label: "claude".to_string(),
+                    kind: "claude".to_string(),
+                },
+            };
+
+            let payload = notification_payload(&n, &[], Some(""));
+
+            assert_eq!(payload["kind"], notify::kind_word(class), "{payload}");
+            assert_eq!(payload["agent"], "claude", "{payload}");
+            assert_eq!(payload["agent_status"], state, "{class:?}: {payload}");
         }
     }
 

@@ -3716,10 +3716,10 @@ fn prefix_l_lands_in(mac: &Server, term: &Server, name: &str, session: &str) {
     );
 }
 
-/// The owner's chain: in session A (the one the app went into), the popup key back to the list, Enter on B, and
+/// The everyday chain: in session A (the one the app went into), the popup key back to the list, Enter on B, and
 /// prefix + L goes back to A.
 #[test]
-fn the_owners_chain_prefix_l_after_the_popup_key_and_enter_goes_back_to_where_you_were() {
+fn the_everyday_chain_prefix_l_after_the_popup_key_and_enter_goes_back_to_where_you_were() {
     let _own = Owned::new();
     let mac = Server::start();
     two_sessions(&mac);
@@ -3744,10 +3744,10 @@ fn the_owners_chain_prefix_l_after_the_popup_key_and_enter_goes_back_to_where_yo
     prefix_l_lands_in(&mac, &term, &name, &a);
 }
 
-/// The owner's chain after two moves inside tmux: the app went into one session, the person moved to the other and
+/// The everyday chain after two moves inside tmux: the app went into one session, the person moved to the other and
 /// then to A, and from A the popup key, Enter on B, and prefix + L goes back to A.
 #[test]
-fn the_owners_chain_after_two_moves_in_tmux_prefix_l_goes_back_to_where_you_were() {
+fn the_everyday_chain_after_two_moves_in_tmux_prefix_l_goes_back_to_where_you_were() {
     let _own = Owned::new();
     let mac = Server::start();
     let term = terminal(120);
@@ -3761,10 +3761,10 @@ fn the_owners_chain_after_two_moves_in_tmux_prefix_l_goes_back_to_where_you_were
     prefix_l_lands_in(&mac, &term, &name, "gamma");
 }
 
-/// The owner's chain with A closed meanwhile: from A (moved to in tmux) the popup key, A closes while the list is
+/// The everyday chain with A closed meanwhile: from A (moved to in tmux) the popup key, A closes while the list is
 /// shown, Enter on B, and prefix + L goes back to the session A was come to from.
 #[test]
-fn the_owners_chain_with_a_closed_meanwhile_prefix_l_goes_back_to_the_one_before_it() {
+fn the_everyday_chain_with_a_closed_meanwhile_prefix_l_goes_back_to_the_one_before_it() {
     let _own = Owned::new();
     let mac = Server::start();
     let term = terminal(120);

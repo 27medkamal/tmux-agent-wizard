@@ -67,9 +67,9 @@ pane; they are hooks only, as the `agent.*` events are.
 | `sandbox.stopped` | the container has left the pane, the moment its marker goes |
 | `notification` | taw shows a toast: a request, an error or a done, after its delay, and only while you are not looking at that pane |
 
-`pane.agent_status_changed` and the four `agent.*` events share their moments: a change
-into `blocked`, `working`, `idle` or `done` fires the status event and the agent event for
-that state, each with its own hooks. A pane getting a different agent in the same state,
+`pane.agent_status_changed` and the five `agent.*` events share their moments: a change
+into `blocked`, `error`, `working`, `idle` or `done` fires the status event and the agent
+event for that state, each with its own hooks. A pane getting a different agent in the same state,
 an agent leaving its pane and a change into `unknown` fire the status event alone.
 
 Two things follow from how taw reads an agent. When an agent's process ends while it is

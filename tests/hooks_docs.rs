@@ -204,6 +204,30 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The hooks page counts the `agent.*` events and lists their states where it says they share
+/// their moments with `pane.agent_status_changed`: an event added to the list must change it too.
+#[test]
+fn the_hooks_page_counts_and_names_every_agent_event() {
+    let states: Vec<String> = EVENTS
+        .iter()
+        .filter_map(|event| event.name.strip_prefix("agent."))
+        .map(|state| format!("`{state}`"))
+        .collect();
+    let count = [
+        "none", "one", "two", "three", "four", "five", "six", "seven",
+    ][states.len()];
+    let (last, rest) = states.split_last().expect("some agent.* events");
+    let sentence = format!(
+        "`pane.agent_status_changed` and the {count} `agent.*` events share their moments: a \
+         change into {} or {last} fires the status event and the agent event for that state",
+        rest.join(", ")
+    );
+    assert!(
+        flat(&readme_hooks()).contains(&sentence),
+        "docs/hooks.md does not say:\n{sentence}"
+    );
+}
+
 #[test]
 fn the_readme_lists_every_event_and_both_vetoes_with_the_words_taw_hooks_list_prints() {
     let hooks = readme_hooks();

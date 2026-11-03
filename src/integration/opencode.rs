@@ -362,4 +362,17 @@ mod tests {
             PathBuf::from("rel/opencode")
         );
     }
+
+    /// `status` reads only the server plugin's marker, so a change to the TUI plugin asks for a
+    /// reinstall only when the server plugin's marker moves with it: the two stay equal.
+    #[test]
+    fn the_tui_plugin_carries_the_server_plugins_version_marker() {
+        let server = parse_version_marker(SERVER_TEMPLATE, VERSION_MARKER_PREFIX);
+        assert!(server.is_some(), "the server plugin has no version marker");
+        assert_eq!(
+            parse_version_marker(TUI_TEMPLATE, VERSION_MARKER_PREFIX),
+            server,
+            "bump the server plugin's TAW_INTEGRATION_VERSION with the TUI plugin's"
+        );
+    }
 }

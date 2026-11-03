@@ -487,20 +487,41 @@ impl Feed<'_> {
 
     /// Sends the toast through the machine the person is inside, to be drawn there: the hidden flags of
     /// `taw notification show`, over the one ssh command every far verb goes through. It runs on its own
-    /// thread, bounded, and its result is ignored: a machine that cannot be reached, or that does not know
+    /// thread, bounded, and its result is ignored but for one: an error that taw there refuses as a kind it
+    /// does not know goes once more as a request. A machine that cannot be reached, or that does not know
     /// the flags, loses the toast and breaks nothing.
     fn forward(&self, through: &str, toast: &Forwarded) {
         let Some(machine) = self.machines.iter().find(|m| m.name == through) else {
             return;
         };
+        // An error goes once more as a request when the machine's taw is older than the error toast and
+        // refuses the kind (see [`refused_the_error_kind`]): drawn in the attention colour, never as a done.
+        let again = (toast.class == Class::Error).then(|| {
+            let request = Forwarded {
+                class: Class::Request,
+                ..toast.clone()
+            };
+            self.forward_command(machine, &request, false)
+        });
+        let command = self.forward_command(machine, toast, again.is_some());
+        send(command, again, self.toasts.bound, &self.toasts.forwards);
+    }
+
+    /// The ssh that forwards `toast` through `machine`, with no input and its output thrown away; its standard
+    /// error is kept for [`run_bounded`] to read when `read_errors` is set.
+    fn forward_command(&self, machine: &Machine, toast: &Forwarded, read_errors: bool) -> Command {
         let words = forward_words(toast, self.cfg.ui.toast.delivery);
         let args: Vec<&str> = words.iter().map(String::as_str).collect();
         let mut command = ssh::command(&self.ssh, self.paths, machine, Mode::Command, &args);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        send(command, self.toasts.bound, &self.toasts.forwards);
+            .stderr(if read_errors {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+        command
     }
 
     /// Says `machine dropped off` once for each machine that was live and is not: where the person is, as a
@@ -565,10 +586,12 @@ fn place_of(record: &Record) -> Place {
     }
 }
 
-/// Runs `command` on a thread of its own and ends it when `bound` has passed. Nothing is read from it and
-/// nothing is said of how it ended. With [`FORWARDS_AT_ONCE`] already running the toast is lost, and said so
-/// in the log.
-fn send(command: Command, bound: Duration, forwards: &Arc<Mutex<Flight>>) {
+/// Runs `command` on a thread of its own and ends it when `bound` has passed. Nothing is said of how it
+/// ended. With `again`, the same forward as a request, it is run once more, in the same slot and with a bound
+/// of its own, when `command` ended in clap's refusal of `--kind=error` ([`refused_the_error_kind`]); any
+/// other ending is left alone. With [`FORWARDS_AT_ONCE`] already running the toast is lost, and said so in
+/// the log.
+fn send(command: Command, again: Option<Command>, bound: Duration, forwards: &Arc<Mutex<Flight>>) {
     #[cfg(test)]
     if seam(|seen| {
         let mut argv = vec![command.get_program().to_string_lossy().into_owned()];
@@ -590,17 +613,54 @@ fn send(command: Command, bound: Duration, forwards: &Arc<Mutex<Flight>>) {
         flight.running += 1;
     }
     let forwards = Arc::clone(forwards);
-    std::thread::spawn(move || run_bounded(command, bound, &forwards));
+    std::thread::spawn(move || run_bounded(command, again, bound, &forwards));
 }
 
-fn run_bounded(mut command: Command, bound: Duration, forwards: &Mutex<Flight>) {
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(_) => {
-            locked(forwards).running -= 1;
-            return;
-        }
-    };
+/// The exit status clap gives a command line it refuses, which ssh hands back as the far command's own.
+const CLAP_REFUSED: i32 = 2;
+
+/// What clap says on standard error when a taw from before the error toast (0.1.5 and older, whose `--kind`
+/// knows only request and done) is given `--kind=error`.
+const ERROR_KIND_REFUSED: &str = "invalid value 'error' for '--kind";
+
+/// Whether the forward ended in clap's refusal of `--kind=error`: exit status 2 and clap's own words naming
+/// the argument. Clap refuses while it parses the command line (`Cli::try_parse_from`, before any verb is
+/// dispatched), so a forward that ended so drew nothing and changed nothing on the machine, and running it
+/// once more as a request cannot repeat an effect. Any other ending, ssh's own failures (255) and a missing
+/// taw (127) among them, is not this.
+fn refused_the_error_kind(status: Option<std::process::ExitStatus>, errors: &[u8]) -> bool {
+    status.and_then(|status| status.code()) == Some(CLAP_REFUSED)
+        && String::from_utf8_lossy(errors).contains(ERROR_KIND_REFUSED)
+}
+
+fn run_bounded(
+    command: Command,
+    again: Option<Command>,
+    bound: Duration,
+    forwards: &Mutex<Flight>,
+) {
+    if let Some((status, errors)) = run_one(command, bound, forwards)
+        && let Some(again) = again
+        && refused_the_error_kind(status, &errors)
+    {
+        let _ = run_one(again, bound, forwards);
+    }
+    locked(forwards).running -= 1;
+}
+
+/// The most of a forward's standard error that is kept: clap's refusal is its first line.
+const ERRORS_KEPT: usize = 4096;
+
+/// Runs `command` until it ends or `bound` has passed, and then ends it. Its standard error, when it is
+/// piped, is read as it comes (never blocking, so a child that holds it open cannot hold this thread) and
+/// the first [`ERRORS_KEPT`] bytes are kept. `None` when it never ran (it could not start, or the app ended
+/// as it started); otherwise its exit status (`None` when it was ended at the bound) and what it said.
+fn run_one(
+    mut command: Command,
+    bound: Duration,
+    forwards: &Mutex<Flight>,
+) -> Option<(Option<std::process::ExitStatus>, Vec<u8>)> {
+    let mut child = command.spawn().ok()?;
     let pid = child.id();
     {
         let mut flight = locked(forwards);
@@ -608,30 +668,68 @@ fn run_bounded(mut command: Command, bound: Duration, forwards: &Mutex<Flight>) 
             // The app ended while the ssh was being started.
             let _ = child.kill();
             let _ = child.wait();
-            flight.running -= 1;
-            return;
+            return None;
         }
         flight.pids.push(pid);
     }
+    let mut stderr = child.stderr.take();
+    if let Some(pipe) = &stderr {
+        use std::os::fd::AsRawFd;
+        let fd = pipe.as_raw_fd();
+        // SAFETY: fcntl on a pipe this function owns, open for as long as `stderr` lives.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                // A pipe that would block is not read at all.
+                stderr = None;
+            }
+        }
+    }
+    let mut errors = Vec::new();
     let until = Instant::now() + bound;
     loop {
+        if let Some(pipe) = &mut stderr {
+            drain(pipe, &mut errors);
+        }
         {
             // Looking, reaping and taking the pid out are one step, and so is ending it: the pid is never
             // signalled once it is reaped.
             let mut flight = locked(forwards);
             let state = child.try_wait();
             if !matches!(state, Ok(None)) || Instant::now() >= until {
-                if !matches!(state, Ok(Some(_))) {
-                    // By its pid, which is this thread's own child: nothing else is touched.
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+                let status = match state {
+                    Ok(Some(status)) => Some(status),
+                    _ => {
+                        // By its pid, which is this thread's own child: nothing else is touched.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        None
+                    }
+                };
                 flight.pids.retain(|p| *p != pid);
-                flight.running -= 1;
-                return;
+                drop(flight);
+                if let Some(pipe) = &mut stderr {
+                    drain(pipe, &mut errors);
+                }
+                return Some((status, errors));
             }
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Reads what `pipe` holds now, without waiting, keeping it in `kept` up to [`ERRORS_KEPT`] bytes.
+fn drain(pipe: &mut std::process::ChildStderr, kept: &mut Vec<u8>) {
+    use std::io::Read;
+    let mut buf = [0u8; 1024];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                let room = ERRORS_KEPT.saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+        }
     }
 }
 
@@ -1863,10 +1961,132 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        send(command, Duration::from_millis(500), &Arc::default());
+        send(command, None, Duration::from_millis(500), &Arc::default());
 
         far.wait("the ssh never ran", |far| far.pid().is_some());
         far.wait("the ssh was not ended at its bound", |far| !far.alive());
+    }
+
+    /// What a taw of 0.1.5 says on standard error, and the status it ends with, when it refuses `argv`: the
+    /// flags of its `notification show` that matter here, copied from that release, with clap as the judge.
+    fn older_taw_refuses(argv: &[&str]) -> (String, i32) {
+        use clap::{Parser, ValueEnum};
+        #[derive(Clone, Copy, ValueEnum)]
+        enum KindArg {
+            Request,
+            Done,
+        }
+        #[derive(Clone, Copy, ValueEnum)]
+        enum DeliveryArg {
+            Herdr,
+            Terminal,
+        }
+        #[derive(Parser)]
+        struct Show {
+            #[arg(long, value_enum)]
+            delivery: Option<DeliveryArg>,
+            #[arg(long, value_enum)]
+            kind: Option<KindArg>,
+        }
+        let refused = Show::try_parse_from(std::iter::once("taw").chain(argv.iter().copied()))
+            .err()
+            .expect("the older taw refuses it");
+        (refused.render().to_string(), refused.exit_code())
+    }
+
+    /// Finding 2 of the error toast's review: a machine whose taw is older than the error toast refuses
+    /// `--kind=error` (clap's words naming the argument, status 2), and the forward runs once more with
+    /// `--kind=request`, which that taw takes and draws in the attention colour. Any other ending is not run
+    /// again: clap refusing another argument, an ssh that fails, the kind's words with another status, a
+    /// machine that takes it, and a request refused as an error is (it has nothing to fall back to). The
+    /// stand-in ssh writes one line for each run; the count is read once the forward's thread has ended.
+    /// Mutations: `refused_the_error_kind` always false (one run where two are wanted), always true (two runs
+    /// where one is).
+    #[test]
+    fn an_error_an_older_taw_refuses_goes_once_more_as_a_request_and_nothing_else_does() {
+        let (kind_refused, status) = older_taw_refuses(&["--kind=error"]);
+        assert_eq!(status, CLAP_REFUSED, "{kind_refused}");
+        assert!(kind_refused.contains(ERROR_KIND_REFUSED), "{kind_refused}");
+        let (delivery_refused, _) = older_taw_refuses(&["--delivery=system"]);
+        let ssh_failed = "ssh: connect to host studio port 22: Connection refused";
+        let cases = [
+            ("refuses error", Class::Error, kind_refused.as_str(), 2, 2),
+            (
+                "refuses another flag",
+                Class::Error,
+                &delivery_refused,
+                2,
+                1,
+            ),
+            ("ssh fails", Class::Error, ssh_failed, 255, 1),
+            (
+                "the words, another status",
+                Class::Error,
+                &kind_refused,
+                1,
+                1,
+            ),
+            ("takes it", Class::Error, "", 0, 1),
+            ("a request refused", Class::Request, &kind_refused, 2, 1),
+        ];
+        for (case, class, says, status, runs) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runs");
+            let says_file = dir.path().join("says");
+            std::fs::write(&says_file, says).unwrap();
+            let far = Far::new(
+                dir.path(),
+                &format!(
+                    "echo \"$*\" >> '{}'\ncase \"$*\" in *--kind=request*) [ {class:?} = Request ] || exit 0 ;; esac\n\
+                     cat '{}' >&2\nexit {status}",
+                    log.display(),
+                    says_file.display(),
+                ),
+            );
+            let (tmux, _) = stub_tmux(dir.path(), &Stub::default());
+            let cfg = Config::default();
+            let paths = paths_in(dir.path());
+            let mut feed = feed_over(&tmux, &cfg, &paths);
+            feed.ssh = ssh::Ssh {
+                bin: far.bin.clone(),
+            };
+            feed.machines = vec![machine("studio", None)];
+            let toast = Forwarded {
+                machine: "pi".into(),
+                agent: "claude".into(),
+                location: "garden:1".into(),
+                class,
+                title: "claude error".into(),
+                body: String::new(),
+                dropped: false,
+            };
+
+            feed.forward("studio", &toast);
+
+            far.wait(&format!("{case}: the forward never ran the ssh"), |far| {
+                far.pid().is_some()
+            });
+            far.wait(&format!("{case}: the forward never ended"), |_| {
+                locked(&feed.toasts.forwards).running == 0
+            });
+            let lines = std::fs::read_to_string(&log).unwrap();
+            let lines: Vec<&str> = lines.lines().collect();
+            assert_eq!(lines.len(), runs, "{case}: {lines:#?}");
+            let first = if class == Class::Error {
+                "--kind=error"
+            } else {
+                "--kind=request"
+            };
+            assert!(lines[0].contains(first), "{case}: {lines:#?}");
+            if runs == 2 {
+                assert!(lines[1].contains("--kind=request"), "{case}: {lines:#?}");
+                assert_eq!(
+                    lines[0].replace("--kind=error", "--kind=request"),
+                    lines[1],
+                    "{case}: the same forward but for the kind"
+                );
+            }
+        }
     }
 
     /// A machine whose ssh fails at once (it does not know the flags, or cannot be reached) loses the toast and

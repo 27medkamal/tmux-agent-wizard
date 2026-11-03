@@ -566,3 +566,51 @@ fn a_stand_in_that_cannot_run_mkdir_ends_and_does_not_spin() {
         "the stand-in spins on with no mkdir to run"
     );
 }
+
+#[test]
+fn a_masters_socket_stays_as_it_was_when_its_state_changes() {
+    use std::os::unix::fs::MetadataExt;
+    let far = FarSide::new("studio");
+    let stand_in = StandIn::new(&[&far]);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().canonicalize().unwrap().join("s");
+    let shared = |cmd: &mut std::process::Command| {
+        cmd.args(["-n", "-o", "ControlMaster=auto", "-o"])
+            .arg(format!("ControlPath={}", socket.display()))
+            .args(["studio", "exit"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    };
+    let mut first = stand_in.command();
+    shared(&mut first);
+    assert!(first.status().unwrap().success());
+    assert_eq!(stand_in.master_state(&socket), "healthy");
+    let seen = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (
+            meta.ino(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            std::fs::read(path).unwrap(),
+        )
+    };
+    let before = seen(&socket);
+    // Refusing new sessions, then stuck: the same socket each time, never written again, so that a call that
+    // reads it meanwhile, or a pin on it, sees the master as it was made.
+    stand_in.fill_master(&socket);
+    assert_eq!(stand_in.master_state(&socket), "full");
+    assert_eq!(seen(&socket), before);
+    stand_in.stick_master("studio", false);
+    let mut stuck = stand_in.command();
+    shared(&mut stuck);
+    let mut child = stuck.spawn().unwrap();
+    let made = common::wait_for(
+        || stand_in.master_state(&socket) == "stuck",
+        std::time::Duration::from_secs(20),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(made, "not stuck: {:?}", stand_in.master_state(&socket));
+    assert_eq!(seen(&socket), before);
+}

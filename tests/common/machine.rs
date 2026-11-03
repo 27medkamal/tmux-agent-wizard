@@ -158,7 +158,7 @@ impl StandIn {
         let root = dir.path().canonicalize().unwrap();
         let log = root.join("calls");
         for sub in [
-            "calls", "fail", "far", "hangverb", "stuck", "sessions", "master", "replace",
+            "calls", "fail", "far", "hangverb", "stuck", "sessions", "master", "replace", "state",
         ] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
@@ -262,9 +262,10 @@ until_orphaned() {{
 case $dest in '' | */* | .*) unknown ;; esac
 [ -d "$dir/far/$dest" ] || unknown
 bindir=$dir/far/$dest/bin
-# The shared connection's masters. A master's socket is a file of three lines: its state (`healthy`, `stuck`: up with a
-# dead link, `deaf`: stuck and not reading its socket either, `full`: refusing new sessions, as at sshd's MaxSessions),
-# its own path, and its id (the number of the call that made it). A second name of the socket (a hard link) reaches the
+# The shared connection's masters. A master's socket is a file of two lines, written once: its own path, and its id
+# (the number of the call that made it). Its state is in `state/<id>`, so that a change of it leaves the socket (and a
+# pin on it) as it is: `healthy`, `stuck` (up with a dead link), `deaf` (stuck and not reading its socket either) or
+# `full` (refusing new sessions, as at sshd's MaxSessions). A second name of the socket (a hard link) reaches the
 # same master. `-O stop` makes the master take no new sessions: it removes its own path, as ssh does, and what runs on
 # it goes on; `-O exit` ends it and every session on it (each one's pid is in `sessions/<id>`, and is put in `cut`).
 shared=
@@ -281,12 +282,19 @@ state= own= mid=
 read_master() {{
   state= own= mid=
   [ -f "$cpath" ] || return 0
-  {{ read -r state; read -r own; read -r mid; }} < "$cpath"
+  {{ read -r own; read -r mid; }} < "$cpath"
+  if [ -n "$mid" ] && [ -f "$dir/state/$mid" ]; then read -r state < "$dir/state/$mid"; fi
 }}
-# Whole at once (written aside, then moved in), so that a test that sees the socket also sees what master it is.
+# The state of master $1 is $2, whole at once (written aside, then moved in): a reader never sees it empty.
+set_state() {{
+  printf '%s\n' "$2" > "$dir/state/$1.$n" && mv -f "$dir/state/$1.$n" "$dir/state/$1"
+}}
+# Each file whole at once (written aside, then moved in), the socket last, so that a test that sees the socket also sees
+# what master it is, in what state, and which socket is this machine's (`master/<dest>`).
 make_master() {{
-  ( printf '%s\n%s\n%s\n' "$1" "$cpath" "$n" > "$cpath.$n" && mv -f "$cpath.$n" "$cpath" ) 2>/dev/null &&
-    printf '%s\n' "$cpath" > "$dir/master/$dest"
+  set_state "$n" "$1" &&
+    printf '%s\n' "$cpath" > "$dir/master/$dest.$n" && mv -f "$dir/master/$dest.$n" "$dir/master/$dest" &&
+    ( printf '%s\n%s\n' "$cpath" "$n" > "$cpath.$n" && mv -f "$cpath.$n" "$cpath" ) 2>/dev/null
 }}
 # A master that is to be stuck (see `StandIn::stick_master`): the next shared call makes it so, making its socket first
 # when it is not there, as a master that is up has made it.
@@ -296,7 +304,7 @@ if [ -n "$shared" ] && [ -f "$dir/stuck/$dest" ]; then
   rm -f "$dir/stuck/$dest" "$dir/stuck/$dest.deaf"
   if [ -f "$cpath" ]; then
     read_master
-    ( printf '%s\n%s\n%s\n' "$how" "$own" "$mid" > "$cpath" ) 2>/dev/null
+    set_state "$mid" "$how"
   else
     make_master "$how"
   fi
@@ -542,20 +550,30 @@ exec "$dir/far/$dest/run" "$bindir" "$*" "$tty"
     /// The state of the master whose socket is at `socket` (`healthy`, `stuck`, `deaf` or `full`), empty when
     /// there is none.
     pub fn master_state(&self, socket: &Path) -> String {
+        self.master_id(socket)
+            .and_then(|id| std::fs::read_to_string(self.dir.path().join("state").join(id)).ok())
+            .and_then(|text| text.lines().next().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// The id of the master whose socket is at `socket`, when there is one.
+    fn master_id(&self, socket: &Path) -> Option<String> {
         std::fs::read_to_string(socket)
-            .unwrap_or_default()
+            .ok()?
             .lines()
-            .next()
-            .unwrap_or_default()
-            .to_string()
+            .nth(1)
+            .map(str::to_string)
     }
 
     /// From now on, the master whose socket is at `socket` refuses new sessions (as at sshd's MaxSessions) while
     /// the sessions already on it go on.
     pub fn fill_master(&self, socket: &Path) {
-        let text = std::fs::read_to_string(socket).unwrap();
-        let rest: Vec<&str> = text.lines().skip(1).collect();
-        std::fs::write(socket, format!("full\n{}\n", rest.join("\n"))).unwrap();
+        let id = self.master_id(socket).unwrap();
+        // Whole at once, beside the socket's own file, which stays as it is.
+        let state = self.dir.path().join("state");
+        let aside = state.join(format!("{id}.fill"));
+        std::fs::write(&aside, "full\n").unwrap();
+        std::fs::rename(&aside, state.join(id)).unwrap();
     }
 
     /// The next check of `destination` on a connection of its own (`ControlPath=none`, `exit`) first puts a new

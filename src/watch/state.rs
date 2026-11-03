@@ -2149,11 +2149,12 @@ fn detail(evaluation: &detect::Evaluation, snapshot: &Snapshot, title: &str) -> 
 
 /// The last line above an agent's input box that is something the agent said since the
 /// user's last message: not a blank, not box chrome, not a line of the agent's own
-/// interface, not a tool call's header (`⏺ Read(src/parser.rs)`) and not its folded output
-/// (`… +12 lines (ctrl+o to expand)`). Only the lines under the user's last message are
-/// read, and not the lines that wrap it (`❯ fix the parser`, drawn in the first column,
-/// with its wrapped words indented under it), so a turn interrupted before the agent said
-/// anything has nothing to say rather than the user's words.
+/// interface, not a tool call's header (`⏺ Read(src/parser.rs)`, with the lines that wrap
+/// it) and not its folded output (`… +12 lines (ctrl+o to expand)`). Only the lines under
+/// the user's last message are read, and not the lines that wrap it (`❯ fix the parser`,
+/// drawn in the first column, with its wrapped words indented under it), so a turn
+/// interrupted before the agent said anything has nothing to say rather than the user's
+/// words.
 fn last_said_line(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     // The user's message runs to the next line drawn in the first column: Claude indents
@@ -2169,12 +2170,13 @@ fn last_said_line(text: &str) -> Option<String> {
                 .map_or(lines.len(), |next| user + 1 + next)
         });
     let below = &lines[start..];
-    below.iter().rev().find_map(|raw| {
+    let headers = tool_header_lines(below);
+    below.iter().zip(headers).rev().find_map(|(raw, header)| {
         let line = raw.trim();
-        let said = !line.is_empty()
+        let said = !header
+            && !line.is_empty()
             && !is_chrome_line(line)
             && !is_interface_line(line)
-            && !is_tool_header_line(line)
             && !is_folded_output_line(line);
         said.then(|| line.to_string())
     })
@@ -2192,16 +2194,78 @@ fn is_user_message_line(line: &str) -> bool {
     line.starts_with("\u{276f} ") || line.starts_with("> ")
 }
 
-/// True for the header Claude draws for a tool call, `⏺ Read(src/parser.rs)` or
-/// `● Bash(cargo test)`: the tool's name, a capital and then letters or digits, right
-/// before a bracket.
+/// The hint Claude ends a folded line with, a tool's output or a group of tool calls
+/// (`⏺ Read 2 files (ctrl+o to expand)`).
+const EXPAND_HINT: &str = "(ctrl+o to expand)";
+
+/// For each line, whether it is part of a tool call's header: a line ending in
+/// [`EXPAND_HINT`], or a header that [`is_tool_header_start`] and the indented lines that
+/// wrap it, up to the one that ends with its closing bracket. A line that starts like a
+/// header but never closes its bracket (`⏺ TODO(parser): the error path still
+/// allocates.`) is something Claude said.
+fn tool_header_lines(lines: &[&str]) -> Vec<bool> {
+    let mut header = vec![false; lines.len()];
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].trim();
+        if line.ends_with(EXPAND_HINT) {
+            header[index] = true;
+        } else if is_tool_header_start(line) {
+            let mut end = index;
+            loop {
+                if lines[end].trim_end().ends_with(')') {
+                    header[index..=end].fill(true);
+                    break;
+                }
+                // The header wraps onto indented lines; its output starts with `⎿`.
+                match lines.get(end + 1) {
+                    Some(next)
+                        if next.starts_with(char::is_whitespace)
+                            && !next.trim().is_empty()
+                            && !next.trim_start().starts_with('\u{23bf}') =>
+                    {
+                        end += 1;
+                    }
+                    _ => break,
+                }
+            }
+            index = end;
+        }
+        index += 1;
+    }
+    header
+}
+
+/// True for a whole tool call header on one line: one that [`is_tool_header_start`] and
+/// ends with its closing bracket (`⏺ Read(src/parser.rs)`, `● Bash(cargo test)`), or ends
+/// in [`EXPAND_HINT`].
+#[cfg(test)]
 fn is_tool_header_line(line: &str) -> bool {
+    tool_header_lines(&[line])[0]
+}
+
+/// True for the start of the header Claude draws for a tool call: after `⏺` or `●`, the
+/// tool's name, a capital and then letters or digits, right before a bracket
+/// (`⏺ Read(src/parser.rs`), or an MCP tool's `server - tool (MCP)`, bare or before a
+/// bracket (`⏺ github - create_issue (MCP)(title: "parser")`).
+fn is_tool_header_start(line: &str) -> bool {
     let Some(rest) = line
         .strip_prefix(['\u{23fa}', '\u{25cf}'])
         .map(str::trim_start)
     else {
         return false;
     };
+    if let Some((tool, after)) = rest.split_once(" (MCP)")
+        && (after.is_empty() || after.starts_with('('))
+        && tool.split_once(" - ").is_some_and(|(server, name)| {
+            !server.is_empty()
+                && !name.is_empty()
+                && !server.contains(char::is_whitespace)
+                && !name.contains(char::is_whitespace)
+        })
+    {
+        return true;
+    }
     rest.split_once('(').is_some_and(|(name, _)| {
         name.starts_with(|c: char| c.is_ascii_uppercase())
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -7178,11 +7242,45 @@ mod tests {
     }
 
     #[test]
+    fn a_done_detail_is_never_an_mcp_header_or_a_line_claude_folded() {
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        for header in [
+            "\u{23fa} github - create_issue (MCP)(title: \"parser\")",
+            "\u{23fa} github - list_issues (MCP)",
+            "\u{23fa} Read 2 files (ctrl+o to expand)",
+        ] {
+            let transcript = format!("\u{276f} file the parser bug\n\n{header}\n{interrupted}");
+            assert_eq!(
+                done_detail_of(&screen_with_an_empty_box(&transcript)),
+                "",
+                "{header}"
+            );
+        }
+        // A header that wraps: neither its line nor the indented rest of it is the body.
+        let wrapped = format!(
+            "\u{276f} run the suite\n\n\u{23fa} Bash(cargo test --manifest-path crates/parser/Cargo.toml --all-features\n      --quiet)\n{interrupted}"
+        );
+        assert_eq!(done_detail_of(&screen_with_an_empty_box(&wrapped)), "");
+    }
+
+    #[test]
+    fn a_done_detail_keeps_a_reply_line_that_starts_like_a_tool_header() {
+        let transcript = "\u{276f} review the parser\n\n\u{23fa} Done. The parser is fixed.\n\n\u{23fa} TODO(parser): the error path still allocates.";
+        assert_eq!(
+            done_detail_of(&screen_with_an_empty_box(transcript)),
+            "\u{23fa} TODO(parser): the error path still allocates."
+        );
+    }
+
+    #[test]
     fn tool_headers_and_folded_output_are_told_from_replies() {
         for line in [
             "\u{23fa} Read(src/parser.rs)",
             "\u{25cf} Bash(cargo test --quiet)",
             "\u{23fa} Update(src/lib.rs)",
+            "\u{23fa} github - create_issue (MCP)(title: \"parser\")",
+            "\u{23fa} github - list_issues (MCP)",
+            "\u{23fa} Read 2 files (ctrl+o to expand)",
         ] {
             assert!(is_tool_header_line(line), "{line:?} is a tool header");
         }
@@ -7190,6 +7288,8 @@ mod tests {
             "\u{23fa} The parser (and its tests) pass.",
             "\u{23fa} Done (with the lexer too).",
             "Read(src/parser.rs)",
+            "\u{23fa} TODO(parser): the error path still allocates.",
+            "\u{23fa} Ask the github - triage (MCP) server.",
         ] {
             assert!(!is_tool_header_line(line), "{line:?} is not a tool header");
         }

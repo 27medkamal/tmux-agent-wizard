@@ -1571,7 +1571,16 @@ fn reported_change(
     // is no state then that this one could equal).
     let under_way = matches!(basis, Some(AgentState::Working | AgentState::Blocked));
     let worked = o.turn.is_some() && o.turn != stamp;
-    let via = (worked && basis == Some(to) && !under_way).then_some(AgentState::Working);
+    // The error the turn this read takes in ended on: a reported `idle` over a live error mark is that
+    // error, whatever state was taken in before it. OpenCode reports `session.error` and then
+    // `session.idle`, and both can land before one read. When the stamp moved since the last read, only
+    // a mark recorded after it is this turn's: one from before it is the last turn's, which the work
+    // since has ended.
+    let turn_error = said == AgentState::Idle
+        && live_error(&o.prev)
+            .is_some_and(|mark| !worked || recorded_in_turn(mark, o.turn.as_deref()));
+    let via =
+        (worked && basis == Some(to) && !under_way && !turn_error).then_some(AgentState::Working);
     // Work reported since the last read ends an acquisition (step 11): that turn, or a report of
     // working this read takes in. A `working` the pane held before this read is not news of work.
     if via.is_some() || (said == AgentState::Working && (basis != Some(said) || worked)) {
@@ -1584,7 +1593,10 @@ fn reported_change(
         Some(work) => completion(said, Some(work), o.prev.seen, o.foreground()),
         // A reported `idle` over the `error` the pane holds leaves it `error`, as one over an
         // unseen `done` leaves it `done`: OpenCode reports `session.idle` after `session.error`.
-        None if said == AgentState::Idle && basis == Some(AgentState::Error) => AgentState::Error,
+        // So does one over the error mark of the turn it ends, recorded since the last read.
+        None if turn_error || (said == AgentState::Idle && basis == Some(AgentState::Error)) => {
+            AgentState::Error
+        }
         None if ready => said,
         None => to,
     };
@@ -2556,6 +2568,13 @@ fn error_detail(o: &Observed) -> String {
 /// error the turn ended on, recorded while its spinner still showed.
 fn live_error(prev: &AgentRecord) -> Option<&store::ErrorMark> {
     prev.error.as_ref().filter(|_| !stale_error(prev))
+}
+
+/// Whether `mark` was recorded in the turn whose work moved the turn stamp to `turn` (nanoseconds,
+/// `store::TURN_OPTION`): at or after it. A stamp that is no number says nothing against the mark.
+fn recorded_in_turn(mark: &store::ErrorMark, turn: Option<&str>) -> bool {
+    turn.and_then(|turn| turn.trim().parse::<u128>().ok())
+        .is_none_or(|stamp| u128::from(mark.at_ms) * 1_000_000 >= stamp)
 }
 
 /// Whether the pane's error mark is older than the `working` state written after it: a hook that
@@ -8870,6 +8889,54 @@ mod tests {
             "{decision:?}"
         );
         assert_eq!(update(&errored, &decision).notice, None);
+    }
+
+    #[test]
+    fn a_reported_idle_over_a_live_error_mark_is_the_error_whatever_was_taken_in() {
+        // OpenCode's `session.error` and `session.idle` land before one read: the record says idle,
+        // over the working the watcher took in, and the mark is the error the turn ended on.
+        let (mut arb, base) = watching(AgentState::Working);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.prev = with_error(idle.prev, 1_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        let mut error = reported(
+            Some(AgentState::Working),
+            AgentState::Error,
+            AgentState::Idle,
+            false,
+        );
+        if let Decision::Reported { detail, .. } = &mut error {
+            *detail = ERROR_LINE.to_string();
+        }
+        assert_eq!(decision, error);
+        let written = update(&idle.prev, &decision);
+        assert_eq!(
+            written.complete,
+            Some((AgentState::Idle, AgentState::Error))
+        );
+        assert_eq!(written.notice, error_notice());
+        assert_eq!(written.unset_error, None, "the error stays with its state");
+
+        // A whole turn between two reads that ends on an error: the stamp moved, and the mark was
+        // recorded after it.
+        let (mut arb, base) = watching(AgentState::Idle);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = Some("1000000000".to_string());
+        idle.prev = with_error(idle.prev, 1_000);
+        let decision = read(&mut arb, base, 300, &idle);
+        assert!(
+            matches!(
+                &decision,
+                Decision::Reported {
+                    from: Some(AgentState::Idle),
+                    via: None,
+                    to: AgentState::Error,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        assert_eq!(update(&idle.prev, &decision).unset_error, None);
     }
 
     #[test]

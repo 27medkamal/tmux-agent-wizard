@@ -383,6 +383,18 @@ pub fn save_for_server(
     snap: &Snapshot,
     server_start: Option<u64>,
 ) -> anyhow::Result<PathBuf> {
+    save_for_server_syncing(paths, name, snap, server_start, &sync_folder)
+}
+
+/// [`save_for_server`] with the folder sync it makes after the rename given, so that a test can
+/// have it fail.
+fn save_for_server_syncing(
+    paths: &Paths,
+    name: &str,
+    snap: &Snapshot,
+    server_start: Option<u64>,
+    sync_dir: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&paths.sessions_dir)
         .with_context(|| format!("creating {}", paths.sessions_dir.display()))?;
     preserve_unreadable_existing(paths, name, now_nanos())?;
@@ -399,7 +411,8 @@ pub fn save_for_server(
     // unflushed contents of the file do not, which leaves an empty snapshot where a whole one
     // was. The folder is synced after the rename, so the new name is as durable as the bytes.
     // Ported from herdr src/persist/io.rs `save_json_to_path`@6b1f9f6c5b (Apache-2.0).
-    // Modifications: none beyond the error context.
+    // Modifications: the error context; a folder sync that fails is logged, not returned, once the
+    // rename has worked; a sync the file system does not support is logged and forgiven.
     let staged = write_synced(&tmp, json.as_bytes())
         .with_context(|| format!("writing {}", tmp.display()))
         .and_then(|()| {
@@ -410,11 +423,23 @@ pub fn save_for_server(
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
-    std::fs::File::open(&paths.sessions_dir)
-        .and_then(|dir| dir.sync_all())
-        .with_context(|| format!("syncing {}", paths.sessions_dir.display()))?;
+    // The new file is in place whatever this says, so a folder that will not sync is told in the
+    // log and the save goes on: reporting it as failed would be false, and would skip the copy of
+    // the layout that has just been saved. herdr returns the error; taw keeps its history copy
+    // and its honest answer instead.
+    if let Err(err) = sync_dir(&paths.sessions_dir) {
+        log::warn!(
+            "the session '{name}' is saved, but {} could not be synced to the disk: {err}",
+            paths.sessions_dir.display()
+        );
+    }
     preserve_snapshot_history(paths, name, None);
     Ok(path)
+}
+
+/// Has the folder's entries (a new name made by a rename) reach the disk.
+fn sync_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    forgive_unsupported_sync(std::fs::File::open(dir).and_then(|dir| dir.sync_all()), dir)
 }
 
 /// Creates `path`, writes `bytes` and has them reach the disk before it returns.
@@ -422,7 +447,32 @@ fn write_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    forgive_unsupported_sync(file.sync_all(), path)
+}
+
+/// A sync that the file system does not do at all (`ENOTSUP`, or `EINVAL` where the sync is
+/// refused for that kind of file or volume: some network and exFAT mounts) is told in the log
+/// and counts as done: with `sync_all` on macOS asking for a full flush, a state folder on such
+/// a volume would otherwise fail every save that has always worked. Any other error stands.
+fn forgive_unsupported_sync(
+    result: std::io::Result<()>,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    match result {
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            log::warn!(
+                "{} cannot be synced to the disk here: {err}",
+                path.display()
+            );
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Where a save of `name` stages its bytes before renaming them over the snapshot: a name
@@ -1457,6 +1507,44 @@ mod tests {
                 .all(|entry| entry.unwrap().path().extension().is_none_or(|e| e != "tmp")),
             "a staging file was left"
         );
+    }
+
+    /// A folder that will not sync, after the rename has worked, is not a failed save: the new
+    /// snapshot is in place, the answer is the path, and the copy of it in the history is made.
+    #[test]
+    fn a_save_whose_folder_sync_fails_still_lands_and_keeps_its_history_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = test_paths(tmp.path());
+        let snap = sample();
+        let refused = |_: &std::path::Path| {
+            Err(std::io::Error::from_raw_os_error(5)) // EIO, which is not forgiven
+        };
+
+        let path = save_for_server_syncing(&paths, "default", &snap, None, &refused)
+            .expect("the save landed, so it is not reported as failed");
+
+        assert_eq!(load(&paths, "default").unwrap(), snap);
+        assert_eq!(path, snapshot_path(&paths, "default"));
+        assert_eq!(copies_of(&paths, "default").len(), 1);
+    }
+
+    /// A sync the file system does not do is forgiven, and any other error from one stands.
+    #[test]
+    fn a_sync_the_file_system_does_not_do_is_forgiven_and_other_errors_stand() {
+        use std::io::{Error, ErrorKind};
+        let at = std::path::Path::new("/x");
+        for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
+            assert!(forgive_unsupported_sync(Err(Error::from(kind)), at).is_ok());
+        }
+        assert!(forgive_unsupported_sync(Ok(()), at).is_ok());
+        for kind in [ErrorKind::Other, ErrorKind::StorageFull] {
+            assert_eq!(
+                forgive_unsupported_sync(Err(Error::from(kind)), at)
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
+        }
     }
 
     #[test]

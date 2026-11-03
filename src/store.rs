@@ -1049,7 +1049,7 @@ pub fn write_report(
 
 /// Writes the error an agent's hook reported (`taw pane report-error`) in **one** tmux invocation, while
 /// the pane holds what the report read of the order of reports ([`Order`]) and the pane is `agent`'s
-/// ([`held_by_agent`]): the two options of [`ERROR_OPTIONS`] and nothing else. The state, its owner and
+/// ([`held_by_agent`]): the two options of [`ERROR_OPTIONS`] and nothing else. The state, its source and
 /// the agent's record stay as they are: the watcher reads the mark with the screen.
 ///
 /// Taken, it gives the pid of the pane's watcher, as [`write_report`] does, for the report to nudge.

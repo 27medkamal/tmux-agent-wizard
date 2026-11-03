@@ -1,5 +1,5 @@
 // Derived from herdr (https://github.com/herdrdev/herdr), Apache-2.0, modified for taw; see THIRD_PARTY_LICENSES.md.
-//! `taw pane report-agent | report-agent-session | report-error | release-agent | report-metadata` —
+//! `taw pane report-agent | report-agent-session | report-error | release-agent | report-metadata`:
 //! the verbs an integration hook or a plugin uses to tell `taw` what an agent is doing.
 //! Each writes the `@agent_*` pane options; nothing here
 //! computes state, it only records what the caller reported.
@@ -372,7 +372,7 @@ pub(crate) fn report_agent_session(
 /// `pane report-error`: the error an agent's turn ended on, as its hook saw it (Claude's `StopFailure`):
 /// the error record of the pane ([`store::ERROR_OPTIONS`]), with the kind `kind` (kept as `unknown` when
 /// it is not a short word, [`store::error_kind`]) and the first line of `message`, recorded now. It
-/// writes nothing else: the state and its owner stay the watcher's, which reads the record with the
+/// writes nothing else: the state and its source (`@agent_source`) stay the watcher's, which reads the record with the
 /// screen, and is nudged once it is written, as for [`report_agent`].
 ///
 /// Only the pane's agent's error is recorded: a pane that records another agent, or none and no word

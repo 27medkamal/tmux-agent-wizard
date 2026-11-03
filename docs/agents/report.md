@@ -54,6 +54,53 @@ taw pane report-agent "$TMUX_PANE" \
     pane. A pane keeps the numbers of the last 32 sources to send one, in at most 2 KiB, the oldest
     going first.
 
+## Report an error
+
+When a turn ends on an error your agent does not recover from by itself (the provider refused the
+request, the login expired, a usage limit was reached), report the state `error`, with what your agent
+said of it:
+
+```sh
+taw pane report-agent "$TMUX_PANE" \
+  --source my-agent \
+  --agent my-agent \
+  --state error \
+  --message "API Error: 429 rate limited" \
+  --seq 7
+```
+
+- taw keeps the first line of `--message` that says something, with no control characters, cut to
+    200 characters, and records the error on the pane with the state (`@agent_error`, of the kind
+    `unknown`, and `@agent_error_message`). With any other state, `--message` is accepted and not kept.
+
+- Report `working` when the next turn starts, as for any turn. Do not report an error your agent
+    retries by itself, or a turn the person stopped.
+
+An agent whose state taw reads off its screen, and whose hook only learns that a turn ended on an
+error (Claude's `StopFailure`), records the error alone, and leaves the state to taw:
+
+```sh
+taw pane report-error "$TMUX_PANE" \
+  --source my-hooks \
+  --agent claude \
+  --kind rate_limit \
+  --message "API Error: 429 rate limited" \
+  --seq 8
+```
+
+- `--kind` is a short word of at most 64 bytes of `a` to `z`, digits and `_` (`rate_limit`,
+    `authentication_failed`); anything else is kept as `unknown`. `--message` is kept as above.
+
+- It writes the error record and nothing else, and tells the pane's watcher there is something to
+    read. It answers `ok` with `"agent_error"`, the kind it kept, and `"in_order"`.
+
+- It is not taken (`"in_order": false`, and nothing is written) when the pane records another agent
+    than `--agent`, or none and no word from that agent's own hook that it is there: a hook another
+    agent has a copy of (Grok imports Claude's hooks) does not mark that agent's pane. `--seq` works
+    as for `report-agent`.
+
+The error goes with your agent when it leaves the pane, and when another agent takes the pane.
+
 ## Report the resume command
 
 Put the command that resumes the current session after `--`, with the options that session needs

@@ -8790,7 +8790,7 @@ fn error_kind_of(mark: &str) -> &str {
 
 /// An agent's hook reports the error its turn ended on: the pane's agent gets its error record (the
 /// kind and the first line of the message), the pane's watcher is told there is something to read,
-/// and the state and its owner stay as the watcher wrote them. Reports are taken in their source's
+/// and the state and its source stay as the watcher wrote them. Reports are taken in their source's
 /// order: an older one is ignored, and a newer one with no message leaves none of the last one's.
 #[test]
 fn report_error_records_the_error_of_the_panes_agent_and_nudges_its_watcher() {
@@ -8899,7 +8899,7 @@ fn report_error_is_refused_for_a_pane_that_is_not_that_agents() {
     assert_eq!(f.pane_option(&pane, "@agent_error_message"), "x");
 }
 
-/// What `report-error` writes is the error record, in one tmux call, and never the state or its owner.
+/// What `report-error` writes is the error record, in one tmux call, and never the state or its source.
 #[test]
 fn report_error_writes_the_record_in_one_tmux_call_and_never_the_state() {
     let f = Fixture::start();

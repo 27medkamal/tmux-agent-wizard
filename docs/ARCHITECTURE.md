@@ -75,7 +75,7 @@ what the watcher (or a hook, or a plugin) already wrote.
 | Option | Values |
 |---|---|
 | `@agent_kind` | manifest id: `claude`, `codex`, `opencode`, … (empty = no agent). Written by the watcher, by `taw pane report-agent` and `report-agent-session`, and by `taw agent start` and a restore for the agent they start |
-| `@agent_state` | `idle` \| `working` \| `blocked` \| `done` \| `unknown` (empty = no agent). Written by the watcher, by `taw pane report-agent` for a hook-reported agent, and by `taw seen` (run from tmux's focus hooks, not by the watcher), which turns `done` back into `idle` |
+| `@agent_state` | `idle` \| `working` \| `blocked` \| `done` \| `error` \| `unknown` (empty = no agent). Written by the watcher, by `taw pane report-agent` for a hook-reported agent, and by `taw seen` (run from tmux's focus hooks, not by the watcher), which turns `done` back into `idle` |
 | `@agent_state_since` | unix seconds of the last state change, written with `@agent_state` |
 | `@agent_rule` | id of the matched manifest rule (empty if none), written by the watcher; a hook's `taw pane report-agent` takes it off |
 | `@agent_source` | `manifest` \| `hook:<source-id>`; hook-reported states are authoritative until released, or until the pane's shell is back. The watcher writes `manifest`, `taw pane report-agent` writes `hook:<source-id>`, and `taw pane release-agent` takes it off |

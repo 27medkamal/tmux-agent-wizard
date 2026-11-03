@@ -753,8 +753,8 @@ fn a_finish_while_the_users_terminal_is_in_the_background_is_done() {
     watcher.join().unwrap().unwrap();
 }
 
-/// Claude 2.1.316's turn with many rows under its prompt box (its sub-agents' list), the
-/// owner's usual layout: the spinner line sits more than 12 non-empty lines from the bottom.
+/// Claude 2.1.316's turn with many rows under its prompt box (its sub-agents' list), a
+/// common layout: the spinner line sits more than 12 non-empty lines from the bottom.
 /// The watcher holds the pane working through the whole turn, timer redraws and all, with no
 /// done and no toast, and writes one done when the turn ends, whose body is Claude's reply.
 #[test]
@@ -775,8 +775,8 @@ fn a_claude_turn_with_a_long_draft_in_the_box_is_working_until_it_ends() {
 
 /// The fake Claude starts a turn with little under the box (the spinner line in the bottom
 /// lines, where herdr's own turn rule reads it), then the rows of `working` (a fixture
-/// showing `(1m 12s `) come in, redrawn in place with the timer at 1m 13s and 1m 14s, as the
-/// owner's sub-agents start; then the turn ends on the finished screen. Read idle there, the
+/// showing `(1m 12s `) come in, redrawn in place with the timer at 1m 13s and 1m 14s, as a
+/// user's sub-agents start; then the turn ends on the finished screen. Read idle there, the
 /// pane went from working to done in the middle of the turn, with a toast.
 ///
 /// The title stays `✳ fake task` throughout: Claude 2.1.316 inside tmux sets that static title

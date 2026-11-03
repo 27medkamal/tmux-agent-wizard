@@ -1075,3 +1075,104 @@ fn enter_on_this_machines_header_in_the_popup_stays_in_the_popups_session_throug
     }
     assert_eq!(sessions_of(&s.0, &[&client]), ["main"]);
 }
+
+/// The state the popup's next read draws for `pane`'s agent.
+fn drawn_state(s: &Server, cfg: &Config, client: &Client, pane: &str) -> Option<String> {
+    let git = GitWorker::new(std::time::Duration::from_secs(2));
+    let snap = data::build(&s.0, cfg, &git, None, Some(&client.name)).unwrap();
+    snap.agents
+        .iter()
+        .find(|agent| agent.pane_id == pane)
+        .and_then(|agent| agent.state)
+        .map(|state| state.as_str().to_string())
+}
+
+/// `u` on a finished, looked-at agent's row marks it unread: the popup's next read draws it done, with no toast
+/// (the row says it). Before its turn is known to have finished it is not marked, and the toast says why. Going
+/// into the pane afterwards (Enter on its row, then the seen hook the plugin runs for that, as tmux runs it) draws
+/// it idle again.
+#[test]
+fn u_on_a_looked_at_finished_agent_draws_it_done_until_you_go_into_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = three_sessions(&tmp);
+    let client = Client::attach(&s.0, "main");
+    let pane = s.0.display("=other:", "#{pane_id}").unwrap();
+    let set = |option: &str, value: &str| {
+        s.0.run_ok(&["set-option", "-p", "-t", &pane, option, value])
+            .unwrap();
+    };
+    for (option, value) in [
+        ("@agent_kind", "claude"),
+        ("@agent_state", "idle"),
+        ("@agent_seen", "1"),
+    ] {
+        set(option, value);
+    }
+    let (cfg, mut app) = popup_on_main(&s, &client);
+    let paths = Paths::rooted_at(tmp.path().join("config"), tmp.path().join("state"));
+    let run = |action: &Action| {
+        actions::exec(
+            &s.0,
+            &cfg,
+            &paths,
+            Path::new("/nonexistent/taw"),
+            action,
+            Some(&client.name),
+        )
+        .expect("exec reports failure as a toast, never as an error")
+    };
+    // The agent's own row, not the session header that previews the same pane.
+    app.sel = app
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            matches!(row, taw::tui::tree::Row::Pane(at) if app.snap.panes[*at].pane_id == pane)
+        })
+        .unwrap_or_else(|| panic!("no row for the agent's pane {pane}: {:?}", app.rows.rows));
+    let action = app
+        .on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE))
+        .unwrap_or_else(|| panic!("u on an idle agent said {:?}", app.live_toast()));
+    assert_eq!(action, Action::MarkUnread { pane: pane.clone() });
+    let refused = run(&action);
+    assert_eq!(
+        refused.toast.as_deref(),
+        Some("not marked unread: it has not finished a turn")
+    );
+    assert_eq!(
+        drawn_state(&s, &cfg, &client, &pane).as_deref(),
+        Some("idle")
+    );
+
+    set("@agent_worked", "1");
+    let marked = run(&action);
+    assert_eq!(marked.toast, None, "the row says it");
+    assert_eq!(
+        drawn_state(&s, &cfg, &client, &pane).as_deref(),
+        Some("done")
+    );
+
+    // Going in: Enter on the row, then the seen hook tmux runs for the pane coming into view.
+    let action = app
+        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .expect("Enter on the row");
+    assert!(run(&action).exit, "Enter leaves the popup");
+    assert_eq!(sessions_of(&s.0, &[&client]), ["other"]);
+    let hook = format!(
+        "TAW_SEEN_HOOK=after-select-pane '{}' seen --if-looked-at '{pane}'",
+        env!("CARGO_BIN_EXE_taw")
+    );
+    s.0.run_ok(&["run-shell", &hook]).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let drawn = drawn_state(&s, &cfg, &client, &pane);
+        if drawn.as_deref() == Some("idle") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "going into the pane never drew it idle: {drawn:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

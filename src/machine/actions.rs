@@ -97,6 +97,8 @@ pub fn remote_argv(action: &Action) -> Vec<String> {
                 argv.extend(term.split_whitespace().map(str::to_string));
                 argv
             }),
+        Action::MarkUnread { pane } => id('%', pane).map(|pane| args(&["unseen", pane])),
+        Action::MarkRead { pane } => id('%', pane).map(|pane| args(&["seen", pane])),
         // No verb over there: going somewhere is the app's own business, and the rest are about
         // this machine's own tmux (there is no window-close action to send either).
         Action::Jump { .. }
@@ -185,6 +187,9 @@ pub enum Reply {
     /// and the stderr the run kept shows clap naming that option or subcommand. A taw that knows `open
     /// --no-switch` answers every failure with an envelope.
     OldTaw,
+    /// The far taw's own clap refused `unseen` (`error: unrecognized subcommand 'unseen'`): a taw older than
+    /// marking an agent unread.
+    OldTawUnread,
     /// The far command ended with status 2 and no envelope for any other reason (a wrapper script, a shell's
     /// syntax error): the first line of the stderr tail the run kept, cleaned, or empty when it kept none.
     Usage(String),
@@ -236,6 +241,7 @@ pub fn classify(machine: &str, ran: Ran, bound: Duration) -> Reply {
             {
                 Reply::OldTaw
             }
+            None if code == Some(2) && clap_refused_unseen(&stderr) => Reply::OldTawUnread,
             None if code == Some(2) => Reply::Usage(first_line(&stderr)),
             None => Reply::Refused(words::refused(
                 machine,
@@ -310,6 +316,25 @@ fn clap_refused_candidates(stderr: &[u8]) -> bool {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("error:"))
         .any(|said| said.contains("unrecognized subcommand 'candidates'"))
+}
+
+/// Whether `stderr` is a taw's own clap refusing `unseen` (`error: unrecognized subcommand 'unseen'`): what a taw
+/// older than that verb says when the app marks one of its agents unread.
+fn clap_refused_unseen(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("error:"))
+        .any(|said| said.contains("unrecognized subcommand 'unseen'"))
+}
+
+/// Why a far `taw unseen` that exited zero marked nothing, read off its envelope (`marked` false and its
+/// `reason`), cleaned; `None` when it marked the agent, or the reply says neither.
+pub fn unseen_refusal(stdout: &[u8]) -> Option<String> {
+    let result = result_of(stdout)?;
+    if result["marked"].as_bool()? {
+        return None;
+    }
+    Some(plain(result["reason"].as_str()?))
 }
 
 /// The first non-empty line of `stderr`, cleaned (the far side's text reaches a toast only through the cleaner).

@@ -2001,6 +2001,9 @@ fn the_help_overlay_groups_the_keys_and_carries_the_legend() {
         "flat: one list of what is in view (agents, or every pane), most urgent first",
         "the same next up from anywhere in tmux, straight there without the popup",
         "new session  \u{b7}  new worktree",
+        // The mark-unread key, on the line of `n` and `w` (no line of its own: the help is as tall as this client).
+        "n   w   u",
+        "new session  \u{b7}  new worktree  \u{b7}  mark unread (done again), or a done one read",
         "menu: go, rename, close, new worktree, paste image",
         "waiting on you",
         "a worktree whose session is closed",

@@ -383,6 +383,11 @@ pub fn update_taw_to_make_sessions(machine: &str) -> String {
     format!("update taw on {machine} to make sessions there from here")
 }
 
+/// What the app says when the taw on `machine` does not know `unseen`.
+pub fn update_taw_to_mark_unread(machine: &str) -> String {
+    format!("update taw on {machine} to mark agents unread there")
+}
+
 /// What the app says when `machine` answered that it made the session but the answer holds no name to go in by.
 pub fn session_made_unreadable(machine: &str) -> String {
     format!("{machine} answered, but the answer names no session")

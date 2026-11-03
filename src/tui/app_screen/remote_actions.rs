@@ -367,7 +367,10 @@ fn launch(
 /// [`remote_argv`] refuses it.
 pub(super) fn unprefixed(action: &Action) -> Option<(String, Action)> {
     let first = match action {
-        Action::KillPane { pane } | Action::RenameAgent { pane, .. } => pane,
+        Action::KillPane { pane }
+        | Action::RenameAgent { pane, .. }
+        | Action::MarkUnread { pane }
+        | Action::MarkRead { pane } => pane,
         Action::KillWorkspace { session }
         | Action::KillGroup { session }
         | Action::RenameWorkspace { session, .. } => session,
@@ -384,6 +387,8 @@ pub(super) fn unprefixed(action: &Action) -> Option<(String, Action)> {
     };
     let stripped = match action {
         Action::KillPane { pane } => Action::KillPane { pane: raw(pane) },
+        Action::MarkUnread { pane } => Action::MarkUnread { pane: raw(pane) },
+        Action::MarkRead { pane } => Action::MarkRead { pane: raw(pane) },
         Action::KillWorkspace { session } => Action::KillWorkspace {
             session: raw(session),
         },
@@ -533,8 +538,12 @@ impl Rows {
         };
         self.next_token += 1;
         let token = self.next_token;
-        // A new session's `open` keeps its stderr: only clap's own words tell an old taw from a wrapper.
-        let begun = if matches!(action, Action::NewRemoteSession { .. }) {
+        // A new session's `open` and a mark's `unseen` keep their stderr: only clap's own words tell an old taw
+        // from a wrapper.
+        let begun = if matches!(
+            action,
+            Action::NewRemoteSession { .. } | Action::MarkUnread { .. }
+        ) {
             self.worker
                 .begin_keeping_stderr(machine, token, command, bound, app.wall_ms())
         } else {
@@ -624,6 +633,7 @@ impl Rows {
                 }
                 // Only the far taw's own clap refusing `--no-switch` says to update it.
                 (Reply::OldTaw, _) => app.toast(words::update_taw_to_make_sessions(machine)),
+                (Reply::OldTawUnread, _) => app.toast(words::update_taw_to_mark_unread(machine)),
                 // `open` says `not_found` for a folder or a term that is nowhere: the far words, or the folder's
                 // own when it said none, and never "row gone", whether or not the token is the one sent.
                 (Reply::Gone, _) if session_term.is_some() => {
@@ -714,6 +724,7 @@ impl Rows {
                     None => FarAnswer::Said(words::folders_unreadable(machine)),
                 },
                 Reply::OldTaw => FarAnswer::OldTaw,
+                Reply::OldTawUnread => FarAnswer::Said(words::update_taw_to_mark_unread(machine)),
                 Reply::Usage(said) => {
                     FarAnswer::Said(crate::machine::actions::usage_words(machine, &said))
                 }
@@ -825,6 +836,9 @@ fn done_words(machine: &str, sent: &Pending, stdout: &[u8]) -> Option<String> {
             ))
         }
         Action::RenameAgent { name, .. } => Some(crate::tui::actions::agent_renamed_toast(name)),
+        // Marked: the row's next state says it. Not marked: the far verb's reason.
+        Action::MarkUnread { .. } => crate::machine::actions::unseen_refusal(stdout)
+            .map(|why| crate::tui::actions::unread_refused(&why)),
         Action::RemoveWorktree { .. } => {
             let branch = crate::machine::actions::worktree_branch_removed(stdout);
             Some(words::worktree_removed(machine, branch.as_deref()))
@@ -1460,6 +1474,90 @@ mod rows_tests {
             Overlay::Confirm(confirm) => confirm.message.clone(),
             _ => panic!("no question; toast {:?}", toast_of(app)),
         }
+    }
+
+    const MARKED_UNREAD: &str =
+        r#"{"id":"cli:unseen","result":{"terminal_id":"%8","marked":true}}"#;
+    const NO_TURN: &str = r#"{"id":"cli:unseen","result":{"terminal_id":"%8","marked":false,"reason":"it has not finished a turn"}}"#;
+    const MARKED_READ: &str = r#"{"id":"cli:seen","result":{"terminal_id":"%8"}}"#;
+    const OLD_TAW_UNSEEN_STDERR: &str = "error: unrecognized subcommand 'unseen'\n\n  tip: a similar subcommand exists: 'seen'\n\nUsage: taw [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n";
+
+    /// `u` on studio's idle agent sends `unseen` there with the row's own id, and says nothing when it is marked
+    /// (the machine's next state draws the row done); a far verb that marks nothing gives its own reason; an older
+    /// taw there (its clap does not know `unseen`) says to update it there.
+    /// Mutation: `clap_refused_unseen` answers false, so the older taw reads as a bare status 2.
+    #[test]
+    fn u_on_a_live_idle_agent_runs_unseen_there_and_an_older_taw_says_to_update_it() {
+        let rig = Rig::new(None);
+        let (mut feed, mut app) = (rig.feed(), rig.app());
+        // Studio's agent, done in the sample, looked at since.
+        let mut snap = app.snap.clone();
+        for agent in &mut snap.agents {
+            if agent.pane_id == "studio:%8" {
+                agent.state = Some(crate::store::AgentState::Idle);
+            }
+        }
+        app.set_snapshot(snap);
+        select(&mut app, "studio:%8");
+        let action = press(&mut app, KeyCode::Char('u')).expect("u on an idle agent");
+        assert_eq!(
+            action,
+            Action::MarkUnread {
+                pane: "studio:%8".into()
+            }
+        );
+        {
+            let _marked = rig.fake(MARKED_UNREAD, 0, false);
+            send(&mut feed, &mut app, &action);
+            assert!(answered(&mut feed, &mut app).is_empty());
+        }
+        assert_eq!(rig.sent(), ["unseen", "%8"]);
+        assert_eq!(toast_of(&app), None, "a mark that went through");
+        {
+            let _refused = rig.fake(NO_TURN, 0, false);
+            send(&mut feed, &mut app, &action);
+            let _ = answered(&mut feed, &mut app);
+        }
+        assert_eq!(
+            toast_of(&app),
+            Some(crate::tui::actions::unread_refused(
+                crate::watch::state::UNSEEN_NO_TURN
+            ))
+        );
+        {
+            let _old = rig.fake_saying(OLD_TAW_UNSEEN_STDERR, 2);
+            send(&mut feed, &mut app, &action);
+            let _ = answered(&mut feed, &mut app);
+        }
+        assert_eq!(
+            toast_of(&app),
+            Some(words::update_taw_to_mark_unread("studio"))
+        );
+        assert_eq!(
+            words::update_taw_to_mark_unread("studio"),
+            "update taw on studio to mark agents unread there"
+        );
+    }
+
+    /// `u` on studio's unseen done sends `seen` there with the row's own id, and says nothing.
+    /// Mutation: `remote_argv` sends `unseen` for `MarkRead`.
+    #[test]
+    fn u_on_a_live_done_agent_runs_seen_there() {
+        let rig = Rig::new(None);
+        let (mut feed, mut app) = (rig.feed(), rig.app());
+        select(&mut app, "studio:%8");
+        let action = press(&mut app, KeyCode::Char('u')).expect("u on a done agent");
+        assert_eq!(
+            action,
+            Action::MarkRead {
+                pane: "studio:%8".into()
+            }
+        );
+        let _marked = rig.fake(MARKED_READ, 0, false);
+        send(&mut feed, &mut app, &action);
+        assert!(answered(&mut feed, &mut app).is_empty());
+        assert_eq!(rig.sent(), ["seen", "%8"]);
+        assert_eq!(toast_of(&app), None);
     }
 
     /// `x` on studio's pane asks with the machine named, `y` sends `pane close` with the row's own id, and the

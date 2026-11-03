@@ -536,7 +536,7 @@ fn select_session_with_one_key_binds_only_the_first_session() {
 #[test]
 fn a_tenth_select_session_key_is_ignored() {
     let mut keys = Keys::default();
-    let ten: Vec<String> = ["a", "b", "d", "e", "g", "i", "m", "p", "t", "u"]
+    let ten: Vec<String> = ["a", "b", "d", "e", "g", "i", "m", "p", "t", "z"]
         .iter()
         .map(|k| (*k).to_string())
         .collect();
@@ -551,7 +551,7 @@ fn a_tenth_select_session_key_is_ignored() {
         "the ninth key is the last one that selects anything"
     );
     assert_eq!(
-        map.lookup(bare(KeyCode::Char('u'))),
+        map.lookup(bare(KeyCode::Char('z'))),
         None,
         "the tenth binds nothing at all"
     );

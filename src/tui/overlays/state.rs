@@ -54,6 +54,8 @@ pub enum RowAction {
     Options,
     /// The clipboard's image into the row's agent: what `ctrl-v` does in the default preset.
     PasteImage,
+    /// The row's agent marked unread, or read when it is an unseen done: what `u` does in the default preset.
+    MarkUnread,
 }
 
 /// What the search preset's help says of the paste-image key once `[keys]` binds it.
@@ -61,6 +63,14 @@ pub const PASTE_IMAGE_HELP: &str = "paste the clipboard's image into the agent";
 
 /// What the default preset's help says on the row of rename, close and the paste-image key (`ctrl-v`: the
 /// clipboard's image into the agent).
+/// The default preset's line for `n`, `w` and `u`.
+pub const NEW_AND_UNREAD_HELP: &str =
+    "new session  \u{b7}  new worktree  \u{b7}  mark unread (done again), or a done one read";
+
+/// What the help says of the mark-unread key ([`RowAction::MarkUnread`]): on its own line in the search preset
+/// once `[keys]` binds it, and after new session and new worktree on theirs in the default preset.
+pub const MARK_UNREAD_HELP: &str = "mark an agent unread (done again), or a done one read";
+
 pub const PASTE_IMAGE_ROW_HELP: &str = "rename  \u{b7}  close  \u{b7}  paste image";
 
 /// What an agent row's right-click menu calls the paste-image entry.
@@ -821,9 +831,11 @@ pub fn help_text_for(preset: KeysPreset, projects_in_filter: bool) -> Vec<Help> 
                 &[&[K::Rename], &[K::Close], &[K::PasteImage]],
                 PASTE_IMAGE_ROW_HELP,
             ),
+            // The mark-unread key shares the line: a line of its own would push the legend's last line off the
+            // sample client.
             Keys(
-                &[&[K::NewSession], &[K::NewWorktree]],
-                "new session  \u{b7}  new worktree",
+                &[&[K::NewSession], &[K::NewWorktree], &[K::MarkUnread]],
+                NEW_AND_UNREAD_HELP,
             ),
             Keys(
                 &[&[K::Options], &[K::Help], &[K::Quit]],
@@ -881,6 +893,8 @@ pub fn help_text_for(preset: KeysPreset, projects_in_filter: bool) -> Vec<Help> 
             Keys(&[&[K::Rename], &[K::Close]], "rename  \u{b7}  close"),
             // Bound by no key of this preset (its menu has the entry), so it shows only once `[keys]` binds it.
             Keys(&[&[K::PasteImage]], PASTE_IMAGE_HELP),
+            // Bound by no key of this preset either: it shows once `[keys]` binds it.
+            Keys(&[&[K::MarkUnread]], MARK_UNREAD_HELP),
             Keys(
                 &[&[K::NewSession], &[K::NewWorktree]],
                 "new session  \u{b7}  new worktree",
@@ -1299,8 +1313,8 @@ mod tests {
                 _ => None,
             })
             .expect("a line for the project picker");
-        // The new-session line carries new worktree beside it: `N`, then the preset's `w`.
-        assert_eq!(line, "N   w");
+        // The new-session line carries new worktree and mark unread beside it: `N`, then the preset's `w` and `u`.
+        assert_eq!(line, "N   w   u");
     }
 
     /// Every key line of a preset's help, as `(keys, meaning)`, keys as the preset binds
@@ -1363,7 +1377,7 @@ mod tests {
                     "r   x   ctrl-v",
                     "rename  \u{b7}  close  \u{b7}  paste image"
                 ),
-                ("n   w", "new session  \u{b7}  new worktree"),
+                ("n   w   u", NEW_AND_UNREAD_HELP),
                 ("o   ?   q", "options  \u{b7}  this help  \u{b7}  quit"),
                 ("click", "select the row"),
                 ("double-click", "go to the row"),

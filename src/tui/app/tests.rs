@@ -7030,3 +7030,127 @@ fn the_hint_line_does_not_carry_the_paste_image_key() {
         );
     }
 }
+
+/// `u` on a looked-at idle agent marks it unread, and on an unseen done marks it read without going in: the action
+/// the run loop hands to `taw unseen`'s and `taw seen`'s own functions, with no toast (the row's next draw says it).
+/// Mutation: `mark_unread` sends `MarkUnread` for a done row too.
+#[test]
+fn u_marks_an_idle_agent_unread_and_a_done_one_read() {
+    let cfg = config();
+    let mut app = app(&cfg);
+    for (state, want) in [
+        (
+            AgentState::Idle,
+            Action::MarkUnread {
+                pane: "%221".to_string(),
+            },
+        ),
+        (
+            AgentState::Done,
+            Action::MarkRead {
+                pane: "%221".to_string(),
+            },
+        ),
+    ] {
+        let mut snap = app.snap.clone();
+        for agent in &mut snap.agents {
+            if agent.pane_id == "%221" {
+                agent.state = Some(state);
+            }
+        }
+        app.set_snapshot(snap);
+        cursor_to_pane(&mut app, "%221");
+        assert_eq!(app.on_key(ch('u')), Some(want), "{state:?}");
+        assert_eq!(app.live_toast(), None, "{state:?}");
+    }
+}
+
+/// On any other state `u` changes nothing and one toast says why, in `taw unseen`'s own words.
+/// Mutation: the catch-all arm sends `MarkUnread`.
+#[test]
+fn u_on_an_agent_that_is_not_idle_or_done_says_why_and_does_nothing() {
+    let cfg = config();
+    let mut app = app(&cfg);
+    for state in [
+        Some(AgentState::Working),
+        Some(AgentState::Blocked),
+        Some(AgentState::Error),
+        Some(AgentState::Unknown),
+        None,
+    ] {
+        let mut snap = app.snap.clone();
+        for agent in &mut snap.agents {
+            if agent.pane_id == "%221" {
+                agent.state = state;
+            }
+        }
+        app.set_snapshot(snap);
+        cursor_to_pane(&mut app, "%221");
+        app.toast("");
+        assert_eq!(app.on_key(ch('u')), None, "{state:?}");
+        assert_eq!(
+            app.live_toast(),
+            Some("not marked unread: it is not idle after a finished turn"),
+            "{state:?}"
+        );
+    }
+    assert_eq!(
+        crate::tui::actions::unread_refused(crate::watch::state::UNSEEN_NOT_IDLE),
+        "not marked unread: it is not idle after a finished turn"
+    );
+}
+
+/// A row with no agent (a session header, a plain pane) takes no mark: `u` says so, as `ctrl-v` does there.
+/// Mutation: `mark_unread` returns quietly on a row with no agent.
+#[test]
+fn u_on_a_row_that_is_not_an_agent_says_why() {
+    let cfg = Config::default();
+    let theme = theme::resolve(&cfg.theme.name, &cfg.theme.custom).theme;
+    let mut app = App::new(&cfg, theme, String::new(), snapshot());
+    let at = (0..app.rows.rows.len())
+        .find(|&i| app.row_agent(&app.rows.rows[i].clone()).is_none())
+        .expect("the sample world has a row with no agent");
+    app.sel = at;
+    assert_eq!(app.on_key(ch('u')), None);
+    assert_eq!(
+        app.live_toast(),
+        Some(crate::tui::actions::UNREAD_NOT_AN_AGENT)
+    );
+    assert_eq!(
+        crate::tui::actions::UNREAD_NOT_AN_AGENT,
+        "only an agent row can be marked unread"
+    );
+}
+
+/// Another machine's agent: the app makes the same action with the machine's name on the pane (the screen sends
+/// it there); the popup says the row is read only, as it does for every key but go and paste image there.
+/// Mutation: `RowAction::MarkUnread` joins the verbs `row_action` lets through on a machine's row in the popup.
+#[test]
+fn u_on_another_machines_agent_is_the_apps_to_send_and_read_only_in_the_popup() {
+    use walk_across_machines::{app_over, machine};
+    let cfg = config();
+    let views = [machine("studio", true, &[(9, "idle"), (8, "done")])];
+    let mut popup = app_over(&cfg, &views);
+    cursor_to_pane(&mut popup, "studio:%9");
+    assert_eq!(popup.on_key(ch('u')), None);
+    assert_eq!(
+        popup.live_toast().map(str::to_string),
+        Some(crate::machine::words::read_only("studio"))
+    );
+    let mut app = app_over(&cfg, &views);
+    app.enter_app_mode(None, None);
+    cursor_to_pane(&mut app, "studio:%9");
+    assert_eq!(
+        app.on_key(ch('u')),
+        Some(Action::MarkUnread {
+            pane: "studio:%9".to_string()
+        })
+    );
+    cursor_to_pane(&mut app, "studio:%8");
+    assert_eq!(
+        app.on_key(ch('u')),
+        Some(Action::MarkRead {
+            pane: "studio:%8".to_string()
+        })
+    );
+}

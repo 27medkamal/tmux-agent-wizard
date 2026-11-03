@@ -43,6 +43,8 @@ pub enum Action {
     Options,
     /// Paste the image on this machine's clipboard into the cursor row's agent, on whichever machine.
     PasteImage,
+    /// Mark the cursor row's agent unread (`taw unseen`), or read when it is an unseen done (`taw seen`).
+    MarkUnread,
     Help,
     Quit,
     /// Move the cursor to the session labelled `n` (1–9). The one action with a payload:
@@ -70,6 +72,7 @@ const ACTIONS: &[(&str, Action)] = &[
     ("new_worktree", Action::NewWorktree),
     ("options", Action::Options),
     ("paste_image", Action::PasteImage),
+    ("mark_unread", Action::MarkUnread),
     ("help", Action::Help),
     ("quit", Action::Quit),
 ];
@@ -356,6 +359,7 @@ pub fn preset(p: KeysPreset) -> Keymap {
             map.bind(Char('w'), none, NewWorktree);
             map.bind(Char('o'), none, Options);
             map.bind(Char('v'), ctrl, PasteImage);
+            map.bind(Char('u'), none, MarkUnread);
             map.bind(Char('?'), none, Help);
             map.bind(Char('q'), none, Quit);
             map.bind(Esc, none, Quit);

@@ -229,6 +229,33 @@ impl App<'_> {
                 None
             }
             RowAction::PasteImage => self.paste_image(),
+            RowAction::MarkUnread => self.mark_unread(),
+        }
+    }
+
+    /// The mark-unread key on the cursor row's agent, here or on a live machine in the app (the screen sends it
+    /// there): an unseen `done` is marked read, an `idle` one marked unread (the verb says why when that agent never
+    /// finished a turn, or its turn was not looked at), and any other state says it is not idle after a finished
+    /// turn, as `taw unseen` does. A row that is not an agent's says so.
+    pub(super) fn mark_unread(&mut self) -> Option<Action> {
+        use crate::store::AgentState;
+        let agent = self.current().cloned().and_then(|row| {
+            self.row_agent(&row)
+                .map(|agent| (agent.pane_id.clone(), agent.state))
+        });
+        let Some((pane, state)) = agent else {
+            self.toast(crate::tui::actions::UNREAD_NOT_AN_AGENT);
+            return None;
+        };
+        match state {
+            Some(AgentState::Done) => Some(Action::MarkRead { pane }),
+            Some(AgentState::Idle) => Some(Action::MarkUnread { pane }),
+            _ => {
+                self.toast(crate::tui::actions::unread_refused(
+                    crate::watch::state::UNSEEN_NOT_IDLE,
+                ));
+                None
+            }
         }
     }
 

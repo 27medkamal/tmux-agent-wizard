@@ -56,6 +56,7 @@ One mnemonic key per action, no mode to enter first.
 | `w` | new worktree | branch prompt, then its own session |
 | `o` | options | the effective configuration, read-only, with its file path |
 | `ctrl-v` | paste image | the image on this machine's clipboard into the agent on the cursor row, on whichever machine it runs (see "Pasting an image") |
+| `u` | mark unread / read | on an agent you have already looked at, idle after a finished turn: puts `done` back on it, so it counts in "need you" again and `Tab` brings you back to it (what `taw unseen` does). On an unseen `done`: marks it read without going in (what `taw seen` does). Going into its pane clears it, as ever. Shared by the popup, the app and other machines, as seen is; no notification and no sound. On any other state, or an agent that never finished a turn, nothing changes and a toast says why. On a machine's row the app runs it on that machine; with an older taw there it says to update that taw |
 | `?` | help | one screen: move · go · act on the row · mouse · legend |
 | `q` / `Esc` | quit | `Esc` first leaves a filter or an overlay |
 
@@ -203,7 +204,7 @@ plain letter is text for it, and the only keys are fzf's own:
 | `Backspace`, `ctrl-u`, `ctrl-w`, `ctrl-a` / `ctrl-e`, `ctrl-b` / `ctrl-f`, `Left` `Right`, `ctrl-d`, `alt-d`, `alt-backspace`, `ctrl-y` | edit the query, as in `/`; these are fzf's own editing keys. `ctrl-d` deletes the character under the cursor, and on an empty query it quits, as in fzf (`Esc` quits whatever the query holds). `ctrl-backspace` deletes one character here, as in fzf, and `alt-b`, `alt-f` and `alt-d` go by fzf's words (letters and digits), where `/` goes by herdr's |
 
 Its hint line is the whole of it: `type filter (fzf syntax) · 4a session 4 row a ·
-↑/↓ ctrl-n/p move · Enter go · right-click menu · Esc quit`. Nothing else is bound. Paste image is an entry of an agent row's right-click menu here, not a key (a `[keys]` entry for `paste_image` binds one, and `?` then lists it). A `[keys]` entry for
+↑/↓ ctrl-n/p move · Enter go · right-click menu · Esc quit`. Nothing else is bound. Paste image is an entry of an agent row's right-click menu here, not a key (a `[keys]` entry for `paste_image` binds one, and `?` then lists it). Mark unread has no key here either: a `[keys]` entry for `mark_unread` binds one (`u` would be text for the query), and `?` then lists it. A `[keys]` entry for
 `move_down` or `move_up` puts the keys it binds in that line and in `?`, in place of
 the ones it replaces. With
 `[ui] projects_in_filter = true` its filter is a search for projects too: the directories
@@ -242,7 +243,7 @@ character's case implies shift, so `"R"` and `"shift+r"` are the same key.
 
 Action names: `next_attention`, `previous_attention`, `go`, `move_down`, `move_up`,
 `next_session`, `previous_session`, `filter`, `shallower`, `deeper`, `toggle_flat`,
-`rename`, `close`, `new_session`, `new_worktree`, `options`, `paste_image`, `help`, `quit`,
+`rename`, `close`, `new_session`, `new_worktree`, `options`, `paste_image`, `mark_unread`, `help`, `quit`,
 `select_session`.
 `select_session` takes an ordered list rather than a single key or list of
 equivalent keys: the nth key in it labels the nth session (that label is what's

@@ -2016,6 +2016,7 @@ impl<'a> App<'a> {
             KeyAction::NewWorktree => return self.row_action(RowAction::NewWorktree),
             KeyAction::Options => return self.row_action(RowAction::Options),
             KeyAction::PasteImage => return self.row_action(RowAction::PasteImage),
+            KeyAction::MarkUnread => return self.row_action(RowAction::MarkUnread),
             // A number moves the cursor to that session and does nothing else.
             KeyAction::SelectSession(n) => self.select_session(n),
         }

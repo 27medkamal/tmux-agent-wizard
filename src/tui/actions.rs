@@ -113,7 +113,25 @@ pub enum Action {
     PasteImage {
         pane: String,
     },
+    /// `u` on an agent idle after a finished turn that was looked at: `done` again, with no notification, as
+    /// `taw unseen` leaves it ([`crate::watch::mark_unseen`]). `pane` is the list's id (`studio:%16` on a machine).
+    MarkUnread {
+        pane: String,
+    },
+    /// `u` on an unseen `done`: marked read without going in, as `taw seen` marks it ([`crate::watch::mark_seen`]).
+    MarkRead {
+        pane: String,
+    },
 }
+
+/// What `u` says when it marks nothing: `why` is the reason `taw unseen` gives
+/// ([`crate::watch::state::unseen_refusal`]).
+pub fn unread_refused(why: &str) -> String {
+    format!("not marked unread: {why}")
+}
+
+/// What `u` says on a row that is not an agent's.
+pub const UNREAD_NOT_AN_AGENT: &str = "only an agent row can be marked unread";
 
 /// What running an [`Action`] means for the popup.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -196,6 +214,16 @@ pub fn exec_at(
             switch_outcome(switch_client(t, client, session), None)
         }
         Action::PasteImage { pane } => Outcome::toast(crate::image::paste_for_list(t, paths, pane)),
+        // No toast when the mark changes: the row's next draw says it.
+        Action::MarkUnread { pane } => match crate::watch::mark_unseen(t, cfg, paths, pane) {
+            Ok(None) => Outcome::quiet(),
+            Ok(Some(why)) => Outcome::toast(unread_refused(why)),
+            Err(e) => Outcome::toast(short(&e)),
+        },
+        Action::MarkRead { pane } => match crate::watch::mark_seen(t, cfg, paths, pane) {
+            Ok(()) => Outcome::quiet(),
+            Err(e) => Outcome::toast(short(&e)),
+        },
         Action::RenameAgent { pane, name } => {
             match crate::store::set_text_option(t, pane, "@agent_name", name) {
                 Ok(()) => Outcome::toast(agent_renamed_toast(name)),

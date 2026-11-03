@@ -1628,6 +1628,7 @@ fn a_fresh_lease_shows_the_toast_here_tells_the_app_and_leaves_sound_and_hook_to
         toast,
         &taw::machine::wire::Toast {
             kind: "request".into(),
+            class: String::new(),
             pane: a.n.pane_id.clone().unwrap(),
             text: notify::plain_text(&a.n),
             title: a.n.title.clone(),

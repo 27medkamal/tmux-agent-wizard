@@ -265,6 +265,8 @@ impl ConnEvent {
 }
 
 /// What the reader of a feed's output found.
+// One item is handled at a time, as a `Down` is (see there).
+#[allow(clippy::large_enum_variant)]
 enum Item {
     Down(Down),
     /// Something taw does not read: not JSON, too long, a first line that is not a hello, too many panes.

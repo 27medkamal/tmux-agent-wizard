@@ -288,7 +288,7 @@ fn forwarded(word: &str, toast: &Toast) -> Forwarded {
         machine: word.to_string(),
         agent: toast.agent.clone(),
         location: toast.location.clone(),
-        class: class_of(&toast.kind),
+        class: class_of(toast.kind_word()),
         title: toast.title.clone(),
         body: toast.body.clone(),
         dropped: false,
@@ -330,7 +330,7 @@ fn top_line(word: &str, toast: &Toast) -> String {
 /// The notification the sound and the push are told of. The pane is the toast's own (that machine's, or this
 /// Mac's), never looked up as a pane of another machine.
 fn notification_of(toast: &Toast) -> Notification {
-    let class = class_of(&toast.kind);
+    let class = class_of(toast.kind_word());
     Notification {
         class,
         title: toast.title.clone(),
@@ -820,6 +820,7 @@ mod tests {
     fn toast_of(agent: &str, body: &str) -> Toast {
         Toast {
             kind: "request".into(),
+            class: String::new(),
             pane: "%31".into(),
             text: format!("{agent} blocked \u{b7} garden:1 \u{b7} {body}"),
             title: format!("{agent} blocked \u{b7} garden:1"),
@@ -1965,6 +1966,83 @@ mod tests {
 
         far.wait("the ssh never ran", |far| far.pid().is_some());
         far.wait("the ssh was not ended at its bound", |far| !far.alive());
+    }
+
+    /// Finding 3 of the error toast's review: an error toast line read by a taw from before the error toast
+    /// (its reading of a toast line, copied from 0.1.5: the fields it knows and its `class_of`) is a request,
+    /// drawn in the attention colour, never a done; read here it is an error, by both readers of a machine's
+    /// toast (the sound's and push's, and the forward's). A line without `class` (an older taw's, or this
+    /// one's for request and done, which leave it out) reads as before. Mutations: `kind_fields` putting the
+    /// word in `kind` (the older reader sees a done), `kind_word` reading `kind` alone (an error reads as a
+    /// request here).
+    #[test]
+    fn an_error_toast_line_is_a_request_to_an_older_taw_and_an_error_to_this_one() {
+        #[derive(serde::Deserialize)]
+        #[serde(default)]
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct OlderToast {
+            kind: String,
+            pane: String,
+            text: String,
+            title: String,
+            body: String,
+            agent: String,
+            agent_kind: String,
+            location: String,
+            lease: bool,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "type", rename_all = "lowercase")]
+        enum OlderDown {
+            Toast(OlderToast),
+        }
+        fn older_class_of(kind: &str) -> Class {
+            if kind == "request" {
+                Class::Request
+            } else {
+                Class::Done
+            }
+        }
+        let older = |line: &str| match serde_json::from_str::<OlderDown>(line) {
+            Ok(OlderDown::Toast(toast)) => older_class_of(&toast.kind),
+            Err(err) => panic!("the older taw cannot read {line}: {err}"),
+        };
+        let newer = |line: &str| match crate::machine::wire::parse_down(line) {
+            Ok(Down::Toast(toast)) => {
+                let class = notification_of(&toast).class;
+                assert_eq!(forwarded("studio", &toast).class, class, "{line}");
+                class
+            }
+            other => panic!("not a toast: {line}: {other:?}"),
+        };
+        let line_of = |class: Class| {
+            let (kind, word) = crate::machine::wire::kind_fields(notify::kind_word(class));
+            crate::machine::wire::render(&Down::Toast(Toast {
+                kind,
+                class: word,
+                ..toast_of("claude", "x")
+            }))
+        };
+
+        let error = line_of(Class::Error);
+        assert_eq!(older(&error), Class::Request, "{error}");
+        assert_eq!(newer(&error), Class::Error, "{error}");
+
+        for class in [Class::Request, Class::Done] {
+            let line = line_of(class);
+            assert!(!line.contains("\"class\""), "written as before: {line}");
+            assert_eq!(older(&line), class, "{line}");
+            assert_eq!(newer(&line), class, "{line}");
+        }
+        for (kind, class) in [
+            ("request", Class::Request),
+            ("done", Class::Done),
+            ("error", Class::Error),
+        ] {
+            let line = format!(r#"{{"type":"toast","kind":"{kind}","pane":"%31","title":"t"}}"#);
+            assert_eq!(newer(&line), class, "a line without class: {line}");
+        }
     }
 
     /// What a taw of 0.1.5 says on standard error, and the status it ends with, when it refuses `argv`: the

@@ -591,8 +591,12 @@ fn hand_to_the_app(t: &Tmux, paths: &Paths, n: &Notification) {
         },
         None => (n.agent.label.clone(), String::new()),
     };
+    // An error travels as a request with its own kind beside it: an older taw that reads the line draws it
+    // in the attention colour, never as a done.
+    let (kind, class) = crate::machine::wire::kind_fields(kind_word(n.class));
     let toast = crate::machine::wire::Toast {
-        kind: kind_word(n.class).to_string(),
+        kind,
+        class,
         pane: n.pane_id.clone().unwrap_or_default(),
         text: plain_text(n),
         title: n.title.clone(),

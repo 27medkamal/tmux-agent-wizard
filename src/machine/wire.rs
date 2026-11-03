@@ -22,6 +22,8 @@ use crate::tui::data::{AgentRow, PaneRow, SpaceRow};
 pub const PROTOCOL: u32 = 1;
 
 /// A line the feed sends to the app.
+// A line is read, handled and dropped one at a time, so the toast's size beside a ping costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Down {
@@ -74,7 +76,14 @@ pub struct State {
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Toast {
+    /// The kind every taw reads: `request` or `done`, and `request` for a kind only a newer taw knows
+    /// (see [`kind_fields`]).
     pub kind: String,
+    /// The toast's own kind when `kind` carries `request` in its place (`error`); empty, and left out of the
+    /// line, when `kind` is the toast's own. A newer reader takes it over `kind` ([`Toast::kind_word`]); an
+    /// older one never reads it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub class: String,
     /// The pane it is about, as that machine knows it (`%31`).
     pub pane: String,
     /// The line the watcher's own toast shows.
@@ -86,6 +95,33 @@ pub struct Toast {
     pub location: String,
     /// Whether the app that holds the lease is the one that speaks it: the machine saw a fresh lease.
     pub lease: bool,
+}
+
+/// The kinds of toast every taw that reads toast lines knows. A taw from before the error toast (0.1.5 and
+/// older) reads any other kind as a done, drawn in green as a finish.
+const KINDS_EVERY_TAW_KNOWS: [&str; 2] = ["request", "done"];
+
+/// The `kind` and `class` fields of a toast line of kind `word`: a kind every taw knows goes in `kind` alone;
+/// any other (`error`) goes in `class`, with `request` in `kind`, which an older taw draws in the attention
+/// colour and never as a done.
+pub fn kind_fields(word: &str) -> (String, String) {
+    if KINDS_EVERY_TAW_KNOWS.contains(&word) {
+        (word.to_string(), String::new())
+    } else {
+        ("request".to_string(), word.to_string())
+    }
+}
+
+impl Toast {
+    /// The toast's own kind: `class` when the line has it, else `kind` (a line of an older taw, or of a kind
+    /// every taw knows).
+    pub fn kind_word(&self) -> &str {
+        if self.class.is_empty() {
+            &self.kind
+        } else {
+            &self.class
+        }
+    }
 }
 
 /// An attach that ended on the machine: whoever was attached there has gone.
@@ -402,6 +438,7 @@ impl Down {
             }),
             Down::Toast(toast) => Down::Toast(Toast {
                 kind: clean_text(&toast.kind),
+                class: clean_text(&toast.class),
                 pane: clean_text(&toast.pane),
                 text: clean_text(&toast.text),
                 title: clean_text(&toast.title),
@@ -655,6 +692,7 @@ mod tests {
             }),
             Down::Toast(Toast {
                 kind: "blocked".into(),
+                class: String::new(),
                 pane: "%7".into(),
                 text: "garden needs you".into(),
                 title: "t".into(),
@@ -907,6 +945,7 @@ mod tests {
     fn a_toast_comes_out_of_cleaned_without_control_characters() {
         let toast = Toast {
             kind: DIRTY.into(),
+            class: DIRTY.into(),
             pane: DIRTY.into(),
             text: DIRTY.into(),
             title: format!("{DIRTY} title"),
@@ -921,6 +960,7 @@ mod tests {
                 assert_eq!(toast.title, "abcdef title");
                 assert_eq!(toast.body, "body abcdef");
                 assert_eq!(toast.text, "abcdef");
+                assert_eq!(toast.class, "abcdef");
                 assert!(toast.lease);
             }
             other => panic!("{other:?}"),

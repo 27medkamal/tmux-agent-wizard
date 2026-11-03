@@ -439,7 +439,7 @@ fn save_for_server_syncing(
 
 /// Has the folder's entries (a new name made by a rename) reach the disk.
 fn sync_folder(dir: &std::path::Path) -> std::io::Result<()> {
-    forgive_unsupported_sync(std::fs::File::open(dir).and_then(|dir| dir.sync_all()), dir)
+    std::fs::File::open(dir).and_then(|dir_file| sync_file(&dir_file, dir))
 }
 
 /// Creates `path`, writes `bytes` and has them reach the disk before it returns.
@@ -447,30 +447,60 @@ fn write_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
-    forgive_unsupported_sync(file.sync_all(), path)
+    sync_file(&file, path)
 }
 
-/// A sync that the file system does not do at all (`ENOTSUP`, or `EINVAL` where the sync is
-/// refused for that kind of file or volume: some network and exFAT mounts) is told in the log
-/// and counts as done: with `sync_all` on macOS asking for a full flush, a state folder on such
-/// a volume would otherwise fail every save that has always worked. Any other error stands.
-fn forgive_unsupported_sync(
-    result: std::io::Result<()>,
+/// Has `file` reach the disk: the full sync of `sync_all` first (on macOS `F_FULLFSYNC`, which
+/// some volumes refuse), then the plain `fsync` of the same descriptor, as SQLite and Go do.
+fn sync_file(file: &std::fs::File, path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    settle_sync(
+        file.sync_all(),
+        || {
+            // SAFETY: the descriptor belongs to `file`, which is open for this whole call.
+            if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        },
+        path,
+    )
+}
+
+/// Does this error say the volume does not do that kind of sync at all? Raw errno values are
+/// matched, not `ErrorKind`: std maps `EOPNOTSUPP` to `Unsupported` but leaves `ENOTSUP` (a
+/// different number on macOS) and `ENOTTY` as `Uncategorized`.
+fn sync_not_done_here(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOTTY)
+    )
+}
+
+/// Decides what a sync's outcome means. `full` is what the full sync said; when it says the
+/// volume does not do it, `plain` (an ordinary `fsync`) is tried, and if that works the file
+/// is synced. Only when the plain one also says the volume does not sync (`ENOTSUP`,
+/// `EOPNOTSUPP`, `EINVAL`, `ENOTTY`: some network and exFAT mounts) is it told in the log and
+/// counted as done, so a state folder on such a volume does not fail every save that has
+/// always worked. Any other error stands, from either call: an `EIO` is never retried, since a
+/// second `fsync` after a failed one can say yes to data that was lost.
+fn settle_sync(
+    full: std::io::Result<()>,
+    plain: impl FnOnce() -> std::io::Result<()>,
     path: &std::path::Path,
 ) -> std::io::Result<()> {
-    match result {
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
-            ) =>
-        {
-            log::warn!(
-                "{} cannot be synced to the disk here: {err}",
-                path.display()
-            );
-            Ok(())
-        }
+    match full {
+        Err(err) if sync_not_done_here(&err) => match plain() {
+            Err(err) if sync_not_done_here(&err) => {
+                log::warn!(
+                    "{} cannot be synced to the disk here: {err}",
+                    path.display()
+                );
+                Ok(())
+            }
+            other => other,
+        },
         other => other,
     }
 }
@@ -1528,22 +1558,60 @@ mod tests {
         assert_eq!(copies_of(&paths, "default").len(), 1);
     }
 
-    /// A sync the file system does not do is forgiven, and any other error from one stands.
+    /// What a sync's outcome means: the plain `fsync` stands in for a full sync a volume refuses,
+    /// a sync the volume does not do at all is forgiven, and any other error stands. The errors
+    /// are built from raw errno values, as the system gives them: on macOS `ENOTSUP` and `ENOTTY`
+    /// are not an `ErrorKind` that names them.
     #[test]
-    fn a_sync_the_file_system_does_not_do_is_forgiven_and_other_errors_stand() {
-        use std::io::{Error, ErrorKind};
+    fn a_sync_the_volume_does_not_do_is_forgiven_and_other_errors_stand() {
+        use std::io::Error;
         let at = std::path::Path::new("/x");
-        for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
-            assert!(forgive_unsupported_sync(Err(Error::from(kind)), at).is_ok());
-        }
-        assert!(forgive_unsupported_sync(Ok(()), at).is_ok());
-        for kind in [ErrorKind::Other, ErrorKind::StorageFull] {
-            assert_eq!(
-                forgive_unsupported_sync(Err(Error::from(kind)), at)
-                    .unwrap_err()
-                    .kind(),
-                kind
+        let refused = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOTTY];
+        for errno in refused {
+            let result = settle_sync(
+                Err(Error::from_raw_os_error(errno)),
+                || Err(Error::from_raw_os_error(errno)),
+                at,
             );
+            assert!(result.is_ok(), "errno {errno} on both syncs is forgiven");
+        }
+        assert!(settle_sync(Ok(()), || panic!("not asked"), at).is_ok());
+        // An error that is not one of those stands, from the full sync (the plain one is not
+        // tried) and from the plain one.
+        let err = settle_sync(
+            Err(Error::from_raw_os_error(libc::EIO)),
+            || panic!("an EIO is not retried"),
+            at,
+        )
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        let err = settle_sync(
+            Err(Error::from_raw_os_error(libc::ENOTSUP)),
+            || Err(Error::from_raw_os_error(libc::EIO)),
+            at,
+        )
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EIO));
+    }
+
+    /// A full sync the volume refuses falls back to the plain one, and that working counts as synced.
+    #[test]
+    fn a_refused_full_sync_falls_back_to_the_plain_one() {
+        use std::cell::Cell;
+        use std::io::Error;
+        let at = std::path::Path::new("/x");
+        for errno in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOTTY] {
+            let asked = Cell::new(false);
+            let result = settle_sync(
+                Err(Error::from_raw_os_error(errno)),
+                || {
+                    asked.set(true);
+                    Ok(())
+                },
+                at,
+            );
+            assert!(result.is_ok());
+            assert!(asked.get(), "errno {errno}: the plain sync was asked for");
         }
     }
 

@@ -326,6 +326,51 @@ fn a_prompt_that_turns_the_agent_blocked_returns_blocked_at_once() {
     );
 }
 
+/// An agent recorded `blocked` is waiting on its user, and a prompt would be typed into its dialog and
+/// may answer it: the verb refuses with `agent_blocked` and types nothing (the pane's screen is as it was
+/// and the fake reads no line), and with `--force` the text lands, as the first line the fake reads,
+/// which a refused text typed before it would have been.
+#[test]
+fn a_prompt_to_a_blocked_agent_is_refused_and_force_types_it() {
+    let f = Fixture::start();
+    let got = f.dir.path().join("got");
+    let pane = f.agent(&format!(
+        "report blocked\nmark ready\nread line\nprintf '%s' \"$line\" > '{}'\nsleep 600",
+        got.display()
+    ));
+    let before = f.server.capture(&pane);
+
+    let (code, envelope) = f
+        .server
+        .taw(&["agent", "prompt", &pane, "refused-text", "--wait"]);
+
+    assert_eq!(code, 1, "{envelope}");
+    let (error_code, message) = error_of(&envelope);
+    assert_eq!(error_code, "agent_blocked", "{envelope}");
+    assert!(message.contains("--force"), "{message}");
+    assert_eq!(
+        f.server.capture(&pane),
+        before,
+        "the refused prompt changed the pane"
+    );
+
+    let (code, envelope) = f
+        .server
+        .taw(&["agent", "prompt", &pane, "forced-text", "--force"]);
+
+    assert_eq!(code, 0, "{envelope}");
+    assert!(
+        wait_for(|| got.exists(), SETTLE),
+        "the forced text never reached the fake:\n{}",
+        f.server.capture(&pane)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&got).unwrap(),
+        "forced-text",
+        "the first line the fake read was not the forced text"
+    );
+}
+
 #[test]
 fn an_agent_that_is_working_when_the_prompt_is_sent_is_waited_for_to_the_end_of_its_turn() {
     let f = Fixture::start();
@@ -346,7 +391,7 @@ fn an_agent_that_is_working_when_the_prompt_is_sent_is_waited_for_to_the_end_of_
 
 #[test]
 fn a_blocked_state_the_agent_was_already_in_is_not_the_activity_the_prompt_caused() {
-    // taw sends the text to a blocked agent (answering a dialog is often what the caller wants), and
+    // A forced prompt is sent to a blocked agent (answering a dialog is often what the caller wants), and
     // the `blocked` that was there before the prompt says nothing of what the prompt did.
     let f = Fixture::start();
     let pane = f.agent(
@@ -354,7 +399,7 @@ fn a_blocked_state_the_agent_was_already_in_is_not_the_activity_the_prompt_cause
          mark ended\nreport idle\nsleep 600",
     );
 
-    let (code, envelope, _) = f.prompt(&pane, &[]);
+    let (code, envelope, _) = f.prompt(&pane, &["--force"]);
 
     assert_eq!(code, 0, "{envelope}");
     assert_eq!(status_of(&envelope), "idle", "{envelope}");
@@ -471,7 +516,7 @@ fn a_report_of_the_state_the_agent_was_already_in_is_not_activity() {
     let pane =
         f.agent("report blocked\nmark ready\nread line\nmark read\nreport blocked\nsleep 600");
 
-    let (code, envelope, took) = f.prompt(&pane, &[]);
+    let (code, envelope, took) = f.prompt(&pane, &["--force"]);
 
     assert_eq!(code, 1, "{envelope}");
     assert_eq!(error_of(&envelope).0, "agent_prompt_stalled", "{envelope}");
@@ -491,7 +536,7 @@ fn a_report_that_changes_the_state_to_blocked_is_activity() {
         "report blocked\nmark ready\nread line\nreport idle\nreport blocked\nmark again\nsleep 600",
     );
 
-    let (code, envelope, took) = f.prompt(&pane, &[]);
+    let (code, envelope, took) = f.prompt(&pane, &["--force"]);
 
     assert_eq!(code, 0, "{envelope}");
     assert_eq!(status_of(&envelope), "blocked", "{envelope}");

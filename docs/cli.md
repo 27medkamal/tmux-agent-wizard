@@ -195,6 +195,15 @@ guard asks that too, so a pane you put in copy mode between the check and the se
 same way, and a prompt whose text had gone before the pane went into the mode says the prompt may be
 left on the agent's line.
 
+`taw agent prompt` does not type into an agent that is `blocked`: taw's record of the agent says it
+is waiting on its user (a permission or a question), and the text would go into its dialog and may
+answer it. The verb types nothing and fails with the error code `agent_blocked` ("agent rev is blocked,
+waiting on its user; typing would answer its dialog (add --force to type anyway)"), which is herdr's
+code for it. `--force` types anyway, and presses Enter, as the verb does for every other state
+(`working`, `done`, `idle`, `unknown`, or no state at all), none of which is refused. The state is the
+one taw last recorded for the pane, read in the look that every refusal before typing makes, so the
+guard asks tmux for nothing more. `agent send-keys` is not guarded. On a machine whose taw is older than this one, `agent prompt --force` is refused as an unknown argument (on stderr, status 2), and `agent prompt` without it types at a blocked agent as it always did, since only the far taw makes the check.
+
 `taw watch status` lists every pane with whether it is piped and whether its watcher is
 alive, and marks each live watcher whose `taw` is not the one installed (`binary`, with
 `binary_note` for an old one, the count of those `--restart` would start in `old` and the

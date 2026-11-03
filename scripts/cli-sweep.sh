@@ -185,7 +185,7 @@ codes = {
     "agent_explain_file_read_failed",
     "hook_refused", "shell_not_ready", "agent_not_started",
     "agent_prompt_stalled", "agent_not_running", "agent_not_found",
-    "agent_not_ready", "invalid_resume_argv", "resume_not_accepted",
+    "agent_not_ready", "agent_blocked", "invalid_resume_argv", "resume_not_accepted",
     "machine_unreachable", "internal",
 }
 code = v["error"].get("code")

@@ -35,6 +35,7 @@ pub const CODES: &[&str] = &[
     "agent_not_running",
     "agent_not_found",
     "agent_not_ready",
+    "agent_blocked",
     "invalid_resume_argv",
     "resume_not_accepted",
     "machine_unreachable",
@@ -153,6 +154,14 @@ impl CliError {
     /// code, which it answers before it sends anything. The other agent verbs say `not_found` for it.
     pub fn agent_not_found(message: impl Into<String>) -> anyhow::Error {
         Self::boxed("agent_not_found", message)
+    }
+
+    // Follows herdr's code string for a prompt to a blocked agent (`agent_blocked`, `hc send` and
+    // `agent prompt`); the message is taw's own.
+    /// `agent prompt` was given an agent recorded as `blocked` and no `--force`: the agent is waiting on
+    /// its user, and the text would be typed into its dialog and may answer it. Nothing is typed.
+    pub fn agent_blocked(message: impl Into<String>) -> anyhow::Error {
+        Self::boxed("agent_blocked", message)
     }
 
     // Follows herdr's src/app/api/agents.rs (`agent_not_ready`, and `queue_agent_prompt` and
@@ -381,6 +390,7 @@ mod tests {
             (CliError::shell_not_ready("x"), "shell_not_ready"),
             (CliError::agent_not_started("x"), "agent_not_started"),
             (CliError::agent_prompt_stalled("x"), "agent_prompt_stalled"),
+            (CliError::agent_blocked("x"), "agent_blocked"),
             (CliError::invalid_resume_argv("x"), "invalid_resume_argv"),
             (CliError::resume_not_accepted("x"), "resume_not_accepted"),
         ] {

@@ -84,6 +84,9 @@ pub enum Cmd {
         /// Fail after this many milliseconds
         #[arg(long, value_name = "MS")]
         timeout: Option<u64>,
+        /// Type even if the agent is blocked (it may answer its dialog)
+        #[arg(long)]
+        force: bool,
     },
     /// Rename an agent
     Rename {
@@ -229,7 +232,11 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
             wait,
             until,
             timeout,
-        } => ("prompt", prompt(ctx, &target, &text, wait, &until, timeout)),
+            force,
+        } => (
+            "prompt",
+            prompt(ctx, &target, &text, wait, &until, timeout, force),
+        ),
         Cmd::Rename {
             target,
             name,
@@ -450,9 +457,9 @@ struct Seen {
 /// A stamp that has gone, with the agent that wrote it, is not a turn that began.
 ///
 /// What was there before the prompt is not the prompt's doing: the `blocked` an agent was in when
-/// the text was sent to it (taw sends it, as answering a dialog is often what the caller wants), an
-/// `idle` or a `done` it was at rest in, and the `done` that `taw seen` turns back into `idle` are
-/// none of them activity, and neither is anything else that is not working or blocked.
+/// the text was sent to it (sent only with `--force`), an `idle` or a `done` it was at rest in, and
+/// the `done` that `taw seen` turns back into `idle` are none of them activity, and neither is
+/// anything else that is not working or blocked.
 fn activity_since(before: &Seen, now: &Seen) -> bool {
     let at_work = now.state == Some(AgentState::Working);
     let blocked_anew = now.state == Some(AgentState::Blocked)
@@ -626,10 +633,24 @@ fn stalled_message(target: &str, state: Option<AgentState>) -> String {
     )
 }
 
+/// `agent prompt` does not type at an agent that taw has recorded as `blocked` unless `force`: the agent
+/// is waiting on its user, and the text would go into its dialog and may answer it. The state is the one
+/// [`typing_target`]'s look read, so nothing more is asked of tmux.
+fn refuse_a_blocked_agent(first: &Look, target: &str, force: bool) -> anyhow::Result<()> {
+    if force || first.record.state != Some(AgentState::Blocked) {
+        return Ok(());
+    }
+    Err(CliError::agent_blocked(format!(
+        "agent {target} is blocked, waiting on its user; typing would answer its dialog \
+         (add --force to type anyway)"
+    )))
+}
+
 /// Follows herdr's src/api/wait.rs (`prompt_agent`). Differences: taw polls
 /// tmux where herdr watches an event stream, so a turn that began and ended between two looks is
-/// told by the turn stamp of an agent that reports for itself, and the text is sent to an agent that
-/// is blocked, where herdr refuses it with `agent_blocked` (see PARITY, "Known divergences").
+/// told by the turn stamp of an agent that reports for itself, and a blocked agent is refused with
+/// `agent_blocked` unless `--force`, where herdr's refusal has no way past it (see PARITY, "Known
+/// divergences").
 ///
 /// herdr: send the text, then Enter. With `--wait`, the agent must then be seen working or blocked
 /// within [`PROMPT_GATE_MS`], or the verb fails with `agent_prompt_stalled` (`timeout` when
@@ -644,10 +665,12 @@ fn prompt(
     wait: bool,
     until: &[StatusArg],
     timeout: Option<u64>,
+    force: bool,
 ) -> anyhow::Result<Value> {
     let began = std::time::Instant::now();
     let left = || timeout.map(|total| remaining_budget(total, began.elapsed()));
     let (pane, first) = typing_target(&ctx.tmux, target, Typing::Prompt)?;
+    refuse_a_blocked_agent(&first, target, force)?;
     let before = first.seen.clone();
     let mut waiting = Waiting::new(target, pane, &first);
     // Sent only while the command in front of the pane is still the one the check saw, and the pane
@@ -2816,6 +2839,151 @@ mod tests {
                 "agent rev is not an active named agent".to_string()
             )
         );
+    }
+
+    /// A look at a pane whose agent is recorded in `state`.
+    fn a_look_in(state: Option<AgentState>) -> Look {
+        let mut look = a_look(Some("claude"));
+        look.record.state = state;
+        look.seen.state = state;
+        look
+    }
+
+    #[test]
+    fn a_prompt_to_a_blocked_agent_is_refused_with_agent_blocked_and_says_what_to_do() {
+        let err = refuse_a_blocked_agent(&a_look_in(Some(AgentState::Blocked)), "rev", false)
+            .expect_err("a blocked agent is not typed at");
+        assert_eq!(code_for(&err), "agent_blocked");
+        assert_eq!(
+            err.to_string(),
+            "agent rev is blocked, waiting on its user; typing would answer its dialog (add --force to type anyway)"
+        );
+        // A refusal is a runtime error: exit 1, with the envelope on stdout.
+        let envelope =
+            crate::cli::envelope::failure("cli:agent:prompt", code_for(&err), &err.to_string());
+        assert_eq!(envelope["error"]["code"], "agent_blocked");
+    }
+
+    #[test]
+    fn force_types_at_a_blocked_agent_and_every_other_state_types_without_it() {
+        assert!(refuse_a_blocked_agent(&a_look_in(Some(AgentState::Blocked)), "rev", true).is_ok());
+        for state in [
+            Some(AgentState::Working),
+            Some(AgentState::Done),
+            Some(AgentState::Idle),
+            Some(AgentState::Unknown),
+            None,
+        ] {
+            assert!(
+                refuse_a_blocked_agent(&a_look_in(state), "rev", false).is_ok(),
+                "{state:?} is typed at"
+            );
+        }
+    }
+
+    /// The stand-in tmux of `stub_tmux` with pane `%5` holding a claude agent recorded in `state`: the
+    /// look `typing_target` makes of it is answered with that record, the command `claude` in front
+    /// and a pane that takes input. Its log is what the tests read.
+    fn a_tmux_with_a_claude_agent_in(
+        dir: &std::path::Path,
+        state: &str,
+    ) -> (crate::cli::Ctx, std::path::PathBuf) {
+        use crate::cli::test_support::{Stub, stub_ctx, stub_tmux};
+        let (tmux, log) = stub_tmux(
+            dir,
+            &Stub {
+                pane: true,
+                ..Stub::default()
+            },
+        );
+        let mut columns = vec!["%5".to_string(), "claude".to_string(), state.to_string()];
+        columns.resize(1 + store::OPTION_FORMATS.len(), String::new());
+        // The turn stamp, the agent's pid and the record of its leaving are empty; then the pane's pid,
+        // the command in front, and the pane's mode, mode name and input switch.
+        columns.extend(
+            ["", "", "", "1", "claude", "0", "", "0"]
+                .iter()
+                .map(|column| column.to_string()),
+        );
+        let catch_all = "*'#{'*) ;;";
+        let answer = format!(
+            "*pane_input_off*) printf '%s\\n' '{}' ;;\n  {catch_all}",
+            columns.join("\t")
+        );
+        let script = std::fs::read_to_string(&tmux.bin).unwrap();
+        assert!(
+            script.contains(catch_all),
+            "the stand-in has no catch-all read to put the look before"
+        );
+        std::fs::write(&tmux.bin, script.replacen(catch_all, &answer, 1)).unwrap();
+        (stub_ctx(tmux), log)
+    }
+
+    /// Where the one look of `typing_target` stands in a run's whole call log: the position of the
+    /// first call that asks for `pane_input_off`. A run makes exactly one such look, so a second one
+    /// (before a refusal, say) panics here instead of going unseen, and a run that never looked
+    /// panics too.
+    fn the_look_in(all: &[Vec<String>]) -> usize {
+        let is_a_look = |argv: &Vec<String>| {
+            argv[0] == "display-message"
+                && argv
+                    .last()
+                    .is_some_and(|format| format.contains("pane_input_off"))
+        };
+        let looks = all.iter().filter(|argv| is_a_look(argv)).count();
+        assert_eq!(looks, 1, "one look is made per run: {all:?}");
+        all.iter().position(is_a_look).unwrap()
+    }
+
+    /// The order in `prompt`: a blocked agent is refused after the one look and before anything is
+    /// sent, so tmux is asked for no paste, no keys and no Enter; with `--force`, and for an agent in
+    /// any other state, the same two sends are made as before the guard, with no call added.
+    #[test]
+    fn a_refused_prompt_makes_no_tmux_call_after_the_look_and_force_makes_the_calls_it_made_before()
+    {
+        // The forced run is the yardstick: everything it asked of tmux up to and including the one
+        // look, then the typing.
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, log) = a_tmux_with_a_claude_agent_in(tmp.path(), "blocked");
+        prompt(&ctx, "%5", "hello", false, &[], None, true)
+            .expect("--force sends to a blocked agent");
+        let forced_all = crate::cli::test_support::calls(&log);
+        let look = the_look_in(&forced_all);
+        let before_typing = &forced_all[..=look];
+        let forced = &forced_all[look + 1..];
+        let verbs: Vec<&str> = forced.iter().map(|argv| argv[0].as_str()).collect();
+        assert_eq!(verbs, ["if-shell", "if-shell"], "{forced:?}");
+        assert!(
+            forced[0]
+                .iter()
+                .any(|word| word == r#"send-keys -l -t "%5" -- "hello""#),
+            "{forced:?}"
+        );
+        assert!(
+            forced[1]
+                .iter()
+                .any(|word| word == r#"send-keys -t "%5" Enter"#),
+            "{forced:?}"
+        );
+
+        // A blocked agent without --force: the whole log is the forced run's up to the typing (one
+        // look, no call before it that the forced run did not make, none after it), and the verb ends
+        // in the refusal.
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, log) = a_tmux_with_a_claude_agent_in(tmp.path(), "blocked");
+        let err = prompt(&ctx, "%5", "hello", false, &[], None, false)
+            .expect_err("a blocked agent is refused");
+        assert_eq!(code_for(&err), "agent_blocked");
+        let refused_all = crate::cli::test_support::calls(&log);
+        the_look_in(&refused_all);
+        assert_eq!(refused_all, before_typing);
+
+        // Without --force an agent that is not blocked gets the same calls: the guard asks tmux for
+        // nothing.
+        let tmp = tempfile::tempdir().unwrap();
+        let (ctx, log) = a_tmux_with_a_claude_agent_in(tmp.path(), "idle");
+        prompt(&ctx, "%5", "hello", false, &[], None, false).expect("an idle agent is prompted");
+        assert_eq!(crate::cli::test_support::calls(&log), forced_all);
     }
 
     #[test]

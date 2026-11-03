@@ -121,6 +121,7 @@ The phone is `[hooks]` and ntfy, as in "Notifications on your phone", and it fol
 
 - Five verbs belong to this machine and are refused on stderr, status 2, with no envelope: `ui` (the popup is that machine's own; use `taw app`), `app`, `machine`, `agent attach` (use `taw app --go studio:<target>`), and `open` without `--json`.
 - A forwarded verb waits as long as the far command runs, as a local one does: there is no time limit, and `Ctrl-C` ends it, so `agent wait` and `agent prompt --wait` can run long.
+- On a machine whose taw is older than this one, `agent prompt --force` is refused as an unknown argument (on stderr, status 2), and `agent prompt` without it types at a blocked agent as it always did, since only the far taw makes the check.
 - `machine_unreachable` is the error code when taw could not get an answer: ssh could not log in or run, no taw is there, or the far taw ended by a signal (ssh reports 255 for that, so the message may be ssh's own last line, or `ssh exited 255 without saying why`). Nothing is retried.
 - The far command line is quoted for a POSIX shell and run as `sh -c '<line>' taw <args>`. A login shell that is not sh-like (fish, csh) reads that the same except for an argument that holds a backslash, which it changes: give the machine an sh-like login shell if a `taw --machine` text holds backslashes.
 

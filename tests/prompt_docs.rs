@@ -245,6 +245,97 @@ fn worktree_dirty_is_named_in_the_skill_and_the_sweep() {
     assert!(read("scripts/cli-sweep.sh").contains("\"worktree_dirty\""));
 }
 
+/// `agent prompt` does not type at an agent recorded as blocked unless `--force`: SKILL.md, the CLI
+/// page, COMPAT's row and PARITY's row each say the code, the reason and the flag, and the pages a
+/// user of a far machine reads say what an older far taw does with the flag.
+#[test]
+fn the_docs_say_agent_prompt_refuses_a_blocked_agent_unless_force() {
+    let skill = read("SKILL.md");
+    let cli = read("docs/cli.md");
+    let compat = read("docs/COMPAT.md");
+    let parity = read("docs/PARITY.md");
+    let passages = [
+        (
+            "SKILL.md",
+            between(&skill, "An agent whose recorded state is `blocked`", "\n\n"),
+        ),
+        (
+            "docs/cli.md",
+            between(
+                &cli,
+                "`taw agent prompt` does not type into an agent that is `blocked`",
+                "\n\n",
+            ),
+        ),
+        (
+            "docs/COMPAT.md",
+            between(
+                &compat,
+                "| `taw agent prompt <target> <text> [--force]`",
+                "\n|",
+            ),
+        ),
+        (
+            "docs/PARITY.md",
+            between(&parity, "| `agent prompt` to an agent in `blocked`", "\n|"),
+        ),
+    ];
+    for (place, text) in passages {
+        for needle in ["`agent_blocked`", "`--force`", "answer"] {
+            assert!(
+                text.contains(needle),
+                "{place} never says {needle:?}:\n{text}"
+            );
+        }
+    }
+    for (place, text) in [
+        ("SKILL.md", skill.as_str()),
+        ("docs/cli.md", cli.as_str()),
+        ("docs/machines.md", &read("docs/machines.md")),
+    ] {
+        assert!(
+            text.contains(
+                "older than this one, `agent prompt --force` is refused as an unknown argument"
+            ),
+            "{place} never says what a machine whose taw is older does with --force"
+        );
+    }
+}
+
+/// A page that still says taw sends a prompt to a blocked agent contradicts the refusal: COMPAT's
+/// `--wait` row said so after the guard came in. No page says it, and the `--wait` row names the code.
+#[test]
+fn no_page_says_agent_prompt_sends_the_text_to_a_blocked_agent() {
+    let compat = read("docs/COMPAT.md");
+    let row = between(
+        &compat,
+        "| `taw agent prompt <target> <text> --wait`",
+        "\n|",
+    );
+    assert!(
+        row.contains("is refused with `agent_blocked`") && row.contains("unless `--force`"),
+        "COMPAT's --wait row never says a blocked agent is refused unless --force:\n{row}"
+    );
+    for (place, text) in [
+        ("docs/COMPAT.md", compat.as_str()),
+        ("docs/PARITY.md", &read("docs/PARITY.md")),
+        ("docs/cli.md", &read("docs/cli.md")),
+        ("SKILL.md", &read("SKILL.md")),
+        ("README.md", &read("README.md")),
+    ] {
+        for old in [
+            "taw sends it",
+            "answering its dialog is often what the caller wants",
+            "answering a dialog is often what the caller wants",
+        ] {
+            assert!(
+                !text.contains(old),
+                "{place} still says {old:?}, which is not what a blocked agent gets now"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_docs_about_the_wait_use_no_dash_arrow_or_curly_quote() {
     const BANNED: [(char, &str); 7] = [

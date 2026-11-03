@@ -361,6 +361,7 @@ pub fn run_app(
         own_pane: crate::cli::common::current_pane().ok(),
         // The session the doorway's client was in is where the first attach comes from.
         last_attached: back.map(str::to_string),
+        before_attached: None,
     };
     // Said once the first frame is drawn, so that its few seconds are not spent starting up.
     let mut doubt = doubt;
@@ -551,9 +552,14 @@ struct Feed<'a> {
     /// The pane this app runs in (`$TMUX_PANE`), whose client's light or dark mode `[theme] auto_switch` follows; `None`
     /// outside tmux, where the app keeps `[theme] name`.
     own_pane: Option<String>,
-    /// The session this app last attached on this Mac (at the start, the one the doorway's client was in): the next
-    /// attach goes through it, so that its client has it as its last session and prefix + L goes back.
+    /// The session this app's client was last in on this Mac (at the start, the one the doorway's client was in): the
+    /// next attach goes through it, so that its client has it as its last session and prefix + L goes back. After an
+    /// attach it is the session of the pane the popup key sent the client back from, which is not the one attached
+    /// when the person moved in tmux.
     last_attached: Option<String>,
+    /// The session the client was in before [`Feed::last_attached`], as far as the app knows: the next attach goes
+    /// through it when its target is `last_attached` itself (a client cannot come from the session it lands on).
+    before_attached: Option<String>,
 }
 
 /// How long this Mac's walk file is left as it is when the walk has not changed: the notification key takes
@@ -1033,11 +1039,12 @@ impl Feed<'_> {
         let mut tail = files::EventTail::at_end(self.paths);
         // A new client has no last session: it is attached to the session the person came from and switched to
         // the target in the same command line, so that prefix + L goes back to it.
-        let came_from = self.last_attached.take();
-        let came_from = crate::cli::open::usable_from(came_from.as_deref(), &landed);
+        let came_from = self.came_from(&landed, &landing.target);
+        let came_from = came_from.as_deref();
         let mut command = crate::cli::open::attach_from(self.tmux, came_from, &landing.target);
         // Kept by its id: a name can be renamed, and the name given to another session.
-        self.last_attached = landed.target_id;
+        let target_id = landed.target_id;
+        self.last_attached = target_id.clone();
         let through_came_from = came_from.is_some();
         // tmux's client prints its exit line (`[detached (from session api)]`) on its standard output, which is the
         // terminal the list is drawn on again, so the line showed until the list's first frame. The client draws
@@ -1092,6 +1099,7 @@ impl Feed<'_> {
             },
         )?;
         let back_in = back_in.flatten();
+        self.left_from(back_in.as_ref(), target_id, came_from);
         if signalled() || self.record.orphaned() {
             // When the screen was not taken back (`lend_through` skipped it) it is the shell's now; when the
             // client ended by itself and the screen was taken back before the signal came, it is still the app's.
@@ -1140,6 +1148,55 @@ impl Feed<'_> {
             pane,
         );
         Ok(Step::Done)
+    }
+
+    /// The session the next attach, to `target`, goes through ([`Feed::last_attached`]), or, when that is the target
+    /// itself, the one before it ([`Feed::before_attached`]); `None` when neither is a live session other than the
+    /// target, and the attach is then a plain one. Both are taken: the attach that follows sets them again.
+    fn came_from(&mut self, landed: &crate::cli::open::Landed, target: &str) -> Option<String> {
+        let last = self.last_attached.take();
+        let before = self.before_attached.take();
+        if let Some(from) = crate::cli::open::usable_from(last.as_deref(), landed) {
+            return Some(from.to_string());
+        }
+        // The session the client was in is the target: a client that lands there came from the one before it.
+        let same = last.is_some() && landed.from_id.is_some();
+        let before = before.filter(|_| same)?;
+        let landed = crate::cli::open::landed(self.tmux, target, Some(&before));
+        crate::cli::open::usable_from(Some(&before), &landed).map(str::to_string)
+    }
+
+    /// Notes where the client of an attach to `target` (its id) was when it ended, for the next attach's
+    /// [`Feed::came_from`]. The popup key names the pane the client was on: a person who moved to another session in
+    /// tmux (the popup, a key) left from that session, and came to it from the target. With no pane named (a plain
+    /// detach) or one that is gone, the client is taken to have stayed on the target, which it came to from
+    /// `came_from`.
+    fn left_from(
+        &mut self,
+        back_in: Option<&Left>,
+        target: Option<String>,
+        came_from: Option<&str>,
+    ) {
+        let at = back_in
+            .map(|left| left.pane.as_str())
+            .filter(|pane| crate::machine::valid_tmux_id(pane) && pane.starts_with('%'))
+            .and_then(|pane| {
+                self.tmux
+                    .run(&["display-message", "-p", "-t", pane, "#{session_id}"])
+                    .ok()
+            })
+            .map(|id| id.trim().to_string())
+            .filter(|id| crate::machine::valid_session_id(id));
+        match at {
+            Some(at) if target.as_deref() != Some(at.as_str()) => {
+                self.before_attached = target;
+                self.last_attached = Some(at);
+            }
+            _ => {
+                self.before_attached = came_from.map(str::to_string);
+                self.last_attached = target;
+            }
+        }
     }
 
     /// Acts on what the attaches that just ended left to do, one hop at a time, until one leaves nothing: each
@@ -2867,6 +2924,7 @@ mod tests {
             record: Record::write(paths),
             own_pane: None,
             last_attached: None,
+            before_attached: None,
         }
     }
 

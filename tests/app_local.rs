@@ -3532,6 +3532,92 @@ fn the_second_session_the_app_goes_into_has_the_first_as_its_last_session() {
     assert_eq!(now.trim(), first, "switch-client -l goes back to the first");
 }
 
+/// A person who moved to another session in tmux and pressed the popup key left from that session, not from the one
+/// the app attached: Enter on the session the app attached goes through the one they left, so prefix + L goes back
+/// to it. The app used to go through the session it had attached, which is the target here, and the attach was a
+/// plain one: a new client with no last session, and prefix + L said "Can't find last session".
+#[test]
+fn going_back_into_the_session_the_app_attached_has_the_one_you_left_as_last_session() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    let term = terminal(120);
+    let (first, other, name) = went_in_and_moved(&mac, &term, "app --child");
+    let pid = clients_of(&mac)
+        .into_iter()
+        .find(|(_, client, _)| *client == name)
+        .map(|(pid, _, _)| pid)
+        .expect("the app's client is listed");
+    press(&term, &["F5"]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("2 sessions")
+    });
+    let keys: Vec<String> = format!("/{first}").chars().map(String::from).collect();
+    press(&term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(&term, &["Enter"]);
+    let (_, name, now, last) = new_client_sessions(&mac, pid);
+    assert_eq!(now, first, "Enter went into the session the app attached");
+    assert_eq!(
+        last, other,
+        "the client's last session is the one the popup key was pressed in"
+    );
+    mac.tmux_ok(&["switch-client", "-c", &name, "-l"]);
+    let back = mac.tmux_ok(&["display-message", "-p", "-c", &name, "#{session_name}"]);
+    assert_eq!(back.trim(), other, "switch-client -l goes back to it");
+}
+
+/// Back on the list by the popup key from the session the app went into, without moving, Enter on that session again
+/// goes through the session the client came to it from: the app used to go through the session itself, a plain attach
+/// with no last session.
+#[test]
+fn going_into_the_same_session_again_keeps_the_session_it_came_from() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    two_sessions(&mac);
+    bind_the_popup_key(&mac);
+    let term = terminal(120);
+    type_app(
+        &term,
+        &mac,
+        "app --child",
+        &mac.work_dir().join("err"),
+        &mac.work_dir().join("status"),
+    );
+    expect_terminal(&term, "the list", |screen| screen.contains("2 sessions"));
+    press(&term, &["Enter"]);
+    let (pid, name, first, _) = new_client_sessions(&mac, 0);
+    let _ = the_app(&mac);
+    mac.tmux_ok(&["detach-client", "-t", &name]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("2 sessions")
+    });
+    let other = if first == "one" { "beta" } else { "one" };
+    let keys: Vec<String> = format!("/{other}").chars().map(String::from).collect();
+    press(&term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(&term, &["Enter"]);
+    let (pid, name, second, last) = new_client_sessions(&mac, pid);
+    assert_eq!(
+        (second.as_str(), last.as_str()),
+        (other, first.as_str()),
+        "the second attach"
+    );
+    expect_terminal(&term, "the session's status line", |screen| {
+        screen.contains(&format!("[{other}]"))
+    });
+    press(&term, &["F5"]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("2 sessions")
+    });
+    press(&term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(&term, &["Enter"]);
+    let (_, name2, third, last) = new_client_sessions(&mac, pid);
+    assert_ne!(name2, "", "{name}");
+    assert_eq!(third, other, "Enter went into the same session");
+    assert_eq!(
+        last, first,
+        "the client's last session is still the one it came from"
+    );
+}
+
 /// What the plugin's seen hook is told to do on a session change, with the plugin's own script: it keeps the startup
 /// one-shots off the network and the host's notifier.
 const PLUGIN_CONFIG: &str = "\

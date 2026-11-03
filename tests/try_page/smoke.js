@@ -3,7 +3,8 @@
 // exit 0 and one summary line when every drawing is sound, exit 1 and the problems otherwise.
 // What it fails on: any exception, a row count other than 34, a row wider than the terminal,
 // `undefined` or `NaN` in a row, a glyph the script can draw that is not one cell wide by class, and a font size,
-// row height or frame height that is not a finite, sane number.
+// row height or frame height that is not a finite, sane number. Section 11 reads what a user sees in the demo data
+// (header and rail order, what `u` does on each kind of row, the help scrolled to its last line).
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -391,6 +392,96 @@ for (const persisted of [true, false]) {
   const watching = p.themeWatchers();
   if (persisted && watching !== 1) note(where, `${watching} theme observers on the parent's body after a pagehide that kept the page, wanted 1`);
   if (!persisted && watching !== 0) note(where, `${watching} theme observers still on the parent's body after the frame was removed`);
+}
+
+// 11. What a user sees, not only that the page draws: the sessions header and the status rails count the states in
+// taw's order, `u` does what taw's does on each kind of row, and the help can be scrolled to its last line. Each check
+// reads the drawn text of the demo data, so it fails when the code that draws or does it is taken out.
+{
+  const ok = (where, cond, what) => { if (!cond) note(where, what); };
+  const fresh = (where, o = {}) => { const p = loadPage(where, { embed: true, frame: true }, 160); if (!p) return null; p.text = p.text.bind(p); p.idx = sub => p.text().findIndex(r => r.includes(sub)); p.row = sub => (p.text()[p.idx(sub)] || '').slice(0, 64); p.on = sub => { const i = p.idx(sub); if (i < 0) note(where, `no row shows ${sub}`); else p.click(i); }; p.u = () => { p.flush(); p.key('u'); }; p.said = () => p.text()[p.text().length - 1]; p.chip = () => (p.text().map(r => r.match(/((?:[⏸✗✓]\d+ ?)+) need you/)).find(Boolean) || [])[1]; return p; };
+  const GONE = 'not marked unread: ';
+  const READ_ONLY = m => `${m}'s rows are acted on from the app: Enter goes there`;
+
+  // The sessions header counts need-you in taw's order, blocked then error then done: the demo has 3, 1 and 2.
+  { const where = 'the sessions header'; const p = fresh(where); if (p) {
+    ok(where, p.chip() === '⏸3 ✗1 ✓2', `the sessions header does not read blocked 3, error 1, done 2: ${p.chip()}`);
+    p.radio('rmwhere', 'popup'); p.radio('bar', 'own');
+    ok(where, p.chip() === '⏸3 ✗1 ✓2', `the popup's sessions header does not read blocked 3, error 1, done 2: ${p.chip()}`); } }
+
+  // The status rail counts blocked, error, working, done, idle, in that order: tmux's own bar in the popup, and the
+  // status line inside a session.
+  { const where = 'the status rails'; const p = fresh(where); if (p) {
+    const order = line => (line.match(/[⏸✗⏵✓○?]\d+/g) || []).map(x => x[0]).join('');
+    p.radio('rmwhere', 'popup'); p.radio('bar', 'own');
+    ok(where, order(p.text()[0]) === '⏸✗⏵✓○', `tmux's bar does not count blocked, error, working, done, idle: ${p.text()[0].trim().slice(-40)}`);
+    const q = fresh(where); q.key('Enter');
+    ok(where, order(q.text()[0]) === '\u23f8\u2717\u23f5\u2713\u25cb', `the status line inside a session does not count blocked, error, working, done, idle: ${q.text()[0].trim().slice(-40)}`); } }
+
+  // `u` on an agent looked at after a finished turn puts done back, and the header counts it.
+  { const where = 'u on an idle agent that finished a turn'; const p = fresh(where); if (p) {
+    p.radio('rmwhere', 'popup'); p.on('Review PR 42'); ok(where, p.row('Review PR 42').includes('idle'), 'the sample is not idle before u');
+    p.u();
+    ok(where, p.row('Review PR 42').includes('✓ claude') && p.row('Review PR 42').includes('done'), `the agent did not become done: ${p.row('Review PR 42').trim().slice(0, 60)}`);
+    ok(where, p.chip() === '⏸3 ✗1 ✓3', `the header did not count one more done: ${p.chip()}`);
+    // and `u` on that unseen done reads it again
+    p.u(); ok(where, p.row('Review PR 42').includes('idle') && p.chip() === '⏸3 ✗1 ✓2', `a second u did not read it: ${p.row('Review PR 42').trim().slice(0, 60)} ${p.chip()}`); } }
+
+  // `u` on a done nobody has looked at marks it read: idle, and one fewer done in the header.
+  { const where = 'u on a done that was not looked at'; const p = fresh(where); if (p) {
+    p.radio('rmwhere', 'popup'); p.on('update the snaps'); ok(where, p.row('update the snaps').includes('done'), 'the sample is not done before u');
+    p.u();
+    ok(where, p.row('update the snaps').includes('idle') && !p.row('update the snaps').includes('done'), `the done was not marked read: ${p.row('update the snaps').trim().slice(0, 60)}`);
+    ok(where, p.chip() === '⏸3 ✗1 ✓1', `the header did not count one fewer done: ${p.chip()}`); } }
+
+  // `u` on any other state says why, in taw's words, and changes nothing.
+  for (const [what, sub, why] of [['working', 'Add signup form', 'it is not idle after a finished turn'], ['blocked', 'Triage the error', 'it is not idle after a finished turn'], ['error', 'Export the audit', 'it is not idle after a finished turn'], ['idle without a turn', 'gemini     2:zsh.2', 'it has not finished a turn']]) {
+    const where = `u on a ${what} agent`; const p = fresh(where); if (!p) continue;
+    p.radio('rmwhere', 'popup'); const before = p.row(sub); p.on(sub); p.u();
+    ok(where, p.said().includes(GONE + why), `the toast is not "${GONE}${why}": ${p.said().trim()}`);
+    ok(where, p.row(sub) === before && p.chip() === '⏸3 ✗1 ✓2', 'the agent or the header changed');
+  }
+
+  // Another machine's row in the popup is read-only: u says so and changes nothing; in the app a live machine's row is acted on.
+  { const where = "u on another machine's row in the popup"; const p = fresh(where); if (p) {
+    p.radio('rmwhere', 'popup'); const before = p.row('resize the thumb');
+    p.on('resize the thumb'); p.u();
+    ok(where, p.said().includes(READ_ONLY('studio')), `the toast is not the read-only words: ${p.said().trim()}`);
+    ok(where, p.row('resize the thumb') === before, `the studio row changed: ${p.row('resize the thumb').trim().slice(0, 60)}`);
+    p.on('Water schedule'); p.u(); ok(where, p.said().includes(READ_ONLY('studio')), `the toast on a working row is not the read-only words: ${p.said().trim()}`);
+    p.radio('rmwhere', 'app'); p.on('resize the thumb'); p.u();
+    ok(where, p.row('resize the thumb').includes('idle') && !p.row('resize the thumb').includes('done'), `in the app u did not read the studio row: ${p.row('resize the thumb').trim().slice(0, 60)}`); } }
+
+  // `u` on a machine's name row: the read-only words in the popup, the not-an-agent words in the app, and the
+  // not-connected words for a machine that is away.
+  { const where = "u on a machine's name row"; const p = fresh(where); if (p) {
+    p.radio('rmwhere', 'popup'); p.on('● studio'); p.u(); ok(where, p.said().includes(READ_ONLY('studio')), `the popup's toast is not the read-only words: ${p.said().trim()}`);
+    p.on('● pi'); p.u(); ok(where, p.said().includes('pi is not connected'), `the away machine's toast is not the not-connected words: ${p.said().trim()}`);
+    p.radio('rmwhere', 'app'); p.on('● studio'); p.u(); ok(where, p.said().includes('only an agent row can be marked unread'), `the app's toast is not the not-an-agent words: ${p.said().trim()}`);
+    ok(where, !p.text().some(r => r.includes('needs a session row')), 'the page-only words are drawn'); } }
+
+  // The help scrolls as taw's does, so every line can be reached: j and k by a line, PageDown and PageUp by ten, Home
+  // to the top, the last line reachable at each width, and Esc closes it.
+  for (const cols of [160, 100, 60]) {
+    const where = `the help at ${cols} columns`; const p = fresh(where); if (!p) continue;
+    p.radio('width', String(cols));
+    const LAST = 'window 2, named zsh', FIRST = 'next / previous row', MID = 'Tab / Shift-Tab', hasLine = (sub) => p.text().some(r => r.includes(sub)), at = sub => p.idx(sub);
+    p.key('?');
+    ok(where, hasLine(FIRST) && !hasLine(LAST), 'the help does not open at its top with its end out of sight');
+    ok(where, p.text()[p.text().length - 1].includes('j/k scroll'), `the hint does not say j/k scroll: ${p.text()[p.text().length - 1].trim()}`);
+    const top = at(MID); p.key('j'); ok(where, at(MID) === top - 1, 'j does not scroll the help by one line');
+    p.key('ArrowDown'); ok(where, at(MID) === top - 2, 'Down does not scroll the help by one line');
+    p.key('k'); p.key('ArrowUp'); ok(where, at(MID) === top, 'k and Up do not scroll back');
+    // The help is only a few lines taller than the window, so ten lines is more than it can move: PageDown shows the end.
+    p.key('PageDown'); ok(where, hasLine(LAST) && !hasLine(MID), 'PageDown does not scroll the help to its end');
+    p.key('PageUp'); ok(where, at(MID) === top && !hasLine(LAST), 'PageUp does not scroll the help back to its top');
+    p.key('PageDown'); p.key('Home'); ok(where, at(MID) === top && !hasLine(LAST), 'Home does not go to the top');
+    for (let i = 0; i < 80; i++) p.key('j');
+    ok(where, hasLine(LAST), 'the last line of the help cannot be reached');
+    ok(where, p.text().some(r => r.includes('╰')), "the help's bottom border is not drawn at the end");
+    p.key('Escape'); ok(where, !hasLine('legend'), 'Esc does not close the help');
+    p.key('?'); ok(where, hasLine(FIRST), 'the help does not open at the top again'); p.key('q'); ok(where, !hasLine('legend'), 'q does not close the help');
+  }
 }
 
 if (problems.size) {

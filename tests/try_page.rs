@@ -852,7 +852,10 @@ fn node_available() -> bool {
 /// for the browser and draws it at 160, 100, 99 and 60 columns with the preview on and off, the
 /// flat list, a filter, titles off and the away machine live, then every agent screen and a
 /// short seeded fuzz. It fails on an exception, a row count other than 34, a row wider than the
-/// terminal, or `undefined` or `NaN` in the text.
+/// terminal, or `undefined` or `NaN` in the text. A last part reads what a user sees in the demo data: the sessions header and
+/// both status rails count blocked, error, then the rest in taw's order; `u` makes a looked-at idle agent done (the header
+/// counts one more), marks an unseen done read, says taw's words on any other state, on another machine's row in the popup
+/// and on a machine's name; and the help scrolls to its last line.
 ///
 /// Without node on PATH the test prints a skip line and passes. libtest shows what a passing test
 /// prints only with `--nocapture`, so in a plain `cargo test` that skip is silent. The gate

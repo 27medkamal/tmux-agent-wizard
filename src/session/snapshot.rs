@@ -394,7 +394,13 @@ pub fn save_for_server(
     // Whichever step fails, the staging file goes: a write that dies partway (a full disk)
     // leaves the part it wrote, and a rename that fails leaves all of it. Once the rename
     // has worked there is nothing of it left to remove.
-    let staged = std::fs::write(&tmp, json)
+    //
+    // The bytes reach the disk before the rename: a rename can outlive a power cut that the
+    // unflushed contents of the file do not, which leaves an empty snapshot where a whole one
+    // was. The folder is synced after the rename, so the new name is as durable as the bytes.
+    // Ported from herdr src/persist/io.rs `save_json_to_path`@6b1f9f6c5b (Apache-2.0).
+    // Modifications: none beyond the error context.
+    let staged = write_synced(&tmp, json.as_bytes())
         .with_context(|| format!("writing {}", tmp.display()))
         .and_then(|()| {
             std::fs::rename(&tmp, &path)
@@ -404,8 +410,19 @@ pub fn save_for_server(
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
+    std::fs::File::open(&paths.sessions_dir)
+        .and_then(|dir| dir.sync_all())
+        .with_context(|| format!("syncing {}", paths.sessions_dir.display()))?;
     preserve_snapshot_history(paths, name, None);
     Ok(path)
+}
+
+/// Creates `path`, writes `bytes` and has them reach the disk before it returns.
+fn write_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Where a save of `name` stages its bytes before renaming them over the snapshot: a name
@@ -1404,6 +1421,42 @@ mod tests {
 
         let loaded = load(&paths, "default").unwrap();
         assert_eq!(loaded, snap);
+    }
+
+    /// The saved file is the whole snapshot as pretty JSON and the staging file the save wrote
+    /// to first is gone: the folder holds the snapshot and no other file.
+    #[test]
+    fn a_save_leaves_the_whole_snapshot_and_no_staging_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = test_paths(tmp.path());
+        let snap = sample();
+
+        let path = save(&paths, "default", &snap).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            serde_json::to_string_pretty(&snap).unwrap()
+        );
+        let mut names: Vec<String> = std::fs::read_dir(&paths.sessions_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["default.json"]);
+
+        // A second save over the first replaces it whole and leaves nothing beside it either.
+        let mut changed = sample();
+        changed.sessions.clear();
+        save(&paths, "default", &changed).unwrap();
+        assert_eq!(load(&paths, "default").unwrap(), changed);
+        assert!(
+            std::fs::read_dir(&paths.sessions_dir)
+                .unwrap()
+                .all(|entry| entry.unwrap().path().extension().is_none_or(|e| e != "tmp")),
+            "a staging file was left"
+        );
     }
 
     #[test]

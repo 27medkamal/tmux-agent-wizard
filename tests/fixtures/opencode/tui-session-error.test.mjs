@@ -1,7 +1,7 @@
 // The TUI plugin at an error: OpenCode 1's `session.error` and OpenCode 2's `session.execution.failed`
 // are reported as `error` with the first line of the message; an output limit keeps `blocked`, and an
 // abort is not an error and is not recorded (the pane ends idle). The idle that follows an error
-// clears it, and an error that comes again is reported again.
+// keeps it until the next turn's busy, and an error that comes again is reported again.
 //
 // Run by tests/integration_opencode_plugins.rs, with $TAW_PLUGIN the installed TUI plugin and
 // $TAW_BIN_EXPECTED the taw path it was rendered with.
@@ -19,6 +19,7 @@ beforeEach(() => {
   requests.length = 0;
   control.hold = false;
   control.fail = false;
+  control.held.length = 0;
   process.env.TMUX_PANE = "%1";
 });
 
@@ -100,20 +101,56 @@ test("V1 an API error is reported as error with the first line of its message", 
   assert.deepEqual(lastReport(), ["error", "Overloaded: the provider is busy"]);
 });
 
-test("V1 an error with no message is reported with its name, and the idle after it clears it", async () => {
+test("V1 an error with no message is reported with its name, and only the next turn ends it", async () => {
   const tui = await startV1();
   tui.emit("session.error", { sessionID: "root", error: { name: "UnknownError", data: {} } });
   await until(() => lastReport()?.[0] === "error", "an error report");
   assert.deepEqual(lastReport(), ["error", "UnknownError"]);
+  requests.length = 0;
   tui.emit("session.idle", { sessionID: "root" });
-  await until(() => lastReport()?.[0] === "idle", "the idle after the error");
-  assert.equal(lastReport()[1], undefined);
+  await wait(100);
   // The same error again after a new turn is reported again.
   tui.emit("session.status", { sessionID: "root", status: { type: "busy" } });
   await until(() => lastReport()?.[0] === "working", "working again");
+  assert.deepEqual(reports(), [["working", undefined]], "the idle after the error was reported");
   tui.emit("session.error", { sessionID: "root", error: { name: "UnknownError", data: {} } });
   await until(() => lastReport()?.[0] === "error", "the second error report");
   assert.deepEqual(lastReport(), ["error", "UnknownError"]);
+});
+
+// Both emitted in one dispatch: the queued report reads the state only when it runs, after the idle.
+test("V1 keeps the error that arrives with its idle", async () => {
+  const tui = await startV1();
+  const before = reports().length;
+  tui.emit("session.error", {
+    sessionID: "root",
+    error: { name: "APIError", data: { message: "Overloaded: the provider is busy" } },
+  });
+  tui.emit("session.idle", { sessionID: "root" });
+  await until(() => reports().length > before, "a report after the error and its idle");
+  await wait(100);
+  assert.deepEqual(lastReport(), ["error", "Overloaded: the provider is busy"]);
+});
+
+// The error's report is still running when the idle comes: the report the idle queues reads error.
+test("V1 keeps the error whose idle comes while its report is in flight", async () => {
+  const tui = await startV1();
+  requests.length = 0;
+  control.hold = true;
+  tui.emit("session.error", {
+    sessionID: "root",
+    error: { name: "APIError", data: { message: "Overloaded: the provider is busy" } },
+  });
+  await until(() => reports().length === 1, "the error report starting");
+  tui.emit("session.status", { sessionID: "root", status: { type: "idle" } });
+  tui.emit("session.idle", { sessionID: "root" });
+  control.hold = false;
+  control.held.shift()();
+  // Time for the report the idle queued to run before the next turn starts.
+  await wait(100);
+  tui.emit("session.status", { sessionID: "root", status: { type: "busy" } });
+  await until(() => lastReport()?.[0] === "working", "the next turn");
+  assert.deepEqual(reports(), [["error", "Overloaded: the provider is busy"], ["working", undefined]]);
 });
 
 test("V1 an output limit stays blocked with no message, and an abort is not recorded", async () => {

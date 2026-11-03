@@ -326,7 +326,12 @@ async function tui(api) {
           ctx.errors.delete(id);
         } else if (status === "idle") {
           ctx.statuses.delete(id);
-          ctx.errors.delete(id);
+          // The idle OpenCode sends right after an error keeps an error with a message, so the
+          // pane shows it until the next turn's busy (or a retry) takes it off; `publish` reads
+          // the state only when its job runs, so an error and its idle in one dispatch, or while
+          // an earlier report is in flight, still report the error. An output limit (no message)
+          // is `blocked`, which the idle ends as always.
+          if (ctx.errors.get(id) === undefined) ctx.errors.delete(id);
         }
         break;
       }

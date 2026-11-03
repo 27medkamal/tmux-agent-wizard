@@ -308,6 +308,20 @@ fn the_tui_plugin_reports_a_failed_session_as_error_with_its_message_but_not_an_
     run_node_tests("tui-session-error.test.mjs", &files.tui_plugin);
 }
 
+#[test]
+fn the_tui_plugin_keeps_an_error_that_arrives_with_its_idle_until_the_next_turn() {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let files = installed();
+    run_node_tests_with(
+        "tui-session-error.test.mjs",
+        &files.tui_plugin,
+        &["--test-name-pattern=^V1 keeps the error"],
+        &[],
+    );
+}
+
 /// The three OpenCode family plugins read a `session.error` with one piece of code, so what counts as
 /// an error cannot drift apart between the server plugin, Kilo's and the TUI plugin.
 #[test]

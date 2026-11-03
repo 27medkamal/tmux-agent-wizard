@@ -484,10 +484,253 @@ fn between(text: &str, start: &str, end: &str) -> String {
     from[..stop].to_string()
 }
 
+/// `text` with each `(from, to)` of `edits` made in turn, every `from` found exactly once, so a refresh of
+/// herdr's file that moves one of taw's edits fails here and says which.
+fn apply_edits(mut text: String, edits: &[(&str, &str)]) -> String {
+    for (from, to) in edits {
+        assert_eq!(
+            text.matches(from).count(),
+            1,
+            "taw's edit is not found once:\n{from}"
+        );
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
+/// The error state taw adds to herdr's TUI plugin: a session error with a message reports `error`
+/// and its first line (an output limit, with none, stays `blocked`), and the idle after it keeps it.
+const TUI_ERROR_EDITS: &[(&str, &str)] = &[
+    (
+        r##"    }
+    if (ctx.errors.has(ctx.selected)) return "blocked";
+    for (const id of ctx.statuses.keys()) {
+"##,
+        r##"    }
+    if (ctx.errors.has(ctx.selected)) return ctx.errors.get(ctx.selected) === undefined ? "blocked" : "error";
+    for (const id of ctx.statuses.keys()) {
+"##,
+    ),
+    (
+        r##"      const value = state(ctx);
+      if (value === undefined || value === ctx.lastState) return;
+      const delivered = await requestOnce(selected, value, ++sequence, isCurrent);
+      if (!isCurrent()) return;
+      ctx.lastState = delivered ? value : undefined;
+      if (!delivered) ctx.retryAt = Date.now() + 500;
+"##,
+        r##"      const value = state(ctx);
+      if (value === undefined) return;
+      const message = value === "error" ? ctx.errors.get(selected) : undefined;
+      const key = message === undefined ? value : `${value}\n${message}`;
+      if (key === ctx.lastState) return;
+      const delivered = await requestOnce(selected, value, ++sequence, isCurrent, message);
+      if (!isCurrent()) return;
+      ctx.lastState = delivered ? key : undefined;
+      if (!delivered) ctx.retryAt = Date.now() + 500;
+"##,
+    ),
+    (
+        r##"          ctx.statuses.delete(id);
+          ctx.errors.delete(id);
+        }
+"##,
+        r##"          ctx.statuses.delete(id);
+          // The idle OpenCode sends right after an error keeps an error with a message, so the
+          // pane shows it until the next turn's busy (or a retry) takes it off; `publish` reads
+          // the state only when its job runs, so an error and its idle in one dispatch, or while
+          // an earlier report is in flight, still report the error. An output limit (no message)
+          // is `blocked`, which the idle ends as always.
+          if (ctx.errors.get(id) === undefined) ctx.errors.delete(id);
+        }
+"##,
+    ),
+    (
+        r##"      case "session.error":
+        if (data.error?.name !== "MessageAbortedError") ctx.errors.add(id);
+        break;
+"##,
+        r##"      case "session.error":
+        // An abort is not recorded; an output limit records no message and stays `blocked`.
+        if (data.error?.name !== "MessageAbortedError") ctx.errors.set(id, errorMessage(data.error));
+        break;
+"##,
+    ),
+    (
+        r##"        route: id, boundary, controller: new AbortController(), sessions: new Map(), lookups: new Map(),
+        statuses: new Map(), blockers: new Map(), errors: new Set(), deleted: new Set(),
+        events: [], hydrated: false, loading: false, resolving: false,
+"##,
+        r##"        route: id, boundary, controller: new AbortController(), sessions: new Map(), lookups: new Map(),
+        statuses: new Map(), blockers: new Map(), errors: new Map(), deleted: new Set(),
+        events: [], hydrated: false, loading: false, resolving: false,
+"##,
+    ),
+    (
+        r##"  let state = "idle";
+  let retryTimer;
+"##,
+        r##"  let state = "idle";
+  // The first line of why the last run failed, while `state` is "error".
+  let failure;
+  let retryTimer;
+"##,
+    ),
+    (
+        r##"  // not just when receiving the event, and reject A -> B -> A stale work too.
+  function enqueue(value) {
+    const sessionID = selected;
+"##,
+        r##"  // not just when receiving the event, and reject A -> B -> A stale work too.
+  function enqueue(value, message) {
+    const sessionID = selected;
+"##,
+    ),
+    (
+        r##"      if (!isCurrent()) return;
+      const delivered = await requestOnce(sessionID, value, value === undefined ? undefined : ++sequence, isCurrent);
+      if (!delivered) scheduleStateRetry();
+"##,
+        r##"      if (!isCurrent()) return;
+      const delivered = await requestOnce(
+        sessionID, value, value === undefined ? undefined : ++sequence, isCurrent, message,
+      );
+      if (!delivered) scheduleStateRetry();
+"##,
+    ),
+    (
+        r##"  function publish() {
+    enqueue(blockers.size ? "blocked" : state);
+  }
+"##,
+        r##"  function publish() {
+    if (blockers.size) enqueue("blocked");
+    else enqueue(state, state === "error" ? failure : undefined);
+  }
+"##,
+    ),
+    (
+        r##"        state = api.data.session.status(id) === "running" ? "working" : "idle";
+      }
+"##,
+        r##"        state = api.data.session.status(id) === "running" ? "working" : "idle";
+        failure = undefined;
+      }
+"##,
+    ),
+    (
+        r##"        state = "working";
+        break;
+"##,
+        r##"        state = "working";
+        failure = undefined;
+        break;
+"##,
+    ),
+    (
+        r##"        state = "idle";
+        break;
+"##,
+        r##"        state = "idle";
+        failure = undefined;
+        break;
+"##,
+    ),
+    (
+        r##"        if (id !== selected) return;
+        state = "blocked";
+        break;
+"##,
+        r##"        if (id !== selected) return;
+        failure = failedMessage(data.error);
+        state = failure === undefined ? "blocked" : "error";
+        break;
+"##,
+    ),
+];
+
+/// The error state taw adds to the server plugin's report state: the flag that keeps an error shown
+/// through the idle OpenCode sends after it.
+const SERVER_STATE_ERROR_EDITS: &[(&str, &str)] = &[(
+    r##"let reportedRootSessionID;
+
+"##,
+    r##"let reportedRootSessionID;
+// Set by an `error` report and cleared by the next report of any other state but idle: the idle
+// OpenCode sends right after an error is not reported, so the pane keeps the error until the next
+// turn starts (a message, a busy status, a tool, a reply), as pi's and omp's plugins do.
+let errorShown = false;
+
+"##,
+)];
+
+/// The error state taw adds to the server plugin's reports and hooks: an error report with its
+/// message, and the idle right after it left unreported.
+const SERVER_HOOKS_ERROR_EDITS: &[(&str, &str)] = &[
+    (
+        r##"
+function reportState(state, sessionID) {
+  const params = { state };
+  if (sessionID) {
+"##,
+        r##"
+function reportState(state, sessionID, message) {
+  if (state === "idle" && errorShown) {
+    return Promise.resolve();
+  }
+  errorShown = state === "error";
+  const params = { state, message };
+  if (sessionID) {
+"##,
+    ),
+    (
+        r##"  return request("pane.report_agent", params);
+}
+"##,
+        r##"  return request("pane.report_agent", params);
+}
+
+// A `session.error` that is an error to show: its message's first line, else its name. The
+// person pressing Esc (`MessageAbortedError`) and a reply cut at the model's output limit
+// (`MessageOutputLengthError`) are not, and keep the `blocked` this plugin always reported for
+// them, which the idle OpenCode sends next replaces. An event with no error keeps it too.
+const NOT_ERRORS = new Set(["MessageAbortedError", "MessageOutputLengthError"]);
+
+function errorMessage(error) {
+  if (!error || typeof error !== "object") return undefined;
+  const name = typeof error.name === "string" ? error.name : "";
+  if (NOT_ERRORS.has(name)) return undefined;
+  const text = typeof error.data?.message === "string" ? error.data.message : "";
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part);
+  return line || name || "error";
+}
+"##,
+    ),
+    (
+        r##"        case "question.asked":
+        case "session.error":
+          await reportState("blocked", sessionID);
+          break;
+        case "session.idle":
+"##,
+        r##"        case "question.asked":
+          await reportState("blocked", sessionID);
+          break;
+        case "session.error": {
+          const message = errorMessage(properties.error);
+          await reportState(message === undefined ? "blocked" : "error", sessionID, message);
+          break;
+        }
+        case "session.idle":
+"##,
+    ),
+];
+
 const HERDR_GATE: &str = "if (process.env.HERDR_ENV !== \"1\" || !process.env.HERDR_SOCKET_PATH || !process.env.HERDR_PANE_ID) return;";
 const TAW_GATE: &str = "if (!process.env.TMUX_PANE && !process.env.TAW_REPORT_FILE) return;";
 
-/// taw's TUI plugin is herdr's `herdr-tui-session.js` with a different header and transport,
+/// taw's TUI plugin is herdr's `herdr-tui-session.js` with a different header and transport, the
+/// error state of [`TUI_ERROR_EDITS`],
 /// the plugin object named for taw, and its environment gate a `$TMUX_PANE` check, or a report file
 /// inside a sandbox: everything
 /// else, which is the whole of its logic, is the same bytes. So when herdr's file is refreshed,
@@ -515,6 +758,7 @@ fn the_tui_plugin_is_herdrs_but_for_its_transport_its_gate_and_its_name() {
             "herdr.opencode.session-selection",
             "taw.opencode.session-selection",
         );
+    let expected = apply_edits(expected, TUI_ERROR_EDITS);
     assert_eq!(expected, from(&taw, "export default {"));
     assert_eq!(expected.matches(TAW_GATE).count(), 2);
 }
@@ -533,7 +777,8 @@ fn the_version_2_entry_is_herdrs_naming_taws_plugin_file() {
 
 /// taw's server plugin is herdr's `herdr-agent-state.js` with a different header and transport,
 /// the factory and plugin named for taw, a `$TMUX_PANE` check for the environment gate, and
-/// `permission.updated` handled wherever `permission.asked` is. The transport, `requestOnce`,
+/// `permission.updated` handled wherever `permission.asked` is, and the error state of
+/// [`SERVER_STATE_ERROR_EDITS`] and [`SERVER_HOOKS_ERROR_EDITS`]. The transport, `requestOnce`,
 /// lies outside what it compares, and is compared by hand on every refresh.
 #[test]
 fn the_server_plugin_is_herdrs_but_for_its_transport_its_gate_its_names_and_one_event() {
@@ -550,6 +795,7 @@ fn the_server_plugin_is_herdrs_but_for_its_transport_its_gate_its_names_and_one_
         "  [\"permission.asked\", \"blocked\"],\n",
         "  [\"permission.asked\", \"blocked\"],\n  [\"permission.updated\", \"blocked\"],\n",
     );
+    let expected = apply_edits(expected, SERVER_STATE_ERROR_EDITS);
     assert_eq!(
         expected,
         between(
@@ -571,5 +817,6 @@ fn the_server_plugin_is_herdrs_but_for_its_transport_its_gate_its_names_and_one_
             "        case \"permission.asked\":\n        case \"permission.updated\":\n        case \"question.asked\":",
         )
         .replace("id: \"herdr.opencode\",\n  server: HerdrAgentStatePlugin,", "id: \"taw.opencode\",\n  server: TawAgentStatePlugin,");
+    let expected = apply_edits(expected, SERVER_HOOKS_ERROR_EDITS);
     assert_eq!(expected, from(&taw, "function reportSession(sessionID)"));
 }

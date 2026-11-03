@@ -2234,19 +2234,36 @@ const EXPAND_HINT: &str = "(ctrl+o to expand)";
 
 /// For each line, whether it is part of a tool call's header: a line ending in
 /// [`EXPAND_HINT`], or a header that [`tool_header_bracket`] finds, with the indented lines
-/// that wrap it, up to the one that ends with its closing bracket. A line that starts like
-/// a header but closes its first bracket before the end of the line (`⏺ TODO(parser): the
-/// error path still allocates (see above).`) is something Claude said.
+/// that wrap it. A built-in tool's header runs over all of them, whatever brackets its
+/// arguments hold; any other runs up to the one that ends with its closing bracket, and a
+/// line that starts like a header but closes its first bracket before the end of the line
+/// (`⏺ TODO(parser): the error path still allocates (see above).`) is something Claude said.
 fn tool_header_lines(lines: &[&str]) -> Vec<bool> {
+    // A line that wraps a header: indented, not blank, and not the `⎿` its output or an
+    // interrupt starts with.
+    let wraps = |next: &&str| {
+        next.starts_with(char::is_whitespace)
+            && !next.trim().is_empty()
+            && !next.trim_start().starts_with('\u{23bf}')
+    };
     let mut header = vec![false; lines.len()];
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index].trim();
         if line.ends_with(EXPAND_HINT) {
             header[index] = true;
-        } else if let Some(bracket) = tool_header_bracket(line) {
+        } else if let Some(start) = tool_header_bracket(line) {
+            // A built-in tool's bracket counts as open to the end of every line that wraps
+            // it, whatever its arguments hold.
+            let open_at_the_end = |text: &str, depth: usize| {
+                if start.built_in {
+                    Some(1)
+                } else {
+                    brackets_open_at_the_end(text, depth)
+                }
+            };
             let mut end = index;
-            let mut open = brackets_open_at_the_end(bracket, 0);
+            let mut open = open_at_the_end(start.bracket, 0);
             while let Some(depth) = open {
                 if depth == 0 {
                     header[index..=end].fill(true);
@@ -2255,13 +2272,9 @@ fn tool_header_lines(lines: &[&str]) -> Vec<bool> {
                 // Still open: the header wraps onto indented lines (its output starts with
                 // `⎿`). A header cut off by the end of the screen is still a header.
                 match lines.get(end + 1) {
-                    Some(next)
-                        if next.starts_with(char::is_whitespace)
-                            && !next.trim().is_empty()
-                            && !next.trim_start().starts_with('\u{23bf}') =>
-                    {
+                    Some(next) if wraps(next) => {
                         end += 1;
-                        open = brackets_open_at_the_end(next.trim(), depth);
+                        open = open_at_the_end(next.trim(), depth);
                     }
                     _ => {
                         header[index..=end].fill(true);
@@ -2302,17 +2315,90 @@ fn is_tool_header_line(line: &str) -> bool {
     tool_header_lines(&[line])[0]
 }
 
+/// The names Claude Code 2.1.316 draws before the bracket of a built-in tool's header: the
+/// fixed values its tools' `userFacingName` returns, read from the 2.1.316 binary (the
+/// strings next to each `userFacingName`, and the constants and functions it names, such as
+/// `"Search"` for both file and content search, `_2n`'s `Update` and `Create`, `NJs`'s
+/// `Read`, `mcr`'s `Fetch`). Names built from their input (`Design: ...`, `Computer
+/// Use[...]`), a custom agent's name and the empty names of tools drawn without a header
+/// are left out.
+const BUILT_IN_TOOL_NAMES: &[&str] = &[
+    "Agent",
+    "AppifactRepl",
+    "Artifact",
+    "Bash",
+    "Claude Design",
+    "Cleaning up worktree",
+    "Code review",
+    "Create",
+    "Creating worktree",
+    "Edit Notebook",
+    "EndConversation",
+    "Entering worktree",
+    "Exiting worktree",
+    "Fetch",
+    "FetchInboxMessage",
+    "GetTask",
+    "LSP",
+    "ListAgents",
+    "MCP Wait For Servers",
+    "Monitor",
+    "PowerShell",
+    "Publish plugin",
+    "PushNotification",
+    "Read",
+    "Read agent output",
+    "Reading Plan",
+    "SandboxedBash",
+    "Search",
+    "Send to project",
+    "SendFile",
+    "SendMessage",
+    "Slacked",
+    "Stop Task",
+    "SubagentHandback",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "Update",
+    "Updated plan",
+    "Web Search",
+    "Workflow",
+    "Write",
+    "Write Claude Test draft",
+    "listMcpResources",
+    "memory_list",
+    "memory_read",
+    "memory_write",
+    "readMcpResource",
+    "readMcpResourceDir",
+    "refreshMcpTools",
+];
+
+/// What [`tool_header_bracket`] finds at the start of a line that starts like a tool's
+/// header: whether its name is a built-in tool's, and the rest of the line from the
+/// header's bracket on.
+struct HeaderStart<'a> {
+    built_in: bool,
+    bracket: &'a str,
+}
+
 /// For a line that starts like the header Claude draws for a tool call, the rest of it
 /// from the header's bracket on (empty for an MCP header with no bracket). The header is
-/// `⏺` or `●`, then the tool's name, then a bracket: a name is one word of letters, digits,
-/// `_`, `-`, `:` or `.` (`Read`, a custom agent's `code-reviewer`), or capitalised words
-/// (`Web Search`), never a sentence (`⏺ The parser (and its tests) pass.`). An MCP tool's
-/// is `server - tool (MCP)`, bare or before a bracket (`⏺ github - create_issue
-/// (MCP)(title: "parser")`); either of its names may hold spaces, as Claude draws the
-/// tool's title (`github - Open new issue (MCP)`), and a server can be named like
-/// `claude.ai Slack`. Whether the line is a header then depends on where that bracket
-/// closes (see [`tool_header_lines`]): no list of names would know a custom agent's.
-fn tool_header_bracket(line: &str) -> Option<&str> {
+/// `⏺` or `●`, then the tool's name directly followed by a bracket: one of
+/// [`BUILT_IN_TOOL_NAMES`] (`Read`, `Web Search`), or one word (see [`is_tool_name`]),
+/// such as a custom agent's `code-reviewer`, never a sentence (`⏺ The parser (and its
+/// tests) pass.`, `⏺ Fixed Parser::parse(input)`). An MCP tool's is `server - tool (MCP)`,
+/// bare or before a bracket (`⏺ github - create_issue (MCP)(title: "parser")`); either of
+/// its names may hold spaces, as Claude draws the tool's title (`github - Open new issue
+/// (MCP)`), and a server can be named like `claude.ai Slack`. A built-in tool's line is a
+/// header whatever its arguments hold (`⏺ Bash(case $x in a) echo hi;; esac)`); any other
+/// is one only when its bracket closes at the end of the line or is still open there (see
+/// [`tool_header_lines`]), as no list of names would know a custom agent's. An MCP header
+/// whose quoted arguments hold a bracket that closes it early (`(text: "done :)")`) reads as
+/// a reply: a known limit.
+fn tool_header_bracket(line: &str) -> Option<HeaderStart<'_>> {
     let rest = line
         .strip_prefix(['\u{23fa}', '\u{25cf}'])
         .map(str::trim_start)?;
@@ -2322,29 +2408,35 @@ fn tool_header_bracket(line: &str) -> Option<&str> {
             .split_once(" - ")
             .is_some_and(|(server, name)| !server.trim().is_empty() && !name.trim().is_empty())
     {
-        return Some(after);
+        return Some(HeaderStart {
+            built_in: false,
+            bracket: after,
+        });
+    }
+    if let Some(bracket) = BUILT_IN_TOOL_NAMES.iter().find_map(|name| {
+        rest.strip_prefix(name)
+            .filter(|after| after.starts_with('('))
+    }) {
+        return Some(HeaderStart {
+            built_in: true,
+            bracket,
+        });
     }
     let at = rest.find('(')?;
-    is_tool_name(&rest[..at]).then(|| &rest[at..])
+    is_tool_name(&rest[..at]).then(|| HeaderStart {
+        built_in: false,
+        bracket: &rest[at..],
+    })
 }
 
-/// True for a tool's name as Claude draws it before the bracket of its header: one word of
-/// ASCII letters, digits, `_`, `-`, `:` or `.` that starts with a letter, or several such
-/// words, each capitalised, with one space between them.
+/// True for a tool's name as Claude draws it before the bracket of its header when it is
+/// not a built-in tool's: one word of ASCII letters, digits, `_`, `.` or `-` that starts
+/// with a letter.
 fn is_tool_name(name: &str) -> bool {
-    let word = |word: &str| {
-        word.starts_with(|c: char| c.is_ascii_alphabetic())
-            && word
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
-    };
-    let words: Vec<&str> = name.split(' ').collect();
-    match words.as_slice() {
-        [one] => word(one),
-        many => many
-            .iter()
-            .all(|w| word(w) && w.starts_with(|c: char| c.is_ascii_uppercase())),
-    }
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// True for the line Claude draws in place of a tool's output it folded away:
@@ -7410,6 +7502,46 @@ mod tests {
                 done_detail_of(&screen_with_an_empty_box(&transcript)),
                 "",
                 "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_built_in_tool_header_is_a_header_whatever_its_brackets_and_a_reply_is_not() {
+        // A built-in tool's arguments are drawn raw, so a bracket in them can close the
+        // header's own bracket before the end of the line: its name still makes it a header.
+        let interrupted = "  \u{23bf}  Interrupted \u{b7} What should Claude do instead?";
+        let headers = [
+            "\u{23fa} Bash(case $x in a) echo hi;; esac)",
+            "\u{23fa} Search(pattern: \"fn \\w+\\)\", path: \"src\")",
+            "\u{23fa} Bash(echo \")\")",
+        ];
+        for header in headers {
+            assert!(is_tool_header_line(header), "{header:?} is a tool header");
+            let transcript = format!("\u{276f} review the parser\n\n{header}\n{interrupted}");
+            assert_eq!(
+                done_detail_of(&screen_with_an_empty_box(&transcript)),
+                "",
+                "{header}"
+            );
+        }
+        // The same when the header wraps: its indented rest is the header too.
+        let wrapped = format!(
+            "\u{276f} run it\n\n\u{23fa} Bash(case \"$1\" in start) ./run.sh --manifest-path crates/parser/Cargo.toml\n      --all-features ;; esac)\n{interrupted}"
+        );
+        assert_eq!(done_detail_of(&screen_with_an_empty_box(&wrapped)), "");
+        // A reply: an unknown name whose bracket closes before the end of the line, or a
+        // first word followed by a space rather than a bracket.
+        for reply in [
+            "\u{23fa} TODO(parser): the error path (see above).",
+            "\u{23fa} Fixed Parser::parse(input)",
+        ] {
+            assert!(!is_tool_header_line(reply), "{reply:?} is a reply");
+            let transcript = format!("\u{276f} review the parser\n\n\u{23fa} Done.\n\n{reply}");
+            assert_eq!(
+                done_detail_of(&screen_with_an_empty_box(&transcript)),
+                reply,
+                "{reply}"
             );
         }
     }

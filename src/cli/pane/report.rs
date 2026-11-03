@@ -561,7 +561,7 @@ pub(crate) fn report_metadata(ctx: &Ctx, pane: &str, meta: Metadata<'_>) -> anyh
     }
     for label in meta.state_labels {
         let (status, text) = parse_kv(label)?;
-        // Only the five real states can be relabelled; a typo would otherwise sit in the
+        // Only the real states can be relabelled; a typo would otherwise sit in the
         // token namespace forever, silently doing nothing.
         status.parse::<AgentState>().map_err(|_| {
             CliError::invalid_argument(format!(

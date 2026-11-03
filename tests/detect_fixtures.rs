@@ -671,6 +671,50 @@ fn claude_2_1_316_every_spinner_bracket_shape_with_many_rows_under_the_box_is_wo
     assert_eq!(claude_rule_id(&e), Some("live_prompt_box"), "{reply}");
 }
 
+/// A dialog drawn in place of the prompt box, holding two rules of its own, under a spinner
+/// in the first column: the spinner rule proves a real box follows the spinner (its `❯`
+/// line and its bottom border with no rule under it), so the dialog keeps its own rule and
+/// the screen never reads working through the spinner.
+#[test]
+fn claude_2_1_316_dialog_with_two_rules_under_a_spinner_is_not_working() {
+    let fixture = "claude-2.1.316-dialog-with-two-rules-under-a-spinner.txt";
+    let e = evaluate_screen(&claude_with_supplement(), fixture);
+    assert_ne!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_ne!(
+        claude_rule_id(&e),
+        Some("taw_turn_spinner_above_prompt_box")
+    );
+}
+
+/// A dialog drawn under the prompt box with a rule of its own (the layout of the 2.1.258
+/// capture's dialog), under a running turn's spinner: the box is followed by another rule,
+/// so the spinner rule does not read the screen, whatever the dialog's own rules make of it.
+#[test]
+fn claude_2_1_316_dialog_under_the_box_is_not_read_through_the_spinner() {
+    let base = screen("claude-2.1.316-working-tip-subagents.txt");
+    let footer = "  -- INSERT -- \u{23f5}\u{23f5} auto mode on \u{b7} \u{2190} for agents\n";
+    let (above, _) = base.split_once(footer).expect("the fixture's footer");
+    let rule = "\u{2500}".repeat(100);
+    let content = format!(
+        "{above}{footer}\n{rule}\n Ready to code?\n\n Here is Claude's plan:\n\n  1. Split the error path out of the parser.\n\n Claude has written up a plan and is ready to execute. Would you like to proceed?\n\n \u{276f} 1. Yes, and auto-accept edits\n   2. Yes, and manually approve edits\n   3. No, keep planning\n"
+    );
+    let e = evaluate(
+        &claude_with_supplement(),
+        &Snapshot {
+            content: &content,
+            osc_title: FAKE_IDLE_OSC_TITLE,
+            osc_progress: "",
+        },
+    );
+    let spinner_rule = e
+        .evaluated_rules
+        .iter()
+        .find(|rule| rule.id == "taw_turn_spinner_above_prompt_box")
+        .expect("the supplement's spinner rule");
+    assert!(!spinner_rule.matched, "{:?}", claude_rule_id(&e));
+    assert_ne!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+}
+
 #[test]
 fn claude_2_1_316_finished_turn_with_many_rows_under_the_box_is_idle() {
     let e = evaluate_screen(

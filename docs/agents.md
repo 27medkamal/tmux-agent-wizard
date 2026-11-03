@@ -281,7 +281,7 @@ appended after herdr's own so that at equal priority upstream still wins, carry 
 | `taw_background_agents_working_asterisk` | working | `✳ Waiting for N background agents to finish`: herdr's own wait rule, in the one spinner frame it misses |
 | `taw_stop_hooks_working` | working | a turn running its Stop hooks after the reply: still working, not done |
 | `taw_subagent_running` | working | a sub-agent row under the prompt box that shows its time, and its tokens once it has counted any, because Claude's main agent goes quiet while its sub-agents keep working |
-| `taw_turn_spinner_above_prompt_box` | working | the spinner line just above the prompt box, with its time or the thinking or tool text a pane of 35 to 47 columns shows in its place, when sub-agent rows under the box or a long draft in it push it out of the bottom lines; only a spinner in the first column counts, so a reply that quotes one stays idle |
+| `taw_turn_spinner_above_prompt_box` | working | the spinner line just above the prompt box, with its time or the thinking or tool text a pane of 35 to 47 columns shows in its place, when sub-agent rows under the box or a long draft in it push it out of the bottom lines; only a spinner in the first column right above a real prompt box counts, so a reply that quotes one stays idle and a dialog in place of the box keeps its own rule |
 
 Codex's one, `taw_composer_idle`, reads a Codex at its composer as idle. The Codex
 manifest taw bundles (herdr's `2026.10.11.1`, from its master; v0.9.3's own reads a Codex

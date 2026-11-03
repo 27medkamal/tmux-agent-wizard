@@ -290,6 +290,8 @@ fn walk_on(ctx: &Ctx) -> anyhow::Result<Option<Value>> {
                     holder: app.holder,
                     pane: current,
                     go: Some(stop.clone()),
+                    session: app.session,
+                    last: app.last,
                 }),
             );
             ctx.tmux
@@ -405,6 +407,8 @@ mod tests {
                 holder: "mac-77".into(),
                 pane: "%5".into(),
                 go: Some("pi:%3".into()),
+                session: None,
+                last: None,
             })
         );
         assert!(

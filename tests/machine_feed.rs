@@ -590,6 +590,8 @@ fn a_toast_event_comes_out_as_a_toast_line_and_the_lease_is_true_for_the_holder_
             holder: "laptop-1".into(),
             pane: "%1".into(),
             go: Some("pi:%3".into()),
+            session: None,
+            last: None,
         }),
     );
     let second = feed

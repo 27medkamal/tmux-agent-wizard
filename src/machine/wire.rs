@@ -95,6 +95,12 @@ pub struct Left {
     pub holder: String,
     pub pane: String,
     pub go: Option<String>,
+    /// The id of the session the client was in when the key sent it back (`$3`), `None` when the key back did not say
+    /// (a taw from before this field, or another way back): the app then asks tmux for the session of `pane`.
+    pub session: Option<String>,
+    /// That client's last session (`#{client_last_session}`, a name), `None` when it had none or the key back did not
+    /// say. With `session`, the next attach can be made exactly as tmux would have moved the client.
+    pub last: Option<String>,
 }
 
 /// `{"type":"lease","holder":"<host>-<pid>"}`: the app that holds this machine's attention says so.
@@ -410,6 +416,8 @@ impl Down {
                 holder: clean_text(&left.holder),
                 pane: clean_text(&left.pane),
                 go: clean_option(left.go),
+                session: clean_option(left.session),
+                last: clean_option(left.last),
             }),
         }
     }
@@ -661,9 +669,56 @@ mod tests {
                 holder: "laptop-123".into(),
                 pane: "%7".into(),
                 go: Some("pi:%3".into()),
+                session: Some("$3".into()),
+                last: Some("my work".into()),
             }),
             Down::Left(Left::default()),
         ]
+    }
+
+    /// A key back and an app of different taw builds still understand each other's `left` line: a line from a taw
+    /// before `session` and `last` reads with neither, and a line with them reads in the shape that taw had.
+    #[test]
+    fn a_left_line_reads_across_taw_builds_with_and_without_the_session_fields() {
+        let old = r#"{"type":"left","holder":"mac-7","pane":"%5","go":null}"#;
+        assert_eq!(
+            parse_down(old),
+            Ok(Down::Left(Left {
+                holder: "mac-7".into(),
+                pane: "%5".into(),
+                ..Left::default()
+            }))
+        );
+        // The `Left` and `Down` of taw 0.1.5, as that build reads a line.
+        #[derive(Deserialize, Default, Debug, PartialEq)]
+        #[serde(default)]
+        struct OldLeft {
+            holder: String,
+            pane: String,
+            go: Option<String>,
+        }
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "type", rename_all = "lowercase")]
+        enum OldDown {
+            Left(OldLeft),
+        }
+        let new = render(&Down::Left(Left {
+            holder: "mac-7".into(),
+            pane: "%5".into(),
+            go: None,
+            session: Some("$3".into()),
+            last: Some("my work".into()),
+        }));
+        assert!(new.contains(r#""last":"my work""#), "{new}");
+        let read: OldDown = serde_json::from_str(new.trim_end()).unwrap();
+        assert_eq!(
+            read,
+            OldDown::Left(OldLeft {
+                holder: "mac-7".into(),
+                pane: "%5".into(),
+                go: None,
+            })
+        );
     }
 
     #[test]
@@ -940,6 +995,8 @@ mod tests {
             holder: DIRTY.into(),
             pane: DIRTY.into(),
             go: Some(DIRTY.into()),
+            session: Some(DIRTY.into()),
+            last: Some(DIRTY.into()),
         });
         for line in [state, hello, left] {
             let mut dirty = Vec::new();

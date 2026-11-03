@@ -239,6 +239,8 @@ mod tests {
             holder: "mac-1".to_string(),
             pane: pane.to_string(),
             go: Some("%2".to_string()),
+            session: None,
+            last: None,
         };
         // A pane id is kept; the 20-digit one is the longest.
         let longest = format!("%{}", "9".repeat(20));

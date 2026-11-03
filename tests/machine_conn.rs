@@ -1175,6 +1175,8 @@ fn toasts_and_lefts_the_far_side_announces_reach_the_app_once() {
             holder: "mac-1".to_string(),
             pane: "%1".to_string(),
             go: None,
+            session: None,
+            last: None,
         }),
     );
     let mut toasts = Vec::new();
@@ -1228,6 +1230,8 @@ fn the_pane_a_toast_or_a_left_names_is_a_pane_id_or_empty_when_the_app_reads_it(
                 holder: format!("mac-{pane}"),
                 pane: pane.to_string(),
                 go: None,
+                session: None,
+                last: None,
             }),
         );
     }

@@ -603,6 +603,8 @@ mod tests {
                     holder: "mac-1".into(),
                     pane: "%7".into(),
                     go: Some("studio:%9".into()),
+                    session: None,
+                    last: None,
                 }),
             );
             let deadline = Instant::now() + Duration::from_secs(2);

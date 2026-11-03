@@ -557,8 +557,9 @@ struct Feed<'a> {
     /// attach it is the session of the pane the popup key sent the client back from, which is not the one attached
     /// when the person moved in tmux.
     last_attached: Option<String>,
-    /// The session the client was in before [`Feed::last_attached`], as far as the app knows: the next attach goes
-    /// through it when its target is `last_attached` itself (a client cannot come from the session it lands on).
+    /// The session the client was in before [`Feed::last_attached`] (the client's own last session when the popup key
+    /// said it, an id or `=name`): the next attach goes through it when its target is `last_attached` itself (a client
+    /// cannot come from the session it lands on) or `last_attached` is gone.
     before_attached: Option<String>,
 }
 
@@ -1013,9 +1014,13 @@ impl Feed<'_> {
         screen.loading(&app.theme, &going_words(&app.snap, &landing.target));
         // A session that went while the list was on the screen is told here, in words, before the screen
         // is given away; `tmux attach` would say only that it exited 1 (its reason goes to the log). One call
-        // asks whether the target is there, its id, and whether the session came from is there.
-        let landed =
-            crate::cli::open::landed(self.tmux, &landing.target, self.last_attached.as_deref());
+        // asks whether the target is there, its id, and whether the session came from and the one before it are there.
+        let landed = crate::cli::open::landed_through(
+            self.tmux,
+            &landing.target,
+            self.last_attached.as_deref(),
+            self.before_attached.as_deref(),
+        );
         if landed.target_id.is_none() {
             app.toast("that session is gone");
             // Back landed here at its own pane, and that pane went with its session: the next Back is
@@ -1160,37 +1165,66 @@ impl Feed<'_> {
             return Some(from.to_string());
         }
         // The session the client was in is the target, or it is gone: a client that lands there came from the one
-        // before it, and with that one gone too (or the target itself) the attach is a plain one.
+        // before it, and with that one gone too (or the target itself) the attach is a plain one. With the session
+        // the client was in there, the one before it was read in the same call; a gone one ended that call first, and
+        // only then is it asked again.
         let before = before?;
-        let landed = crate::cli::open::landed(self.tmux, target, Some(&before));
+        let landed = if landed.from_id.is_some() {
+            crate::cli::open::Landed {
+                target_id: landed.target_id.clone(),
+                from_id: landed.before_id.clone(),
+                before_id: None,
+            }
+        } else {
+            crate::cli::open::landed(self.tmux, target, Some(&before))
+        };
         crate::cli::open::usable_from(Some(&before), &landed).map(str::to_string)
     }
 
     /// Notes where the client of an attach to `target` (its id) was when it ended, for the next attach's
-    /// [`Feed::came_from`]. The popup key names the pane the client was on: a person who moved to another session in
-    /// tmux (the popup, a key) left from that session, and came to it from the target. With no pane named (a plain
-    /// detach) or one that is gone, the client is taken to have stayed on the target, which it came to from
-    /// `came_from`.
+    /// [`Feed::came_from`]. The popup key says the session the client was in and the client's own last session, from
+    /// the one call it asks the client in: a person who moved to another session in tmux (the popup, a key) left from
+    /// that session, and the next attach goes through it, or through the client's last session when it goes into that
+    /// same session, exactly as tmux had them after any number of moves. A key back of a taw from before those two
+    /// names the pane only: the session is asked of tmux, and the target is taken as the one before it. With no line
+    /// (a plain detach) or a pane that is gone, the client is taken to have stayed on the target, which it came to
+    /// from `came_from`.
     fn left_from(
         &mut self,
         back_in: Option<&Left>,
         target: Option<String>,
         came_from: Option<&str>,
     ) {
-        let at = back_in
-            .map(|left| left.pane.as_str())
-            .filter(|pane| crate::machine::valid_tmux_id(pane) && pane.starts_with('%'))
-            .and_then(|pane| {
-                self.tmux
-                    .run(&["display-message", "-p", "-t", pane, "#{session_id}"])
-                    .ok()
-            })
-            .map(|id| id.trim().to_string())
-            .filter(|id| crate::machine::valid_session_id(id));
+        let said = back_in
+            .and_then(|left| left.session.as_deref())
+            .filter(|id| crate::machine::valid_session_id(id))
+            .map(str::to_string);
+        // A name, kept exact: `=name` never matches another session by its start.
+        let last = back_in
+            .and_then(|left| left.last.as_deref())
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("={name}"));
+        let exact = said.is_some();
+        let at = said.or_else(|| {
+            back_in
+                .map(|left| left.pane.as_str())
+                .filter(|pane| crate::machine::valid_tmux_id(pane) && pane.starts_with('%'))
+                .and_then(|pane| {
+                    self.tmux
+                        .run(&["display-message", "-p", "-t", pane, "#{session_id}"])
+                        .ok()
+                })
+                .map(|id| id.trim().to_string())
+                .filter(|id| crate::machine::valid_session_id(id))
+        });
         match at {
             Some(at) if target.as_deref() != Some(at.as_str()) => {
-                self.before_attached = target;
+                self.before_attached = if exact { last } else { target };
                 self.last_attached = Some(at);
+            }
+            Some(_) if exact => {
+                self.before_attached = last;
+                self.last_attached = target;
             }
             _ => {
                 self.before_attached = came_from.map(str::to_string);
@@ -2928,6 +2962,63 @@ mod tests {
         }
     }
 
+    /// The popup key of this build says the session the client was in and the client's own last session: the app
+    /// keeps both for the next attach and asks tmux nothing. A key back of a taw from before those names the pane only:
+    /// the app asks tmux the pane's session (one call) and takes the session it attached as the one before it.
+    #[test]
+    fn where_the_popup_key_left_the_client_comes_from_its_line_or_from_tmux_for_an_older_key_back()
+    {
+        use crate::cli::test_support::{Stub, calls, stub_tmux};
+        use crate::machine::wire::Left;
+        let dir = tempfile::tempdir().unwrap();
+        let (tmux, log) = stub_tmux(dir.path(), &Stub::default());
+        let paths = paths_in(dir.path());
+        let cfg = Config::default();
+        let mut feed = feed_over(&tmux, &cfg, &paths);
+        let kept = |feed: &Feed| {
+            (
+                feed.last_attached.clone().unwrap_or_default(),
+                feed.before_attached.clone().unwrap_or_default(),
+            )
+        };
+        let asked = calls(&log).len();
+        let line = |session: &str, last: &str| Left {
+            pane: "%5".into(),
+            session: Some(session.into()),
+            last: Some(last.into()),
+            ..Left::default()
+        };
+        feed.left_from(Some(&line("$7", "my work")), Some("$1".into()), Some("$0"));
+        assert_eq!(
+            kept(&feed),
+            ("$7".into(), "=my work".into()),
+            "moved in tmux"
+        );
+        feed.left_from(Some(&line("$1", "zed")), Some("$1".into()), Some("$0"));
+        assert_eq!(
+            kept(&feed),
+            ("$1".into(), "=zed".into()),
+            "on the target again"
+        );
+        feed.left_from(Some(&line("$1", "")), Some("$1".into()), Some("$0"));
+        assert_eq!(
+            kept(&feed),
+            ("$1".into(), String::new()),
+            "a client with no last session"
+        );
+        assert_eq!(calls(&log).len(), asked, "{:?}", calls(&log));
+
+        let older = Left {
+            pane: "%5".into(),
+            ..Left::default()
+        };
+        feed.left_from(Some(&older), Some("$1".into()), Some("$0"));
+        assert_eq!(kept(&feed), ("$3".into(), "$1".into()), "an older key back");
+        assert_eq!(calls(&log).len(), asked + 1, "{:?}", calls(&log));
+        feed.left_from(None, Some("$1".into()), Some("$0"));
+        assert_eq!(kept(&feed), ("$1".into(), "$0".into()), "a plain detach");
+    }
+
     /// With `[theme] auto_switch` on, a tick of the app inside tmux asks for the theme of the client that shows its
     /// own pane, by the pane (a `display-message` at the end of the tick's one call), and the screen it shows
     /// carries the answer, so that the app draws the theme of that mode; outside tmux (no pane) it asks nothing and
@@ -4324,6 +4415,8 @@ mod tests {
                         holder: self.holder.clone(),
                         pane: "%1".into(),
                         go: Some(self.go.clone()),
+                        session: None,
+                        last: None,
                     }),
                 );
             }
@@ -4600,6 +4693,8 @@ mod tests {
             holder: holder.into(),
             pane: pane.into(),
             go: None,
+            session: None,
+            last: None,
         })
     }
 
@@ -4697,6 +4792,8 @@ mod tests {
             holder: holder.into(),
             pane: pane.into(),
             go: None,
+            session: None,
+            last: None,
         };
         feed.hub
             .announce(0, Default::default(), line("mac-9999", "%1"));

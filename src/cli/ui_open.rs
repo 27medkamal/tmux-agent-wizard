@@ -339,6 +339,9 @@ pub(crate) fn open(ctx: &Ctx, from: Option<&str>, new_session: bool) -> anyhow::
                 holder: app.holder,
                 pane: app.pane.unwrap_or_default(),
                 go: None,
+                // Where the client is and was, from the same one call, for the app's next attach.
+                session: app.session,
+                last: app.last,
             }),
         );
         ctx.tmux
@@ -1362,7 +1365,9 @@ mod tests {
             wire::Down::Left(wire::Left {
                 holder: "mac-77".into(),
                 pane: "%5".into(),
-                go: None
+                go: None,
+                session: None,
+                last: None,
             })
         );
         assert_eq!(said.lines().count(), 1, "{said}");
@@ -1645,7 +1650,9 @@ mod tests {
             vec![wire::Down::Left(wire::Left {
                 holder: "mac-77".into(),
                 pane: "%5".into(),
-                go: None
+                go: None,
+                session: None,
+                last: None,
             })]
         );
     }
@@ -1678,7 +1685,9 @@ mod tests {
                 vec![wire::Down::Left(wire::Left {
                     holder: "mac-77".into(),
                     pane: "%5".into(),
-                    go: None
+                    go: None,
+                    session: None,
+                    last: None,
                 })],
                 "{lease:?}"
             );
@@ -1741,6 +1750,8 @@ mod tests {
                 holder: holder.into(),
                 pane: "%5".into(),
                 go: None,
+                session: None,
+                last: None,
             })]
         };
         for lease in ["mac-77", "mac-88"] {
@@ -1796,7 +1807,9 @@ mod tests {
             vec![wire::Down::Left(wire::Left {
                 holder: "mac-77".into(),
                 pane: "%5".into(),
-                go: None
+                go: None,
+                session: None,
+                last: None,
             })]
         );
     }

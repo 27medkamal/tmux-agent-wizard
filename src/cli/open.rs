@@ -431,6 +431,9 @@ pub(crate) fn usable_came_from<'a>(
 pub struct Landed {
     pub target_id: Option<String>,
     pub from_id: Option<String>,
+    /// The id of the session before the one came from, when [`landed_through`] was asked for it and the session came
+    /// from is there (a gone one ends the call before it).
+    pub before_id: Option<String>,
 }
 
 /// The line tmux prints between the two answers of [`landed`]: a session id never reads as it does.
@@ -443,10 +446,25 @@ const LANDED_MARK: &str = "taw-landed";
 /// still leaves the target's answer (and its failure is that session's id missing, which is what gone means here).
 /// A tmux that could not be run says none for both.
 pub fn landed(tmux: &Tmux, target: &str, came_from: Option<&str>) -> Landed {
+    landed_through(tmux, target, came_from, None)
+}
+
+/// [`landed`], and in the same call the id of `before`, the session the person was in before `came_from`, which the
+/// attach goes through when `came_from` is the target itself ([`Landed::before_id`]). It is asked after `came_from`, so
+/// a `came_from` that is gone leaves it unread: that case costs the caller a second call, the rare one.
+pub fn landed_through(
+    tmux: &Tmux,
+    target: &str,
+    came_from: Option<&str>,
+    before: Option<&str>,
+) -> Landed {
     let target_at = format!("{target}:");
     let from_at = came_from.map(|from| format!("{from}:"));
+    let before_at = before
+        .filter(|_| came_from.is_some())
+        .map(|before| format!("{before}:"));
     let mut args = vec!["display-message", "-p", "-t", &target_at, "#{session_id}"];
-    if let Some(from_at) = &from_at {
+    for at in [&from_at, &before_at].into_iter().flatten() {
         args.extend_from_slice(&[
             ";",
             "display-message",
@@ -456,7 +474,7 @@ pub fn landed(tmux: &Tmux, target: &str, came_from: Option<&str>) -> Landed {
             "display-message",
             "-p",
             "-t",
-            from_at,
+            at,
             "#{session_id}",
         ]);
     }
@@ -470,12 +488,20 @@ pub fn landed(tmux: &Tmux, target: &str, came_from: Option<&str>) -> Landed {
             .map(str::to_string)
     };
     let target_id = id(lines.next());
-    let from_id = if target_id.is_some() && lines.next() == Some(LANDED_MARK) {
-        id(lines.next())
-    } else {
-        None
+    let mut next_id = |asked: bool| {
+        if asked && lines.next() == Some(LANDED_MARK) {
+            id(lines.next())
+        } else {
+            None
+        }
     };
-    Landed { target_id, from_id }
+    let from_id = next_id(target_id.is_some());
+    let before_id = next_id(from_id.is_some() && before_at.is_some());
+    Landed {
+        target_id,
+        from_id,
+        before_id,
+    }
 }
 
 /// `came_from` when it names a session that is there ([`Landed::from_id`]) and is not the target, else `None`: the
@@ -668,6 +694,7 @@ mod tests {
         let landed = |target: Option<&str>, from: Option<&str>| Landed {
             target_id: target.and_then(id),
             from_id: from.and_then(id),
+            before_id: None,
         };
         assert_eq!(
             usable_from(Some("$4"), &landed(Some("$5"), Some("$4"))),

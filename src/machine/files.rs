@@ -834,6 +834,10 @@ pub struct AppClient {
     pub holder: String,
     /// The pane the client was in when it was asked, when tmux said.
     pub pane: Option<String>,
+    /// The id of the session the client was in when it was asked (`$3`), when tmux said.
+    pub session: Option<String>,
+    /// The client's last session (`#{client_last_session}`, a name), `None` when it has none.
+    pub last: Option<String>,
 }
 
 /// The one rule that tells a client the app started from a client a person attached by hand. For this
@@ -942,8 +946,9 @@ fn known_apps(paths: &Paths) -> Option<KnownApps> {
     (!(records.is_empty() && attached.is_empty())).then_some(KnownApps { records, attached })
 }
 
-/// The format a client is asked in, one call for the four answers the rule needs.
-const CLIENT_ASK: &str = "#{client_name}\t#{client_pid}\t#{pane_id}\t#{client_tty}";
+/// The format a client is asked in, one call for the four answers the rule needs and the two the app's next attach
+/// needs (the client's session and its last session, which comes last: a name may hold a tab).
+const CLIENT_ASK: &str = "#{client_name}\t#{client_pid}\t#{pane_id}\t#{client_tty}\t#{session_id}\t#{client_last_session}";
 
 /// The name of `client` (the current client when `None`) and what the rule needs of it, from one `display-message`.
 /// `None` for the second when tmux says no process for the client. A client that is gone, or a call that fails, is an
@@ -961,16 +966,26 @@ fn ask_client(
     Ok(parse_client_line(&said))
 }
 
-/// The name, and the rest, of what [`CLIENT_ASK`] says: four words split by tabs (a word may be empty).
+/// The name, and the rest, of what [`CLIENT_ASK`] says: six words split by tabs (a word may be empty, and a tmux that
+/// was asked the first four only says those).
 fn parse_client_line(said: &str) -> (String, Option<ClientSaid>) {
     let said = said.trim_end_matches('\n');
     let Some((name, rest)) = said.split_once('\t') else {
         return (said.trim().to_string(), None);
     };
-    (
-        name.trim().to_string(),
-        parse_client_said(&rest.replace('\t', " ")),
-    )
+    let words: Vec<&str> = rest.splitn(5, '\t').collect();
+    let said = parse_client_said(&words[..words.len().min(3)].join(" ")).map(|said| ClientSaid {
+        session: words
+            .get(3)
+            .filter(|id| crate::machine::valid_session_id(id))
+            .map(|id| id.to_string()),
+        last: words
+            .get(4)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.to_string()),
+        ..said
+    });
+    (name.trim().to_string(), said)
 }
 
 /// The rule of [`app_client`], with the client asked of tmux once and only when an app or an attached record exists.
@@ -990,17 +1005,22 @@ fn app_client_named(
 
 /// The app `said` (a client's pid, pane and terminal) belongs to, by the records of `known`.
 fn app_client_in(known: KnownApps, said: ClientSaid) -> Option<AppClient> {
+    let at = |app: AppClient| AppClient {
+        session: said.session.clone(),
+        last: said.last.clone(),
+        ..app
+    };
     if !known.records.is_empty()
         && let Some(parent) = parent_pid(said.pid)
         && let Some(app) = app_client_with(&known.records, said.pid, parent, said.pane.clone())
     {
-        return Some(app);
+        return Some(at(app));
     }
     let record = known
         .attached
         .iter()
         .find(|record| record.tty == said.tty)?;
-    machine_client_with(record, said.pid, said.pane)
+    machine_client_with(record, said.pid, said.pane.clone()).map(at)
 }
 
 /// What `#{client_pid} #{pane_id} #{client_tty}` says of a client.
@@ -1009,6 +1029,10 @@ struct ClientSaid {
     pane: Option<String>,
     /// Empty when tmux said none.
     tty: String,
+    /// The id of the client's session, `None` when tmux said none.
+    session: Option<String>,
+    /// The client's last session, a name, `None` when it has none.
+    last: Option<String>,
 }
 
 fn parse_client_said(said: &str) -> Option<ClientSaid> {
@@ -1021,6 +1045,8 @@ fn parse_client_said(said: &str) -> Option<ClientSaid> {
         pid,
         pane: pane.map(str::to_string),
         tty: tty.to_string(),
+        session: None,
+        last: None,
     })
 }
 
@@ -1039,6 +1065,8 @@ fn machine_client_with(
     (record.pid != 0 && record.pid == client).then(|| AppClient {
         holder: record.holder.clone(),
         pane,
+        session: None,
+        last: None,
     })
 }
 
@@ -1062,6 +1090,8 @@ fn app_client_with(
         .map(|record| AppClient {
             holder: record.holder.clone(),
             pane,
+            session: None,
+            last: None,
         })
 }
 
@@ -2531,6 +2561,22 @@ mod tests {
         assert_eq!(
             said.map(|said| (said.pid, said.pane, said.tty)),
             Some((4242, Some("%5".to_string()), "/dev/ttys004".to_string()))
+        );
+        // The session and the last session come after: a name keeps its spaces and tabs.
+        let (_, said) = parse_client_line("/dev/ttys001\t4242\t%5\t/dev/ttys004\t$3\tmy\twork\n");
+        assert_eq!(
+            said.map(|said| (said.pid, said.pane, said.session, said.last)),
+            Some((
+                4242,
+                Some("%5".to_string()),
+                Some("$3".to_string()),
+                Some("my\twork".to_string())
+            ))
+        );
+        let (_, said) = parse_client_line("/dev/ttys001\t4242\t%5\t/dev/ttys004\t$3\t\n");
+        assert_eq!(
+            said.map(|said| (said.session, said.last)),
+            Some((Some("$3".to_string()), None))
         );
         let (name, said) = parse_client_line("/dev/ttys001\t0\t\t\n");
         assert_eq!((name.as_str(), said.is_none()), ("/dev/ttys001", true));

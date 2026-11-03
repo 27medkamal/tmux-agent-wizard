@@ -3606,6 +3606,50 @@ fn a_session_you_left_that_has_closed_since_goes_in_through_the_one_before_it() 
     assert_eq!(back.trim(), first, "switch-client -l goes back to it");
 }
 
+/// After two moves in tmux (the session the app went into, then another, then a third), Enter on the session the
+/// popup key was pressed in goes through the client's own last session, the one moved from last: the app took the
+/// session it had attached as the one before, and prefix + L went one session too far back.
+#[test]
+fn after_two_moves_in_tmux_going_back_in_keeps_the_last_session_tmux_had() {
+    let _own = Owned::new();
+    let mac = Server::start();
+    let term = terminal(120);
+    let (_, other, name) = went_in_and_moved(&mac, &term, "app --child");
+    mac.tmux_ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        "gamma",
+        "-c",
+        &mac.work_dir().display().to_string(),
+    ]);
+    mac.tmux_ok(&["switch-client", "-c", &name, "-t", "=gamma"]);
+    expect_terminal(&term, "the third session's status line", |screen| {
+        screen.contains("[gamma]")
+    });
+    let pid = clients_of(&mac)
+        .into_iter()
+        .find(|(_, client, _)| *client == name)
+        .map(|(pid, _, _)| pid)
+        .expect("the app's client is listed");
+    press(&term, &["F5"]);
+    expect_terminal(&term, "the list again", |screen| {
+        screen.contains(" taw app") && screen.contains("3 sessions")
+    });
+    let keys: Vec<String> = "/gamma".chars().map(String::from).collect();
+    press(&term, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    press(&term, &["Enter"]);
+    let (_, name, now, last) = new_client_sessions(&mac, pid);
+    assert_eq!(now, "gamma", "Enter went into the session left from");
+    assert_eq!(
+        last, other,
+        "the client's last session is the one it moved to gamma from"
+    );
+    mac.tmux_ok(&["switch-client", "-c", &name, "-l"]);
+    let back = mac.tmux_ok(&["display-message", "-p", "-c", &name, "#{session_name}"]);
+    assert_eq!(back.trim(), other, "switch-client -l goes back to it");
+}
+
 /// Back on the list by the popup key from the session the app went into, without moving, Enter on that session again
 /// goes through the session the client came to it from: the app used to go through the session itself, a plain attach
 /// with no last session.

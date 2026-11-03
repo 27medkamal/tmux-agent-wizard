@@ -1334,6 +1334,8 @@ mod tests {
             holder: feed.record.holder().to_string(),
             pane: "%9".into(),
             go: None,
+            session: None,
+            last: None,
         };
         // Delivered by the attach's own first poll, which is before the attach starts: so it is an old line.
         Machines::announce_on_poll(1, 0, mine);
@@ -1384,6 +1386,8 @@ mod tests {
                     holder,
                     pane: "%9".into(),
                     go: None,
+                    session: None,
+                    last: None,
                 },
             );
             let mut app = app_over(&cfg);
@@ -2492,6 +2496,8 @@ mod tests {
             holder: feed.record.holder().to_string(),
             pane: "%7".into(),
             go: Some(go.to_string()),
+            session: None,
+            last: None,
         }
     }
 

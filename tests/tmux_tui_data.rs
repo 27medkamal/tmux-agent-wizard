@@ -1178,4 +1178,20 @@ fn the_ids_of_a_way_in_come_from_one_call() {
     );
     assert_eq!(ids("$999", None), (None, None));
     assert_eq!(started(), 6);
+    // The session before the one came from is read in the same call, and not at all when the one came from is gone.
+    let through = |target: &str, from: &str, before: &str| {
+        let landed = taw::cli::open::landed_through(&t, target, Some(from), Some(before));
+        (landed.target_id, landed.from_id, landed.before_id)
+    };
+    assert_eq!(
+        through("=api", "=api", &docs),
+        (some(&api), some(&api), some(&docs))
+    );
+    assert_eq!(started(), 7, "three ids, one call");
+    assert_eq!(through("=api", "$999", &docs), (some(&api), None, None));
+    assert_eq!(
+        through("=api", &docs, "$999"),
+        (some(&api), some(&docs), None)
+    );
+    assert_eq!(started(), 9);
 }

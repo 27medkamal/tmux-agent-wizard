@@ -1710,6 +1710,50 @@ fn a_blocked_template_row_is_drawn_whole_in_the_attention_colour_and_bold() {
     assert_eq!(styles, [(blocked, true); 4], "glyph, agent, place, title");
 }
 
+/// A template row of an agent in error is drawn as a blocked one is, whole and bold, in red.
+#[test]
+fn an_error_template_row_is_drawn_whole_in_red_and_bold() {
+    let cfg = templated("\"state_icon\", \"agent\", \"tab\"");
+    let mut app = app(&cfg);
+    with_agents(&mut app, &[("%341", AgentState::Error, true)]);
+    let red = app.theme.state_color(Some(AgentState::Error));
+    let styles = template_row_styles(
+        &mut app,
+        "Error report review and fixes",
+        "\u{2717}",
+        "4:zsh",
+        "claude",
+    );
+    assert_eq!(styles, [(red, true); 4], "glyph, agent, place, title");
+}
+
+/// A row of an agent in error is bold and red as a blocked row is, in the tree and in the flat
+/// list, and in a colour of its own, not the attention colour.
+#[test]
+fn an_error_row_is_bold_in_red_as_a_blocked_row_is_in_the_tree_and_the_flat_list() {
+    let cfg = config("");
+    let mut app = app(&cfg);
+    with_agents(&mut app, &[("%341", AgentState::Error, true)]);
+    let theme = app.theme;
+    let red = theme.state_color(Some(AgentState::Error));
+    assert_ne!(red, theme.state_color(Some(AgentState::Blocked)));
+    for layout in [TreeLayout::Tree, TreeLayout::Flat] {
+        app.layout = layout;
+        app.rebuild();
+        let buffer = frame(&mut app, W, H);
+        let lines = lines_of(&buffer);
+        let y = row_of(&lines, "claude", "4:zsh");
+        for needle in ["claude", "4:zsh"] {
+            assert_eq!(
+                style_of(&buffer, &lines, y, needle),
+                (red, true),
+                "{layout:?} {needle}: {}",
+                lines[y]
+            );
+        }
+    }
+}
+
 #[test]
 fn a_done_unseen_template_row_has_the_colour_and_no_bold_as_the_popups_rows_do() {
     let cfg = templated("\"state_icon\", \"agent\", \"tab\"");

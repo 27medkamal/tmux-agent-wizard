@@ -155,6 +155,24 @@ fn exists_tests_presence_and_a_token_filter_reads_agent_tokens() {
     assert!(projected(&other, &rows).is_empty());
 }
 
+/// An agent in error wants the user as much as a blocked one: the attention sort puts it with
+/// blocked (the two tie, so the input order keeps), ahead of done, working and idle.
+#[test]
+fn an_agent_in_error_sorts_with_blocked_ahead_of_done_and_working() {
+    let view = parsed(r#"{"source":"cli","sort":[{"field":"attention","order":"desc"}]}"#);
+    let rows = [
+        agent(0, 0, "claude", Some(AgentState::Idle), 0),
+        agent(1, 0, "claude", Some(AgentState::Error), 0),
+        agent(2, 0, "claude", Some(AgentState::Working), 0),
+        agent(3, 0, "claude", Some(AgentState::Done), 0),
+        agent(4, 0, "claude", Some(AgentState::Blocked), 0),
+    ];
+    assert_eq!(
+        projected(&view, &rows),
+        ["ws1/0", "ws4/0", "ws3/0", "ws2/0", "ws0/0"]
+    );
+}
+
 #[test]
 fn a_sort_puts_missing_values_last_whichever_way_it_runs() {
     let rows = [

@@ -8789,6 +8789,67 @@ fn error_kind_of(mark: &str) -> &str {
     kind
 }
 
+/// A report of work moves the turn stamp (`@agent_turn`) to the moment its hook started, as its `--seq`
+/// says, which is the clock the error mark is dated by, and not to the moment taw got to write it: a
+/// fast error after the work stays after it however late the report of the work is written, and an
+/// error before the next turn's work stays before it. The watcher tells the turn's own error from the
+/// last turn's by these two times.
+#[test]
+fn report_agent_stamps_the_turn_when_its_hook_started_on_the_clock_of_the_error_mark() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    let now_ms = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    // The hooks started two seconds before taw writes their reports.
+    let t0 = now_ms - 2_000;
+    let ns = |ms: u64| (u128::from(ms) * 1_000_000).to_string();
+    let working = |at: u64| {
+        f.ok(
+            &[
+                "pane",
+                "report-agent",
+                &pane,
+                "--source",
+                "integration:opencode",
+                "--agent",
+                "opencode",
+                "--state",
+                "working",
+                "--seq",
+                &ns(at),
+            ],
+            "cli:pane:report-agent",
+            "ok",
+        )
+    };
+    let error = |at: u64| {
+        let got = report_error(
+            &f,
+            &pane,
+            "opencode",
+            &["--kind", "rate_limit", "--seq", &ns(at)],
+        );
+        assert_eq!(got["in_order"], true, "{got}");
+        f.pane_option(&pane, "@agent_error")
+    };
+
+    // Work, then an error 100 ms into the turn: the mark is after the stamp.
+    let got = working(t0);
+    assert_eq!(got["in_order"], true, "{got}");
+    assert_eq!(f.pane_option(&pane, "@agent_turn"), ns(t0));
+    assert_eq!(error(t0 + 100), format!("{} rate_limit", t0 + 100));
+
+    // An error, then the next turn's work: the stamp is after the mark.
+    assert_eq!(error(t0 + 300), format!("{} rate_limit", t0 + 300));
+    working(t0 + 400);
+    assert_eq!(f.pane_option(&pane, "@agent_turn"), ns(t0 + 400));
+}
+
 /// An agent's hook reports the error its turn ended on: the pane's agent gets its error record (the
 /// kind and the first line of the message), the pane's watcher is told there is something to read,
 /// and the state and its source stay as the watcher wrote them. Reports are taken in their source's

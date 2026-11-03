@@ -1150,6 +1150,7 @@ fn write_report_lands_the_agent_its_state_and_its_session_and_drops_the_last_age
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1185,6 +1186,7 @@ fn a_report_of_the_state_the_pane_holds_moves_neither_the_time_nor_the_turn_stam
                 resume: None,
                 reporter: "x",
                 error: None,
+                started_ns: None,
             },
             &unordered(),
         )
@@ -1293,6 +1295,7 @@ fn a_report_of_values_full_of_what_a_command_line_reads_for_a_meaning_stores_eac
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1351,6 +1354,7 @@ fn a_session_path_that_ends_in_a_semicolon_is_stored_whole_by_a_report() {
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1397,6 +1401,7 @@ fn a_session_path_that_ends_in_a_semicolon_is_stored_whole_by_a_report() {
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1427,6 +1432,7 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1465,6 +1471,7 @@ fn write_state_over_writes_only_while_the_pane_still_holds_the_state_it_was_read
             resume: None,
             reporter: "x",
             error: None,
+            started_ns: None,
         },
         &unordered(),
     )
@@ -1756,6 +1763,7 @@ fn write_report_returns_the_pid_the_pane_records_for_its_watcher() {
         resume: None,
         reporter: "x",
         error: None,
+        started_ns: None,
     };
     assert_eq!(
         store::write_report(&s.0, &pane, &report, &unordered()).unwrap(),

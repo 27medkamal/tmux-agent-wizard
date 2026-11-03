@@ -639,12 +639,17 @@ impl Acquired {
     }
 }
 
-/// A stamp for [`TURN_OPTION`]: the nanoseconds since the epoch, which no two reports share.
+/// A stamp for [`TURN_OPTION`] and [`REPORT_STAMP_OPTION`]: the nanoseconds since the epoch, which no
+/// two reports share.
 fn turn_stamp() -> String {
+    now_nanos().to_string()
+}
+
+/// The nanoseconds since the epoch.
+pub fn now_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos())
-        .to_string()
 }
 
 /// `@agent_final_state`: the status the last agent of a pane left it with, and the millisecond it went,
@@ -790,6 +795,11 @@ pub struct Report<'a> {
     pub reporter: &'a str,
     /// The error a report of the state `error` records with it ([`ERROR_OPTIONS`]).
     pub error: Option<&'a ErrorMark>,
+    /// When the report's hook started, in nanoseconds since the epoch, as its `--seq` says: what a
+    /// report of work moves [`TURN_OPTION`] to, on the clock its error mark is dated by
+    /// ([`ErrorMark::at_ms`]), so the watcher orders a turn and an error by when the agent sent them
+    /// and not by when each report got written. `None` for the moment of the write.
+    pub started_ns: Option<u128>,
 }
 
 // Follows herdr's src/terminal/state.rs, `hook_report_sequences`,
@@ -1156,7 +1166,8 @@ pub fn read_holder(t: &Tmux, pane: &str) -> anyhow::Result<(String, String)> {
     Ok((kind.trim().to_string(), reported.trim().to_string()))
 }
 
-/// The commands of [`write_report`], with `stamp` for [`TURN_OPTION`] where the report moves it.
+/// The commands of [`write_report`], with `stamp` for [`REPORT_STAMP_OPTION`], and for [`TURN_OPTION`]
+/// where the report moves it and does not say when its hook started ([`Report::started_ns`]).
 ///
 /// What the pane holds is compared before the report is written over it, so the commands that ask
 /// (the turn stamp, the since) come before the state: a report that says again what the agent
@@ -1167,7 +1178,10 @@ fn report_commands(pane: &str, report: &Report<'_>, stamp: &str) -> Commands {
     let mut commands = Commands::default();
     commands.drop_identity_of_another_agent(pane, report.kind);
     commands.end_restore_keep(pane);
-    commands.add_turn_stamp(pane, report.state, stamp);
+    let turn = report
+        .started_ns
+        .map_or_else(|| stamp.to_string(), |started| started.to_string());
+    commands.add_turn_stamp(pane, report.state, &turn);
     commands.set(pane, REPORT_STAMP_OPTION, stamp);
     commands.add_state(
         pane,
@@ -2965,6 +2979,7 @@ mod tests {
                 resume: None,
                 reporter: "x",
                 error: None,
+                started_ns: None,
             },
             "STAMP",
         )
@@ -3019,6 +3034,30 @@ mod tests {
             !commands.iter().any(|w| w.contains("@agent_turn STAMP")),
             "the stamp of work is not asked about: {commands:?}"
         );
+    }
+
+    #[test]
+    fn a_report_of_work_stamps_the_turn_when_its_hook_started_and_the_report_when_it_was_written() {
+        let commands = report_commands(
+            "%3",
+            &Report {
+                kind: "opencode",
+                state: AgentState::Working,
+                source: "hook:x",
+                session: Session::default(),
+                now: 100,
+                resume: None,
+                reporter: "x",
+                error: None,
+                started_ns: Some(1_790_000_000_000_000_000),
+            },
+            "STAMP",
+        )
+        .args();
+        let at_turn = at(&commands, "@agent_turn");
+        assert_eq!(commands[at_turn + 1], "1790000000000000000");
+        let at_report = at(&commands, REPORT_STAMP_OPTION);
+        assert_eq!(commands[at_report + 1], "STAMP");
     }
 
     #[test]
@@ -3486,6 +3525,7 @@ mod tests {
                 resume: None,
                 reporter: "x",
                 error: Some(&mark),
+                started_ns: None,
             },
             "STAMP",
         )
@@ -3521,6 +3561,7 @@ mod tests {
                 resume: Some(&resume),
                 reporter: "a,b",
                 error: None,
+                started_ns: None,
             },
             "STAMP",
         )

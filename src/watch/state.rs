@@ -9068,6 +9068,54 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_and_its_error_are_ordered_by_when_their_hooks_started() {
+        // A report of work stamps the turn when its hook started, as the error mark is dated, however
+        // late taw got to write either (`report-agent`, `report-error`).
+        let t0: u64 = 1_790_000_000_000;
+        let stamp = |ms: u64| Some((u128::from(ms) * 1_000_000).to_string());
+
+        // Work at t0, then a fast error 100 ms into the turn, then idle, all before one read: error.
+        let (mut arb, base) = watching(AgentState::Idle);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = stamp(t0);
+        idle.prev = with_error(idle.prev, t0 + 100);
+        let decision = read(&mut arb, base, 300, &idle);
+        assert!(
+            matches!(
+                &decision,
+                Decision::Reported {
+                    to: AgentState::Error,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        let written = update(&idle.prev, &decision);
+        assert_eq!(written.notice, error_notice());
+        assert_eq!(written.unset_error, None, "the error stays with its state");
+
+        // An error at t0, then the next turn's work 100 ms later and its idle: done, and the mark goes.
+        let (mut arb, base) = watching(AgentState::Working);
+        let mut idle = reported_pane(AgentState::Idle, false, false);
+        idle.turn = stamp(t0 + 100);
+        idle.prev = with_error(idle.prev, t0);
+        let decision = read(&mut arb, base, 300, &idle);
+        assert!(
+            matches!(
+                &decision,
+                Decision::Reported {
+                    to: AgentState::Done,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+        let written = update(&idle.prev, &decision);
+        assert_ne!(written.notice, error_notice());
+        assert_eq!(written.unset_error, Some(format!("{t0} rate_limit")));
+    }
+
+    #[test]
     fn a_reported_idle_over_error_stays_error_and_a_reported_working_replaces_it() {
         let (mut arb, base) = watching(AgentState::Error);
         let mut idle = reported_pane(AgentState::Idle, false, false);

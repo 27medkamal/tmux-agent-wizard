@@ -249,13 +249,11 @@ pub(crate) fn report_agent(
     let resume = checked_resume(source, agent, resume)?;
     let session = checked_session(session_id, session_path)?;
     forget_a_dead_pid(&ctx.tmux, &pane_id);
-    let error = (state == ReportState::Error).then(|| {
-        store::ErrorMark::new(
-            hook_started_ms(seq, store::now_millis()),
-            store::UNKNOWN_ERROR_KIND,
-            message,
-        )
-    });
+    // When the hook started, on one clock for the turn stamp a report of work moves and the error
+    // mark a report of an error records: the watcher orders the two by it.
+    let started_ns = hook_started_ns(seq, store::now_nanos());
+    let error = (state == ReportState::Error)
+        .then(|| store::ErrorMark::new(ms_of_ns(started_ns), store::UNKNOWN_ERROR_KIND, message));
 
     // The agent, its state, its owner and its session in one call: a watcher that read between
     // separate calls would see an agent that nobody owns (see `store::write_report`).
@@ -268,6 +266,7 @@ pub(crate) fn report_agent(
         resume: resume.as_ref(),
         reporter: source,
         error: error.as_ref(),
+        started_ns: Some(started_ns),
     };
     let taken = in_order(&ctx.tmux, &pane_id, source, seq, false, |order| {
         store::write_report(&ctx.tmux, &pane_id, &report, order).map_err(|e| {
@@ -387,17 +386,32 @@ const HOOK_START_WINDOW_MS: u64 = 10 * 60 * 1000;
 /// after it is taken as now) is the one; a `--seq` that reads as none of them, or no `--seq`, is
 /// `now_ms`.
 fn hook_started_ms(seq: Option<u64>, now_ms: u64) -> u64 {
-    let Some(seq) = seq else {
-        return now_ms;
+    ms_of_ns(hook_started_ns(seq, u128::from(now_ms) * NS_PER_MS))
+}
+
+/// When the hook that sent `seq` started, as [`hook_started_ms`] reads it, in nanoseconds since the
+/// epoch and to the precision the hook sent: the moment a report of work moves the turn stamp to
+/// ([`store::Report::started_ns`]), on the clock its error mark is dated by. `now_ns` when `seq` reads
+/// as no time.
+fn hook_started_ns(seq: Option<u64>, now_ns: u128) -> u128 {
+    let Some(seq) = seq.map(u128::from) else {
+        return now_ns;
     };
-    [1_000_000, 1_000, 1]
+    let now_ms = now_ns / NS_PER_MS;
+    [NS_PER_MS, 1_000, 1]
         .into_iter()
-        .map(|per_ms| seq / per_ms)
-        .find(|at| {
-            *at <= now_ms.saturating_add(1_000)
-                && now_ms.saturating_sub(*at) <= HOOK_START_WINDOW_MS
+        .find(|per_ms| {
+            let at = seq / per_ms;
+            at <= now_ms + 1_000 && now_ms.saturating_sub(at) <= u128::from(HOOK_START_WINDOW_MS)
         })
-        .map_or(now_ms, |at| at.min(now_ms))
+        .map_or(now_ns, |per_ms| (seq * (NS_PER_MS / per_ms)).min(now_ns))
+}
+
+const NS_PER_MS: u128 = 1_000_000;
+
+/// The whole milliseconds in `ns` nanoseconds, as an error mark is dated.
+fn ms_of_ns(ns: u128) -> u64 {
+    u64::try_from(ns / NS_PER_MS).unwrap_or(u64::MAX)
 }
 
 /// `pane report-error`: the error an agent's turn ended on, as its hook saw it (Claude's `StopFailure`):
@@ -793,6 +807,38 @@ mod tests {
         assert_eq!(hook_started_ms(Some((now + 60_000) * 1_000_000), now), now);
         // A clock a moment ahead is now.
         assert_eq!(hook_started_ms(Some((now + 500) * 1_000_000), now), now);
+    }
+
+    /// The turn stamp a report of work moves is read from its `--seq` as the error mark's time is, to
+    /// the precision the hook sent it, and is now when that says nothing of a time.
+    #[test]
+    fn a_turn_is_stamped_when_its_hook_started_on_the_clock_of_the_error_mark() {
+        let now_ms: u64 = 1_762_000_000_000;
+        let now = u128::from(now_ms) * 1_000_000 + 123_456;
+        let started = now_ms - 4_000;
+        let ns = u128::from(started) * 1_000_000;
+        assert_eq!(
+            hook_started_ns(Some(started * 1_000_000 + 999_999), now),
+            ns + 999_999
+        );
+        assert_eq!(hook_started_ns(Some(started * 1_000 + 7), now), ns + 7_000);
+        assert_eq!(hook_started_ns(Some(started), now), ns);
+        assert_eq!(hook_started_ns(None, now), now);
+        assert_eq!(hook_started_ns(Some(42), now), now);
+        assert_eq!(hook_started_ns(Some((now_ms + 500) * 1_000_000), now), now);
+        // The mark of the same --seq is the same moment in whole milliseconds.
+        for seq in [
+            started * 1_000_000 + 999_999,
+            started * 1_000 + 7,
+            started,
+            42,
+        ] {
+            assert_eq!(
+                ms_of_ns(hook_started_ns(Some(seq), now)),
+                hook_started_ms(Some(seq), now_ms),
+                "{seq}"
+            );
+        }
     }
 
     /// The unset asks tmux, in the invocation that makes it, whether the record still holds the pid that

@@ -57,12 +57,13 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The colour of an agent state, matching the status rail: blocked attention, working
-    /// blue, done green, idle dim, unknown magenta. `None` (a space with no agents) is
+    /// The colour of an agent state, matching the status rail: blocked attention, error red
+    /// (never the attention colour, so an error does not read as blocked), working blue, done green, idle dim, unknown magenta. `None` (a space with no agents) is
     /// dim.
     pub fn state_color(&self, state: Option<AgentState>) -> Color {
         match state {
             Some(AgentState::Blocked) => self.attention,
+            Some(AgentState::Error) => self.red,
             Some(AgentState::Working) => self.blue,
             Some(AgentState::Done) => self.green,
             Some(AgentState::Idle) => self.dim,
@@ -601,6 +602,17 @@ mod tests {
         assert_eq!(t.state_color(Some(AgentState::Idle)), t.dim);
         assert_eq!(t.state_color(Some(AgentState::Unknown)), t.magenta);
         assert_eq!(t.state_color(None), t.dim);
+    }
+
+    /// An error is drawn red in every theme, never in the attention colour, so it never reads
+    /// as blocked (in dots mode the colour is all that tells them apart).
+    #[test]
+    fn an_error_is_drawn_red_not_in_the_attention_colour() {
+        for name in ["catppuccin", "terminal"] {
+            let t = resolve(name, &BTreeMap::new()).theme;
+            assert_eq!(t.state_color(Some(AgentState::Error)), t.red, "{name}");
+            assert_ne!(t.red, t.attention, "{name}");
+        }
     }
 
     #[test]

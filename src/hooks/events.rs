@@ -129,6 +129,11 @@ pub const EVENTS: &[Event] = &[
         going_away: false,
     },
     Event {
+        name: "agent.error",
+        when: "an agent hits an error and is waiting for you",
+        going_away: false,
+    },
+    Event {
         name: "agent.working",
         when: "an agent starts working",
         going_away: false,
@@ -195,8 +200,8 @@ pub fn goes_away(name: &str) -> bool {
         .any(|event| event.name == name && event.going_away)
 }
 
-/// The four states an `agent.*` event is named for.
-pub const AGENT_STATES: [&str; 4] = ["blocked", "done", "idle", "working"];
+/// The five states an `agent.*` event is named for.
+pub const AGENT_STATES: [&str; 5] = ["blocked", "done", "error", "idle", "working"];
 
 /// The `agent.<state>` event a `pane.agent_status_changed` payload is also, if it is one:
 /// the same moment, seen as "an agent went into this state". Only a change of state is one.
@@ -218,7 +223,13 @@ pub fn agent_event(payload: &Value) -> Option<&'static str> {
 }
 
 /// [`AGENT_STATES`] as event names, in the same order.
-pub const AGENT_EVENTS: [&str; 4] = ["agent.blocked", "agent.done", "agent.idle", "agent.working"];
+pub const AGENT_EVENTS: [&str; 5] = [
+    "agent.blocked",
+    "agent.done",
+    "agent.error",
+    "agent.idle",
+    "agent.working",
+];
 
 #[cfg(test)]
 mod tests {
@@ -235,10 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn the_four_agent_states_and_the_notification_are_events() {
+    fn the_five_agent_states_and_the_notification_are_events() {
         for name in [
             "agent.blocked",
             "agent.done",
+            "agent.error",
             "agent.idle",
             "agent.working",
             NOTIFICATION,
@@ -264,10 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn a_change_into_each_of_the_four_states_is_that_agent_event() {
+    fn a_change_into_each_of_the_five_states_is_that_agent_event() {
         for (state, event) in [
             ("blocked", "agent.blocked"),
             ("done", "agent.done"),
+            ("error", "agent.error"),
             ("idle", "agent.idle"),
             ("working", "agent.working"),
         ] {
@@ -281,6 +294,33 @@ mod tests {
         // The first state an agent is seen in is a change into it.
         assert_eq!(
             agent_event(&status(None, Some("working"), false)),
+            Some("agent.working")
+        );
+    }
+
+    /// A change into `error`, whatever state it came from, is `agent.error`, carried by the same
+    /// status payload as every other change; staying in `error` is no new event.
+    #[test]
+    fn a_change_into_error_is_agent_error() {
+        for from in [
+            Some("working"),
+            Some("idle"),
+            Some("done"),
+            Some("blocked"),
+            None,
+        ] {
+            assert_eq!(
+                agent_event(&status(from, Some("error"), false)),
+                Some("agent.error"),
+                "{from:?}"
+            );
+        }
+        assert_eq!(
+            agent_event(&status(Some("error"), Some("error"), false)),
+            None
+        );
+        assert_eq!(
+            agent_event(&status(Some("error"), Some("working"), false)),
             Some("agent.working")
         );
     }

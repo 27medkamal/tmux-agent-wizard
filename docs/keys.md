@@ -91,7 +91,7 @@ down and up through the rows, so `ctrl-k` does not kill to the end of the line h
 as it does in a prompt.
 Matching is fzf syntax (space is AND, `'exact`, `^prefix`, `suffix$`, `!negate`)
 over each row's name, its session, its target, an agent's state word (`blocked`,
-`done`, `idle`, `working`, `unknown`, `suspended`, as the row draws it), an agent's title while
+`error`, `done`, `idle`, `working`, `unknown`, `suspended`, as the row draws it), an agent's title while
 `[ui] titles` is on and, for a header, the
 session's branch and git flags while `[ui] show_git` draws them, so `/blocked` lists the
 blocked agents under their sessions' headers. A title is found by the words in it as you
@@ -304,6 +304,7 @@ its own glyph, `dots` gives every state the same `●` in a different colour.
 | `symbols` | `dots` | State | Means |
 |---|---|---|---|
 | `⏸` | `●` in the attention colour (peach by default; yellow in the status token) | blocked | waiting on you |
+| `✗` | `●` in red | error | hit an error, waiting on you |
 | `✓` | `●` green | done | finished, you have not looked yet |
 | `⏵` | `●` blue | working | busy |
 | `○` | `●` grey | idle | looked at, or quiet |
@@ -334,11 +335,11 @@ of the row in white (the state, elapsed time and title, a plain pane's `▢`, an
 in the flat list the session name). Every other row keeps those dim, and a row
 that needs you keeps its own colour end to end.
 
-Attention order, worst first: **blocked and not looked at**, blocked and looked at,
+Attention order, worst first: **blocked or error and not looked at**, blocked or error and looked at,
 **done**, idle, working, unknown: `[ui] agent_panel_sort = "attention"`'s ordering
 for the flat list, ties broken by the newest state change then tmux's own order.
 The first three tiers are hot: counted on the border, each in its state's colour
-(blocked in the attention colour, done in green). `Tab` and `prefix + O` do not walk this order: they walk one group of it (see
+(blocked in the attention colour, error in red, done in green). `Tab` and `prefix + O` do not walk this order: they walk one group of it (see
 "Next up"), in tmux order, top to bottom, wrapping. `done` means it finished while
 you were not looking at it (glancing at it earlier does not count), and looking at
 the pane turns it `idle`, which outranks `working`: an agent waiting at its prompt is

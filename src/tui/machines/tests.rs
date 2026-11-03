@@ -355,6 +355,52 @@ fn an_agent_suspended_on_another_machine_is_suspended_in_its_row() {
     assert!(!merged.agents[0].suspended);
 }
 
+/// An agent in `error` on a far machine comes over the wire as the word and is read back as the
+/// state, counted on its machine's line.
+#[test]
+fn an_error_on_a_far_machine_makes_the_round_trip() {
+    let agent = AgentRow {
+        pane_id: "%7".into(),
+        state: Some(AgentState::Error),
+        ..AgentRow::default()
+    };
+    let mut state = small_state();
+    state.agents[0].state = WireAgent::from(&agent).state;
+    assert_eq!(state.agents[0].state.as_deref(), Some("error"));
+    let merged = merge(
+        Snapshot::default(),
+        &[view_with("studio", Some(state))],
+        NOW,
+    );
+    assert_eq!(merged.agents[0].state, Some(AgentState::Error));
+    let HeaderTail::Counts(counts) = header_tail(&merged, Some(0)) else {
+        panic!("a live machine that lists sessions is counted");
+    };
+    assert_eq!(counts, [(AgentState::Error, 1)]);
+}
+
+/// What an older taw does with a newer machine's state: a word it does not know keeps the agent's
+/// row, with no state, and counts it nowhere (here as `error` was before taw knew it).
+#[test]
+fn an_agent_in_a_state_word_taw_does_not_know_keeps_its_row_and_no_count() {
+    let mut state = small_state();
+    let agents = state.agents.len();
+    state.agents[0].state = Some("stuck".into());
+    let merged = merge(
+        Snapshot::default(),
+        &[view_with("studio", Some(state))],
+        NOW,
+    );
+    assert_eq!(merged.agents.len(), agents, "the row stays");
+    assert_eq!(merged.agents[0].state, None);
+    let HeaderTail::Counts(counts) = header_tail(&merged, Some(0)) else {
+        panic!("a live machine that lists sessions is counted");
+    };
+    let counted: usize = counts.iter().map(|&(_, n)| n).sum();
+    let known = merged.agents.iter().filter(|a| a.state.is_some()).count();
+    assert_eq!(counted, known, "{counts:?}");
+}
+
 #[test]
 fn a_state_word_taw_does_not_know_is_no_state() {
     let mut state = small_state();
@@ -730,6 +776,29 @@ fn a_header_is_a_rule_with_the_name_in_bold_accent_then_counts_in_the_rows_glyph
     assert_eq!(
         buf[(done_x, y)].fg,
         theme.state_color(Some(AgentState::Done))
+    );
+}
+
+/// A machine's line counts an error after blocked and before done.
+#[test]
+fn a_machine_line_counts_an_error_after_blocked() {
+    let mut snap = snapshot();
+    let states = [AgentState::Done, AgentState::Error, AgentState::Blocked];
+    for (at, agent) in snap.agents.iter_mut().enumerate() {
+        agent.state = Some(*states.get(at).unwrap_or(&AgentState::Working));
+    }
+    let working = snap.agents.len() - states.len();
+    let HeaderTail::Counts(counts) = header_tail(&snap, None) else {
+        panic!("this machine's header is counts");
+    };
+    assert_eq!(
+        counts,
+        [
+            (AgentState::Blocked, 1),
+            (AgentState::Error, 1),
+            (AgentState::Done, 1),
+            (AgentState::Working, working),
+        ]
     );
 }
 

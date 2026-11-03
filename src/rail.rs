@@ -12,6 +12,7 @@ use crate::tmux::{PaneInfo, Tmux};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub blocked: usize,
+    pub error: usize,
     pub working: usize,
     pub done: usize,
     pub idle: usize,
@@ -25,6 +26,7 @@ pub fn counts(panes: &[PaneInfo]) -> Counts {
     for pane in panes {
         match pane.agent.state {
             Some(AgentState::Blocked) => c.blocked += 1,
+            Some(AgentState::Error) => c.error += 1,
             Some(AgentState::Working) => c.working += 1,
             Some(AgentState::Done) => c.done += 1,
             Some(AgentState::Idle) => c.idle += 1,
@@ -36,7 +38,7 @@ pub fn counts(panes: &[PaneInfo]) -> Counts {
 }
 
 /// One rendered rail entry: the glyph and colour for a state, in the fixed
-/// blocked -> working -> done -> idle -> unknown order.
+/// blocked, error, working, done, idle, unknown order.
 struct Entry {
     count: usize,
     colour: &'static str,
@@ -44,9 +46,10 @@ struct Entry {
     symbol: &'static str,
 }
 
-const ENTRIES: [(&str, &str, &str); 5] = [
+const ENTRIES: [(&str, &str, &str); 6] = [
     // (colour, dot glyph, symbol glyph), one row per state, in rail order.
     ("yellow", "\u{25cf}", "\u{23f8}"),      // blocked: ● / ⏸
+    ("red", "\u{25cf}", "\u{2717}"),         // error:   ● / ✗
     ("blue", "\u{25cf}", "\u{23f5}"),        // working: ● / ⏵
     ("green", "\u{25cf}", "\u{2713}"),       // done:    ● / ✓
     ("brightblack", "\u{25cf}", "\u{25cb}"), // idle:    ● / ○
@@ -54,11 +57,11 @@ const ENTRIES: [(&str, &str, &str); 5] = [
 ];
 
 /// Renders `c` as the rail text: one `#[fg=<colour>]<glyph><n>` per non-zero state,
-/// space-separated, in blocked -> working -> done -> idle -> unknown order, ending in
+/// space-separated, in blocked, error, working, done, idle, unknown order, ending in
 /// `#[default]`. `"dots"` uses `●` for every state; `"symbols"` uses a distinct glyph
-/// per state (`⏸ ⏵ ✓ ○ ?`). `""` when every count is zero.
+/// per state (`⏸ ✗ ⏵ ✓ ○ ?`). `""` when every count is zero.
 pub fn render(c: &Counts, style: StatusIndicators) -> String {
-    let counts = [c.blocked, c.working, c.done, c.idle, c.unknown];
+    let counts = [c.blocked, c.error, c.working, c.done, c.idle, c.unknown];
     let entries: Vec<Entry> = counts
         .into_iter()
         .zip(ENTRIES)
@@ -159,6 +162,7 @@ mod tests {
             c,
             Counts {
                 blocked: 1,
+                error: 0,
                 working: 3,
                 done: 2,
                 idle: 0,
@@ -182,6 +186,7 @@ mod tests {
     fn render_dots_style_uses_a_coloured_dot_per_state() {
         let c = Counts {
             blocked: 1,
+            error: 0,
             working: 3,
             done: 0,
             idle: 0,
@@ -197,6 +202,7 @@ mod tests {
     fn render_symbols_style_uses_a_distinct_glyph_per_state() {
         let c = Counts {
             blocked: 1,
+            error: 0,
             working: 3,
             done: 2,
             idle: 0,
@@ -215,6 +221,7 @@ mod tests {
         // this proves render follows the documented rail order, not struct order.
         let c = Counts {
             blocked: 1,
+            error: 0,
             working: 0,
             done: 0,
             idle: 3,
@@ -230,6 +237,7 @@ mod tests {
     fn render_symbols_glyphs_match_the_spec_table() {
         let one_of_each = Counts {
             blocked: 1,
+            error: 0,
             working: 1,
             done: 1,
             idle: 1,
@@ -241,5 +249,25 @@ mod tests {
         assert!(text.contains('\u{2713}'), "done glyph ✓: {text}");
         assert!(text.contains('\u{25cb}'), "idle glyph ○: {text}");
         assert!(text.contains('?'), "unknown glyph ?: {text}");
+    }
+
+    #[test]
+    fn an_agent_with_an_error_is_counted_and_drawn_second_in_red() {
+        let panes = [
+            pane_with_state(Some(AgentState::Done)),
+            pane_with_state(Some(AgentState::Error)),
+            pane_with_state(Some(AgentState::Blocked)),
+            pane_with_state(Some(AgentState::Working)),
+        ];
+        let c = counts(&panes);
+        assert_eq!((c.blocked, c.error, c.working, c.done), (1, 1, 1, 1));
+        assert_eq!(
+            render(&c, StatusIndicators::Symbols),
+            "#[fg=yellow]\u{23f8}1 #[fg=red]\u{2717}1 #[fg=blue]\u{23f5}1 #[fg=green]\u{2713}1#[default]"
+        );
+        assert_eq!(
+            render(&c, StatusIndicators::Dots),
+            "#[fg=yellow]\u{25cf}1 #[fg=red]\u{25cf}1 #[fg=blue]\u{25cf}1 #[fg=green]\u{25cf}1#[default]"
+        );
     }
 }

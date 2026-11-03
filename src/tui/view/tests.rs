@@ -609,6 +609,62 @@ fn with_agents(app: &mut App, changes: &[(&str, AgentState, bool)]) {
     app.set_snapshot(snap);
 }
 
+/// An agent that hit an error is counted in the chip after blocked and before done, its `✗` red
+/// and bold; with no error the chip is today's, with no `✗` in it.
+#[test]
+fn an_error_is_counted_in_the_chip_after_blocked_in_red() {
+    let cfg = config("");
+    let mut app = app(&cfg);
+    let theme = app.theme;
+    let lines = lines_of(&frame(&mut app, W, H));
+    let (y, _) = find(&lines, "\u{23f8}1 \u{2713}1 need you");
+    assert!(!lines[y].contains('\u{2717}'), "{}", lines[y]);
+    with_agents(
+        &mut app,
+        &[
+            ("%341", AgentState::Blocked, false),
+            ("%221", AgentState::Blocked, false),
+            ("%222", AgentState::Error, false),
+        ],
+    );
+    let buffer = frame(&mut app, W, H);
+    let lines = lines_of(&buffer);
+    let (y, x) = find(&lines, "\u{23f8}2 \u{2717}1 \u{2713}1 need you");
+    assert_eq!(y, 0, "on the tree's top border");
+    let cell = &buffer[(x as u16 + 3, y as u16)];
+    assert_eq!(
+        (cell.fg, cell.modifier.contains(Modifier::BOLD)),
+        (theme.red, true)
+    );
+}
+
+/// A folded header counts an error after blocked and before done, whatever order its agents
+/// come in.
+#[test]
+fn a_folded_header_counts_an_error_after_blocked() {
+    let cfg = config("");
+    let mut app = app(&cfg);
+    let mut snap = app.snap.clone();
+    let space = snap.spaces[0].session_id.clone();
+    let states = [AgentState::Done, AgentState::Error, AgentState::Blocked];
+    for (at, agent) in snap.agents.iter_mut().enumerate() {
+        agent.session_id = space.clone();
+        agent.state = Some(*states.get(at).unwrap_or(&AgentState::Working));
+    }
+    let working = snap.agents.len() - states.len();
+    app.set_snapshot(snap);
+    let space = app.snap.spaces[0].clone();
+    assert_eq!(
+        state_counts(&app, &space),
+        [
+            (AgentState::Blocked, 1),
+            (AgentState::Error, 1),
+            (AgentState::Done, 1),
+            (AgentState::Working, working),
+        ]
+    );
+}
+
 /// The chip is drawn as what needs you, by kind: each group is the state's own glyph and
 /// count in the state's own colour, bold, and the words after them are the text colour, not
 /// bold, so a green row never sits under a count in the blocked colour.

@@ -32,7 +32,7 @@ worktree. One of them has been waiting on a permission prompt for twenty minutes
 finished an hour ago. You find out by flicking through windows.
 
 **taw** reads every pane and shows you. `prefix + A` opens one tree of every session and agent,
-with each one's state: blocked, working, done or idle. `Tab` goes to the one that needs you,
+with each one's state: blocked, error, working, done or idle. `Tab` goes to the one that needs you,
 `Enter` takes you there. Not in the popup? A toast says who needs you, and `prefix + O` jumps
 there. After a reboot, the agents come back in the conversation they were in, once each agent's
 hook is installed.

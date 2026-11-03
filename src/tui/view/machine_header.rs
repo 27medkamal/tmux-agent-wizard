@@ -445,7 +445,39 @@ mod tests {
         assert_eq!(text(&line).width(), 80);
     }
 
-    /// The glyph-and-count pieces a header carries: any of the five state icons followed by a digit.
+    /// An idle agent that hit an error instead: the header counts it after blocked, in its `✗`,
+    /// drawn red.
+    #[test]
+    fn this_machines_header_counts_an_error_after_blocked_in_red() {
+        let cfg = cfg();
+        let mut a = app(&cfg);
+        let mut snap = a.snap.clone();
+        let idle = snap
+            .agents
+            .iter_mut()
+            .find(|agent| agent.machine.is_none() && agent.state == Some(AgentState::Idle))
+            .expect("an idle agent of this machine's");
+        idle.state = Some(AgentState::Error);
+        a.set_snapshot(snap);
+        let line = drawn(&a, None, 80);
+        let icon = |state| data::state_icon(Some(state), cfg.ui.status_indicators);
+        let counts = format!(
+            "{}1 {}1 {}2 {}1",
+            icon(AgentState::Blocked),
+            icon(AgentState::Error),
+            icon(AgentState::Working),
+            icon(AgentState::Idle),
+        );
+        assert!(text(&line).contains(&counts), "{}", text(&line));
+        let cross = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains(icon(AgentState::Error)))
+            .expect("the error count");
+        assert_eq!(cross.style.fg, Some(a.theme.red));
+    }
+
+    /// The glyph-and-count pieces a header carries: any of the six state icons followed by a digit.
     fn has_counts(line: &str) -> bool {
         let indicators = Config::default().ui.status_indicators;
         COUNTS.iter().any(|&state| {

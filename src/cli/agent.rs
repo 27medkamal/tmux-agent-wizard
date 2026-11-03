@@ -27,6 +27,7 @@ pub enum StatusArg {
     Working,
     Blocked,
     Done,
+    Error,
     Unknown,
 }
 
@@ -37,6 +38,7 @@ impl StatusArg {
             StatusArg::Working => AgentState::Working,
             StatusArg::Blocked => AgentState::Blocked,
             StatusArg::Done => AgentState::Done,
+            StatusArg::Error => AgentState::Error,
             StatusArg::Unknown => AgentState::Unknown,
         }
     }
@@ -3140,6 +3142,7 @@ mod tests {
             (StatusArg::Working, AgentState::Working),
             (StatusArg::Blocked, AgentState::Blocked),
             (StatusArg::Done, AgentState::Done),
+            (StatusArg::Error, AgentState::Error),
             (StatusArg::Unknown, AgentState::Unknown),
         ] {
             assert_eq!(arg.state(), state);

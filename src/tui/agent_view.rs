@@ -328,10 +328,11 @@ fn status(row: &AgentRow) -> String {
 }
 
 /// How much this agent wants the user, herdr's `tab_attention_priority`: blocked above
-/// finished-unseen above working above idle above unknown.
+/// finished-unseen above working above idle above unknown; an error wants the user as much as
+/// blocked does (herdr's "needs you").
 fn attention(state: Option<AgentState>) -> u8 {
     match state {
-        Some(AgentState::Blocked) => 4,
+        Some(AgentState::Blocked | AgentState::Error) => 4,
         Some(AgentState::Done) => 3,
         Some(AgentState::Working) => 2,
         Some(AgentState::Idle) => 1,

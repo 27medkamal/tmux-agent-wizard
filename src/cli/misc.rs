@@ -47,6 +47,7 @@ pub(crate) fn status(ctx: &Ctx, cmd: Option<StatusCmd>) -> (Sub, anyhow::Result<
 fn counts_json(counts: &rail::Counts) -> Value {
     json!({
         "blocked": counts.blocked,
+        "error": counts.error,
         "working": counts.working,
         "done": counts.done,
         "idle": counts.idle,

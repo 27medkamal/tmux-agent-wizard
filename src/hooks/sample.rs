@@ -164,6 +164,7 @@ pub fn sample_of(event: &str, story: &Story) -> Option<Sample> {
         "agent.working" => ("idle", "working"),
         "agent.idle" => ("working", "idle"),
         "agent.done" => ("working", "done"),
+        "agent.error" => ("working", "error"),
         _ => ("working", "working"),
     };
     let dir = PathBuf::from(&story.session.session_path);
@@ -235,7 +236,8 @@ pub fn sample_of(event: &str, story: &Story) -> Option<Sample> {
         | "agent.blocked"
         | "agent.working"
         | "agent.idle"
-        | "agent.done" => json!({
+        | "agent.done"
+        | "agent.error" => json!({
             "pane_id": pane_id,
             "workspace_id": workspace_id,
             "agent": "claude",
@@ -596,6 +598,7 @@ mod tests {
             ("agent.working", "working", "idle"),
             ("agent.idle", "idle", "working"),
             ("agent.done", "done", "working"),
+            ("agent.error", "error", "working"),
             ("pane.agent_status_changed", "blocked", "working"),
         ] {
             let built = built(event);

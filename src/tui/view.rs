@@ -119,14 +119,9 @@ const PLACEHOLDER: &str = "search\u{2026}";
 const SEPARATOR: &str = "  \u{b7}  ";
 
 /// The states a folded header counts, in the order it counts them: what needs you first,
-/// then what is busy, then what is quiet.
-pub(crate) const COUNTS: [AgentState; 5] = [
-    AgentState::Blocked,
-    AgentState::Done,
-    AgentState::Working,
-    AgentState::Idle,
-    AgentState::Unknown,
-];
+/// then what is busy, then what is quiet. The one order of [`attention::STATE_ORDER`], so the
+/// sessions header's chip of what needs you tells its states in this order too.
+pub(crate) const COUNTS: [AgentState; 6] = attention::STATE_ORDER;
 
 /// What the app's top line says while it waits for tmux with nothing true to show: going into a session, coming
 /// back to the list, and starting. [`loading_session`] adds the session's name when it is known.
@@ -1363,7 +1358,7 @@ fn pane_lines(
         // needs you, which wins.
         let lit = if attention::hot(agent.state, agent.seen) {
             let mut style = Style::default().fg(app.theme.state_color(agent.state));
-            if agent.state == Some(AgentState::Blocked) {
+            if matches!(agent.state, Some(AgentState::Blocked | AgentState::Error)) {
                 style = style.add_modifier(Modifier::BOLD);
             }
             rows::Lit::Hot(style)
@@ -1391,7 +1386,7 @@ fn pane_lines(
             let hot = attention::hot(agent.state, agent.seen);
             let colour = theme.state_color(agent.state);
             let mut hot_style = Style::default().fg(colour);
-            if agent.state == Some(AgentState::Blocked) {
+            if matches!(agent.state, Some(AgentState::Blocked | AgentState::Error)) {
                 hot_style = hot_style.add_modifier(Modifier::BOLD);
             }
             let (what_style, where_style, tail_style) = if hot {

@@ -59,6 +59,7 @@ pane; they are hooks only, as the `agent.*` events are.
 | `worktree.removed` | taw removes a worktree |
 | `pane.agent_status_changed` | an agent changes state, or a pane gains or loses one |
 | `agent.blocked` | an agent becomes blocked and is waiting for you |
+| `agent.error` | an agent hits an error and is waiting for you |
 | `agent.working` | an agent starts working |
 | `agent.idle` | an agent goes idle, at its prompt |
 | `agent.done` | an agent finishes while you are not looking |

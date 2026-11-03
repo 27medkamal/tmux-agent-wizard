@@ -21,10 +21,22 @@ use std::collections::HashMap;
 use crate::store::AgentState;
 use crate::tmux::{PaneInfo, SessionInfo};
 
+/// The states in the order every count of them is drawn: the folded headers, the machine lines
+/// and the sessions header's chip of what needs you ([`hot_by_state`] breaks a tie of tiers by
+/// this place), so an error is always told after blocked and before done.
+pub const STATE_ORDER: [AgentState; 6] = [
+    AgentState::Blocked,
+    AgentState::Error,
+    AgentState::Done,
+    AgentState::Working,
+    AgentState::Idle,
+    AgentState::Unknown,
+];
+
 /// Human labels for tiers `0..=5`, in [`tier`]'s order.
 pub const TIER_NAMES: [&str; 6] = [
-    "blocked, not looked at",
-    "blocked, looked at",
+    "blocked or error, not looked at",
+    "blocked or error, looked at",
     "done, not looked at",
     "idle, or done and looked at",
     "working",
@@ -44,16 +56,16 @@ pub fn is_agent(p: &PaneInfo) -> bool {
     p.agent.kind.is_some() || p.agent.state.is_some()
 }
 
-/// The attention tier for an agent in `state`, having been `seen` or not: 0 blocked and
-/// unseen, 1 blocked and seen, 2 done and unseen, 3 idle — and done once looked at, since
+/// The attention tier for an agent in `state`, having been `seen` or not: 0 blocked (or
+/// error) and unseen, 1 blocked (or error) and seen, 2 done and unseen, 3 idle — and done once looked at, since
 /// a finished agent you have already seen is as quiet as an idle one — 4 working, 5
 /// unknown (also a missing state, since a pane can be an agent pane on `kind` alone before
 /// a state is reported). Blocked keeps its place looked at or not: the agent cannot
-/// proceed until someone acts. An agent waiting at its prompt is something to come back
+/// proceed until someone acts, and an agent that hit an error waits on you the same way. An agent waiting at its prompt is something to come back
 /// to, a running one is not.
 pub fn tier(state: Option<AgentState>, seen: bool) -> u8 {
     match state {
-        Some(AgentState::Blocked) => {
+        Some(AgentState::Blocked | AgentState::Error) => {
             if seen {
                 1
             } else {
@@ -171,7 +183,7 @@ pub fn position(p: &PaneInfo, session_order: &HashMap<String, usize>) -> Positio
 
 /// The agents that need you ([`hot`]), counted by the state that needs it, most urgent
 /// first: each group is placed by the [`tier`] of its most urgent member, so blocked comes
-/// before done, and a state nothing needing you is in is not listed. `agents` is each
+/// before done, groups of one tier (blocked and error) in [`STATE_ORDER`], and a state nothing needing you is in is not listed. `agents` is each
 /// agent's state and whether it has been looked at.
 ///
 /// The tree border counts what needs you this way, each group in its state's
@@ -195,7 +207,8 @@ pub fn hot_by_state(
             None => groups.push((tier, state, 1)),
         }
     }
-    groups.sort_by_key(|&(tier, ..)| tier);
+    let place = |state: AgentState| STATE_ORDER.iter().position(|&s| s == state);
+    groups.sort_by_key(|&(tier, state, _)| (tier, place(state)));
     groups
         .into_iter()
         .map(|(_, state, count)| (state, count))
@@ -332,13 +345,42 @@ mod tests {
         );
     }
 
+    /// An agent that hit an error needs you as a blocked one does: tier 0 unseen, 1 looked at
+    /// (looking does not make it idle), in "need you", and its group comes after blocked's and
+    /// before done's whatever order the panes come in.
+    #[test]
+    fn an_error_takes_blockeds_tiers_and_is_counted_after_blocked() {
+        use AgentState::*;
+        assert_eq!(tier(Some(Error), false), 0);
+        assert_eq!(tier(Some(Error), true), 1);
+        assert!(hot(Some(Error), false));
+        assert!(hot(Some(Error), true));
+        assert_eq!(TIER_NAMES[0], "blocked or error, not looked at");
+        assert_eq!(TIER_NAMES[1], "blocked or error, looked at");
+        let forward = [
+            (Some(Blocked), false),
+            (Some(Blocked), false),
+            (Some(Error), false),
+            (Some(Done), false),
+        ];
+        let mut reverse = forward;
+        reverse.reverse();
+        for panes in [forward, reverse] {
+            assert_eq!(
+                hot_by_state(panes),
+                [(Blocked, 2), (Error, 1), (Done, 1)],
+                "{panes:?}"
+            );
+        }
+    }
+
     /// The membership and the order are read off [`hot`] and [`tier`], never a list of their
     /// own: every state that can need you is in some tier 0 to 2, and a state the tiers put
     /// ahead of another comes first.
     #[test]
     fn the_split_follows_the_tiers_for_every_state() {
         use AgentState::*;
-        let every = [Blocked, Done, Working, Idle, Unknown];
+        let every = [Blocked, Error, Done, Working, Idle, Unknown];
         for seen in [false, true] {
             let split = hot_by_state(every.map(|state| (Some(state), seen)));
             let needing: Vec<AgentState> = every

@@ -15,6 +15,8 @@ pub enum AgentState {
     Working,
     Blocked,
     Done,
+    /// The agent hit an error and waits on the person (herdr's `error`); like `Blocked` it needs you.
+    Error,
     Unknown,
 }
 
@@ -26,6 +28,7 @@ impl AgentState {
             AgentState::Working => "working",
             AgentState::Blocked => "blocked",
             AgentState::Done => "done",
+            AgentState::Error => "error",
             AgentState::Unknown => "unknown",
         }
     }
@@ -53,6 +56,7 @@ impl FromStr for AgentState {
             "working" => Ok(AgentState::Working),
             "blocked" => Ok(AgentState::Blocked),
             "done" => Ok(AgentState::Done),
+            "error" => Ok(AgentState::Error),
             "unknown" => Ok(AgentState::Unknown),
             other => anyhow::bail!("invalid agent state: '{other}'"),
         }
@@ -2066,6 +2070,7 @@ mod tests {
             (AgentState::Working, "working"),
             (AgentState::Blocked, "blocked"),
             (AgentState::Done, "done"),
+            (AgentState::Error, "error"),
             (AgentState::Unknown, "unknown"),
         ] {
             assert_eq!(state.to_string(), text);
@@ -2727,6 +2732,13 @@ mod tests {
         assert_eq!(
             Final::parse(" idle 5 \n").map(|left| left.state),
             Some(AgentState::Idle)
+        );
+        assert_eq!(
+            Final::parse("error 1700000000123"),
+            Some(Final {
+                state: AgentState::Error,
+                at: 1_700_000_000_123
+            })
         );
         // A pane that held no state when it was cleared left nothing to answer with.
         for text in [

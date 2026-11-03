@@ -30,11 +30,11 @@ The plugin never downloads over a link of yours: build again with
 `bin/taw` and load the plugin again.
 
 **"The dots are all the same colour."** They are, in `dots` mode: that is what the
-mode means: one `●` per state, distinguished by colour alone (yellow blocked, blue
-working, green done, grey idle, magenta unknown). Two fixes, and they stack:
+mode means: one `●` per state, distinguished by colour alone (yellow blocked, red
+error, blue working, green done, grey idle, magenta unknown). Two fixes, and they stack:
 
 - `[ui] status_indicators = "symbols"` (the default) gives each state its own
-    glyph instead: `⏸` `⏵` `✓` `○` `?`. `?` in the popup shows the whole legend,
+    glyph instead: `⏸` `✗` `⏵` `✓` `○` `?`. `?` in the popup shows the whole legend,
     including `▢` for a pane with no agent and `◌` for a closed worktree. A row of a machine that is not connected is drawn dim, with no state colour, after every connected row, and counts for nothing in the state counts.
 
 - `[theme] name = "terminal"` drops the built-in themes' RGB values and uses your

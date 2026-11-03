@@ -284,16 +284,17 @@ impl AgentRow {
 }
 
 /// The worst state among `states`, in rollup order
-/// blocked > working > done > idle > unknown. `None` when `states` is empty.
+/// blocked > error > working > done > idle > unknown. `None` when `states` is empty.
 pub fn rollup(states: impl IntoIterator<Item = Option<AgentState>>) -> Option<AgentState> {
     fn rank(state: Option<AgentState>) -> u8 {
         match state {
             Some(AgentState::Blocked) => 0,
-            Some(AgentState::Working) => 1,
-            Some(AgentState::Done) => 2,
-            Some(AgentState::Idle) => 3,
-            Some(AgentState::Unknown) => 4,
-            None => 5,
+            Some(AgentState::Error) => 1,
+            Some(AgentState::Working) => 2,
+            Some(AgentState::Done) => 3,
+            Some(AgentState::Idle) => 4,
+            Some(AgentState::Unknown) => 5,
+            None => 6,
         }
     }
     states
@@ -907,6 +908,7 @@ pub fn state_icon(state: Option<AgentState>, indicators: StatusIndicators) -> &'
     match (indicators, state) {
         (StatusIndicators::Dots, Some(_)) => "\u{25cf}",
         (StatusIndicators::Symbols, Some(AgentState::Blocked)) => "\u{23f8}",
+        (StatusIndicators::Symbols, Some(AgentState::Error)) => "\u{2717}",
         (StatusIndicators::Symbols, Some(AgentState::Working)) => "\u{23f5}",
         (StatusIndicators::Symbols, Some(AgentState::Done)) => "\u{2713}",
         (StatusIndicators::Symbols, Some(AgentState::Idle)) => "\u{25cb}",
@@ -1812,6 +1814,21 @@ mod tests {
         row.display = Some("Reviewer".to_string());
         assert_eq!(row.agent_label(), "Reviewer");
         assert_eq!(AgentRow::default().agent_label(), "unknown");
+    }
+
+    /// An agent that hit an error is a `✗` with symbols and a `●` with dots, and the worst
+    /// state of a group ranks it with blocked, right after it.
+    #[test]
+    fn an_error_is_a_cross_or_a_dot_and_ranks_right_after_blocked() {
+        use AgentState::*;
+        assert_eq!(
+            state_icon(Some(Error), StatusIndicators::Symbols),
+            "\u{2717}"
+        );
+        assert_eq!(state_icon(Some(Error), StatusIndicators::Dots), "\u{25cf}");
+        assert_eq!(rollup([Some(Working), Some(Error)]), Some(Error));
+        assert_eq!(rollup([Some(Error), Some(Done)]), Some(Error));
+        assert_eq!(rollup([Some(Error), Some(Blocked)]), Some(Blocked));
     }
 
     #[test]

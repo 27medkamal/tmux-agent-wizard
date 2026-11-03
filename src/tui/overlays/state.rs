@@ -448,6 +448,10 @@ impl Menu {
     }
 }
 
+/// What the legend says an agent in `error` is: it stopped on an error and waits on you, as a
+/// blocked one does (docs/keys.md's state table says the same).
+pub const ERROR_MEANS: &str = "hit an error, waiting on you";
+
 /// One line of the help overlay.
 ///
 /// The overlay is data, not text: a key line names the [`KeyAction`]s it runs rather than
@@ -808,7 +812,8 @@ pub fn help_text_for(preset: KeysPreset, projects_in_filter: bool) -> Vec<Help> 
             Group("go"),
             Keys(&[&[K::Go]], "go to the row under the cursor"),
             Machines,
-            Blank,
+            // No blank line before this group: the legend's line for an error made the help one
+            // line longer, and the accent title still sets the group apart (as mouse and legend).
             Group("act on the row"),
             // The paste key shares the row: the help is exactly as tall as the sample client shows, so
             // a row of its own would push the legend's last line off it.
@@ -870,7 +875,8 @@ pub fn help_text_for(preset: KeysPreset, projects_in_filter: bool) -> Vec<Help> 
             Keys(&[&[K::Go]], "go to the row under the cursor"),
             Machines,
             Keys(&[&[K::Quit]], "quit"),
-            Blank,
+            // No blank line before this group: the legend's line for an error made the help one
+            // line longer, and the accent title still sets the group apart (as mouse and legend).
             Group("act on the row"),
             Keys(&[&[K::Rename], &[K::Close]], "rename  \u{b7}  close"),
             // Bound by no key of this preset (its menu has the entry), so it shows only once `[keys]` binds it.
@@ -896,6 +902,7 @@ pub fn help_text_for(preset: KeysPreset, projects_in_filter: bool) -> Vec<Help> 
         // No blank line here either: the tree line's note makes the legend one line longer. The accent title still sets the legend apart from the mouse lines.
         Group("legend"),
         State(Some(AgentState::Blocked), "blocked", "waiting on you"),
+        State(Some(AgentState::Error), "error", ERROR_MEANS),
         State(Some(AgentState::Working), "working", "busy"),
         State(
             Some(AgentState::Done),
@@ -1732,6 +1739,33 @@ mod tests {
     /// finished agent you have looked at is idle too. No dash, arrow or curly quote. A line of
     /// its own, under the connector's, says what colour the tree line is: white on the window
     /// each session has open, blue down your own session.
+    /// The legend has a line for an agent in `error`, right after blocked's, that says it hit an
+    /// error and waits on you.
+    #[test]
+    fn the_legend_has_an_error_line_after_blocked() {
+        for preset in [KeysPreset::Modal, KeysPreset::Search] {
+            let states: Vec<(Option<AgentState>, &str, &str)> = help_text(preset)
+                .iter()
+                .filter_map(|entry| match entry {
+                    Help::State(state, word, what) => Some((*state, *word, *what)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                states[..2],
+                [
+                    (Some(AgentState::Blocked), "blocked", "waiting on you"),
+                    (
+                        Some(AgentState::Error),
+                        "error",
+                        "hit an error, waiting on you"
+                    ),
+                ],
+                "{preset:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_legend_says_what_the_star_the_connector_and_the_place_mean() {
         let legend = |preset| -> Vec<(&'static str, &'static str)> {
@@ -1845,9 +1879,11 @@ mod tests {
     /// before the legend's title went to pay for it: the title, in the accent, separates the
     /// legend from the mouse lines as well as a blank did. The legend's line for the box
     /// made the help one line longer again, and the blank line before the mouse group went
-    /// the same way. Every other group keeps its blank line, in both presets.
+    /// the same way. The legend's line for an error made it one line longer once more, and the
+    /// blank line before the act-on-the-row group went too. Every other group keeps its blank
+    /// line, in both presets.
     #[test]
-    fn only_the_mouse_and_the_legend_go_without_a_blank_line_before_their_title() {
+    fn only_act_on_the_row_the_mouse_and_the_legend_go_without_a_blank_line_before_their_title() {
         for preset in [KeysPreset::Modal, KeysPreset::Search] {
             let entries = help_text(preset);
             for (at, entry) in entries.iter().enumerate() {
@@ -1855,7 +1891,7 @@ mod tests {
                 let blank_before = at > 0 && matches!(entries[at - 1], Help::Blank);
                 assert_eq!(
                     blank_before,
-                    !matches!(*title, "move" | "mouse" | "legend"),
+                    !matches!(*title, "move" | "act on the row" | "mouse" | "legend"),
                     "{preset:?}: a blank line before the {title} group"
                 );
             }

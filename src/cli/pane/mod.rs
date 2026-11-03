@@ -284,8 +284,8 @@ pub enum Cmd {
         agent: String,
         #[arg(long, value_enum, value_name = "STATUS")]
         state: report::ReportState,
-        /// Accepted for herdr parity; the message is not stored (tmux options hold state,
-        /// not a log; use `--token` via `report-metadata` for durable text).
+        /// What the agent said of its error, with `--state error`: its first line is kept, cut to
+        /// 200 characters. With any other state it is accepted for herdr parity and not kept.
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
         /// The report's number in its source's order: a report whose number is not higher than
@@ -569,11 +569,11 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
             source,
             agent,
             state,
+            message,
             seq,
             agent_session_id,
             agent_session_path,
             resume,
-            ..
         } => (
             report::REPORT_AGENT,
             report::report_agent(
@@ -582,6 +582,7 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
                 &source,
                 &agent,
                 state,
+                message.as_deref(),
                 seq,
                 agent_session_id.as_deref(),
                 agent_session_path.as_deref(),

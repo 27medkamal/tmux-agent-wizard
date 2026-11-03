@@ -14,12 +14,14 @@ use crate::store::{self, AgentState};
 
 /// herdr's `report-agent --state`. `done` is absent on purpose: it is not a state an
 /// integration can report, it is the watcher's name for a completion nobody was looking
-/// at.
+/// at. `error` is herdr's state for an agent whose turn ended on an error, reported with the
+/// error's message (`--message`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum ReportState {
     Idle,
     Working,
     Blocked,
+    Error,
     Unknown,
 }
 
@@ -29,6 +31,7 @@ impl ReportState {
             ReportState::Idle => AgentState::Idle,
             ReportState::Working => AgentState::Working,
             ReportState::Blocked => AgentState::Blocked,
+            ReportState::Error => AgentState::Error,
             ReportState::Unknown => AgentState::Unknown,
         }
     }
@@ -221,6 +224,10 @@ fn unset_while_it_holds(pane_id: &str, pid: u32) -> Vec<String> {
 /// anything is written ([`checked_resume`]), and kept with the report, which takes the pane for its
 /// source and agent, so its reporter holds the pane and may set it. A command another source or agent
 /// reported goes.
+///
+/// A report of `error` records the error with the state ([`store::ERROR_OPTIONS`]): of the kind
+/// `unknown`, at the moment of the report, with the first line of `message`. A report of any other
+/// state keeps no message, as herdr's does not.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn report_agent(
     ctx: &Ctx,
@@ -228,6 +235,7 @@ pub(crate) fn report_agent(
     source: &str,
     agent: &str,
     state: ReportState,
+    message: Option<&str>,
     seq: Option<u64>,
     session_id: Option<&str>,
     session_path: Option<&str>,
@@ -241,6 +249,8 @@ pub(crate) fn report_agent(
     let resume = checked_resume(source, agent, resume)?;
     let session = checked_session(session_id, session_path)?;
     forget_a_dead_pid(&ctx.tmux, &pane_id);
+    let error = (state == ReportState::Error)
+        .then(|| store::ErrorMark::new(store::now_millis(), store::UNKNOWN_ERROR_KIND, message));
 
     // The agent, its state, its owner and its session in one call: a watcher that read between
     // separate calls would see an agent that nobody owns (see `store::write_report`).
@@ -252,7 +262,7 @@ pub(crate) fn report_agent(
         now: common::now_unix(),
         resume: resume.as_ref(),
         reporter: source,
-        error: None,
+        error: error.as_ref(),
     };
     let taken = in_order(&ctx.tmux, &pane_id, source, seq, false, |order| {
         store::write_report(&ctx.tmux, &pane_id, &report, order).map_err(|e| {
@@ -885,13 +895,14 @@ mod tests {
         assert_eq!(ReportState::Idle.state(), AgentState::Idle);
         assert_eq!(ReportState::Working.state(), AgentState::Working);
         assert_eq!(ReportState::Blocked.state(), AgentState::Blocked);
+        assert_eq!(ReportState::Error.state(), AgentState::Error);
         assert_eq!(ReportState::Unknown.state(), AgentState::Unknown);
         // `done` is the watcher's promotion, never a reportable state; the clap enum has
         // no variant for it, which this asserts by construction.
         assert_eq!(
             ReportState::value_variants().len(),
-            4,
-            "report-agent must accept exactly herdr's four states"
+            5,
+            "report-agent must accept exactly herdr's five states"
         );
     }
 

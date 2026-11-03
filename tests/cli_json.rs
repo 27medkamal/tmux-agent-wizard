@@ -8949,3 +8949,79 @@ fn report_error_writes_the_record_in_one_tmux_call_and_never_the_state() {
     );
     assert_eq!(f.pane_option(&pane, "@agent_state"), "");
 }
+
+/// An agent that reports its own state reports an error with `report-agent --state error`: the state,
+/// the error record (of the kind `unknown`, recorded now) and the first line of `--message`, in the one
+/// tmux call of the report.
+#[test]
+fn report_agent_reports_an_error_with_its_message_in_one_tmux_call() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    let (shim, log) = tmux_shim(f.work.path(), "0");
+    let (code, stdout, stderr) = f.run_with_env(
+        &[
+            "pane",
+            "report-agent",
+            &pane,
+            "--source",
+            "integration:pi",
+            "--agent",
+            "pi",
+            "--state",
+            "error",
+            "--message",
+            "provider failed\nretry later",
+        ],
+        &[("TAW_TMUX_BIN", shim.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let reply: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(reply["result"]["agent_status"], "error", "{reply}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let writes: Vec<&str> = calls
+        .lines()
+        .filter(|call| call.contains("set-option"))
+        .collect();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    for option in [
+        "@agent_state error",
+        "@agent_error \"",
+        " unknown\"",
+        "@agent_error_message \"provider failed\"",
+    ] {
+        assert!(writes[0].contains(option), "{option:?}: {}", writes[0]);
+    }
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "error");
+    assert_eq!(
+        error_kind_of(&f.pane_option(&pane, "@agent_error")),
+        "unknown"
+    );
+    assert_eq!(
+        f.pane_option(&pane, "@agent_error_message"),
+        "provider failed"
+    );
+
+    // A report of another state carries no error, and a message with it is not kept.
+    f.ok(
+        &[
+            "pane",
+            "report-agent",
+            &pane,
+            "--source",
+            "integration:pi",
+            "--agent",
+            "pi",
+            "--state",
+            "idle",
+            "--message",
+            "ignored",
+        ],
+        "cli:pane:report-agent",
+        "ok",
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "idle");
+    assert_eq!(
+        f.pane_option(&pane, "@agent_error_message"),
+        "provider failed"
+    );
+}

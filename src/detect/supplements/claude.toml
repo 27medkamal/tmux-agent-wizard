@@ -202,8 +202,9 @@ any = [
   { regex = ['(?m)^[*·✢✳✶✻✽] +\S[^\n]*… *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
   # The bracket starts with the time or the tokens.
   { regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*… +\((?:\d+[smh]|[↑↓])(?:[ ·][^()\n]*(?:\(\d+ of \d+\))?)?\) *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
-  # The bracket starts with the thinking or tool text, or a hook's status.
-  { regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*… +\((?:(?:still |deep in )?th(?:inking|ought)(?: (?:some )?more)?(?: with [a-z]+ effort)?|(?:thought|ran tool|running tool) for [\dhms ]+|running [A-Za-z]+ hooks?|picking the thought back up(?: \(\d+ of \d+\))?|[^()\n·]*…(?: \d+/\d+)?)(?: · [^()\n]*(?:\(\d+ of \d+\))?)?\) *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
+  # The bracket starts with the thinking or tool text, or a hook's status: Claude draws a
+  # hook's status message verbatim before its ellipsis, so it may hold brackets or a dot.
+  { regex = ['(?m)^[*·✢✳✶✻✽●] +\S[^\n]*… +\((?:(?:still |deep in )?th(?:inking|ought)(?: (?:some )?more)?(?: with [a-z]+ effort)?|(?:thought|ran tool|running tool) for [\dhms ]+|running [A-Za-z]+ hooks?|picking the thought back up(?: \(\d+ of \d+\))?|[^\n]*…(?: \d+/\d+)?)(?: · [^()\n]*(?:\(\d+ of \d+\))?)?\) *\n(?:[ \t]*\n|[ \t]+\S[^\n]*\n){0,12}─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[ \t]*(?:[^─ \t\n][^\n]*)?\n)*─{3,}[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\z'] },
 ]
 not = [
   { contains = ["do you want to proceed?"] },

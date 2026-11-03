@@ -570,13 +570,15 @@ fn claude_2_1_316_finished_answer_with_a_spinner_shaped_line_in_it_is_idle() {
     }
 }
 
-/// A turn running its Stop hooks, a narrow pane's `(thinking)` spinner and a turn under an
-/// earlier reply that asked "Would you like to ..." all stay working when rows under the box
-/// push the spinner line out of the bottom lines.
+/// A turn running its Stop hooks, a hook whose status message holds a bracket and a `·`, a
+/// narrow pane's `(thinking)` spinner and a turn under an earlier reply that asked "Would you
+/// like to ..." all stay working when rows under the box push the spinner line out of the
+/// bottom lines.
 #[test]
 fn claude_2_1_316_other_turn_shapes_with_many_rows_under_the_box_are_working() {
     for fixture in [
         "claude-2.1.316-stop-hooks-subagents.txt",
+        "claude-2.1.316-working-hook-status-with-a-bracket-subagents.txt",
         "claude-2.1.316-working-narrow-thinking-subagents.txt",
         "claude-2.1.316-working-after-a-question-subagents.txt",
     ] {
@@ -650,6 +652,10 @@ fn claude_2_1_316_every_spinner_bracket_shape_with_many_rows_under_the_box_is_wo
         "(\u{2193} 3.4k tokens)",
         "(running PostToolUse hooks\u{2026} 1/2)",
         "(Checking the format\u{2026} \u{b7} 4s)",
+        // A hook's status message is drawn verbatim, so it may hold a bracket or a `·`.
+        "(Formatting (prettier)\u{2026} \u{b7} 12s \u{b7} \u{2193} 3.4k tokens)",
+        "(Formatting (prettier)\u{2026})",
+        "(Lint \u{b7} fmt\u{2026} \u{b7} 4s)",
     ] {
         let line = format!("\u{2736} Proofreading\u{2026} {bracket}");
         let e = evaluate_line(&line);

@@ -643,3 +643,37 @@ fn a_handle_named_in_update_environment_reaches_the_session_a_terminal_started()
         "a session no terminal started since the name was listed must not hold any of them"
     );
 }
+
+/// Each seen hook names itself in `TAW_SEEN_HOOK`, set before the binary in its `run-shell`, and
+/// passes no argument for it: an older taw (the plugin updated before its binary, or a binary download
+/// that failed) refuses an argument it does not know and would mark nothing, while it ignores a
+/// variable and marks the pane as before.
+#[test]
+fn each_seen_hook_names_itself_in_a_variable_an_older_taw_ignores() {
+    let server = Server::start();
+    server.write_config(CONFIG);
+    server.source_plugin();
+    for hook in SEEN_HOOKS {
+        let entries = entries_matching(&server, hook, " seen ");
+        assert_eq!(entries.len(), 1, "{hook}: {entries:?}");
+        let entry = &entries[0];
+        let named = entry
+            .find(&format!("TAW_SEEN_HOOK={hook} "))
+            .unwrap_or_else(|| panic!("{hook} does not name itself in TAW_SEEN_HOOK: {entry}"));
+        let bin = entry
+            .find(taw_bin())
+            .unwrap_or_else(|| panic!("{hook} does not run {}: {entry}", taw_bin()));
+        assert!(
+            named < bin,
+            "the variable must come before the binary: {entry}"
+        );
+        assert!(
+            entry[bin..].contains(" seen --if-looked-at "),
+            "{hook} must run seen --if-looked-at: {entry}"
+        );
+        assert!(
+            !entry.contains("--hook"),
+            "no argument for the hook: {entry}"
+        );
+    }
+}

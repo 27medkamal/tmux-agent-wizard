@@ -6100,6 +6100,16 @@ fn the_last_agents_report_goes_unless_the_new_agent_has_reported_since() {
 
 /// Runs the real `taw` against `server` with `args`, and returns its envelope's `result`.
 fn taw_result(server: &Server, paths: &Paths, args: &[&str]) -> serde_json::Value {
+    taw_result_with(server, paths, args, &[])
+}
+
+/// [`taw_result`] with `vars` set for the run, as a seen hook sets `TAW_SEEN_HOOK`.
+fn taw_result_with(
+    server: &Server,
+    paths: &Paths,
+    args: &[&str],
+    vars: &[(&str, &str)],
+) -> serde_json::Value {
     let Some(taw::tmux::Socket::Name(socket)) = &server.0.socket else {
         panic!("the test server should use a named socket");
     };
@@ -6110,6 +6120,8 @@ fn taw_result(server: &Server, paths: &Paths, args: &[&str]) -> serde_json::Valu
         .env("TAW_STATE_DIR", &paths.state_dir)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
+        .env_remove("TAW_SEEN_HOOK")
+        .envs(vars.iter().copied())
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&out.stdout)
@@ -6194,23 +6206,19 @@ fn an_unseen_done_is_announced_by_nothing_and_kept_until_the_pane_is_gone_into()
     );
     read_twice_more(&mut writer, thread);
     assert_eq!(state(), "done 0", "after the watcher's reads in view");
-    let kept = taw_result(
+    let kept = taw_result_with(
         &server,
         &paths,
-        &["seen", "--if-looked-at", "--hook", "pane-focus-in", &pane],
+        &["seen", "--if-looked-at", &pane],
+        &[("TAW_SEEN_HOOK", "pane-focus-in")],
     );
     assert_eq!(kept["marked"], false, "{kept}");
     assert_eq!(state(), "done 0", "after a focus hook");
-    taw_result(
+    taw_result_with(
         &server,
         &paths,
-        &[
-            "seen",
-            "--if-looked-at",
-            "--hook",
-            "after-select-window",
-            &pane,
-        ],
+        &["seen", "--if-looked-at", &pane],
+        &[("TAW_SEEN_HOOK", "after-select-window")],
     );
     assert_eq!(state(), "idle 1", "after going into the pane");
     read_twice_more(&mut writer, thread);

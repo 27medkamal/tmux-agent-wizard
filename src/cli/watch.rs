@@ -158,8 +158,8 @@ fn status(ctx: &Ctx) -> anyhow::Result<Value> {
 /// `pane-focus-in`): a pane nobody looks at is not marked. The job reads the pane when it runs, after the
 /// switch, and a session a client is on is marked as before. Without the flag the pane is marked as asked.
 ///
-/// `--hook` names the hook that runs it: a focus hook ([`watch::FOCUS_HOOKS`]) leaves a pane `taw
-/// unseen` marked as it is. Going into such a pane is selecting it, its window or its session.
+/// `hook` is the hook that runs it ([`seen_hook`]): a focus hook ([`watch::FOCUS_HOOKS`]) leaves a pane
+/// `taw unseen` marked as it is. Going into such a pane is selecting it, its window or its session.
 pub(crate) fn seen(
     ctx: &Ctx,
     pane: &str,
@@ -177,6 +177,19 @@ pub(crate) fn seen(
     }
     watch::mark_seen(&ctx.tmux, &ctx.cfg, &ctx.paths, &pane_id)?;
     Ok(json!({ "terminal_id": pane_id }))
+}
+
+/// The variable the plugin's seen hooks name themselves in, before the command in each hook's
+/// `run-shell`: `TAW_SEEN_HOOK=pane-focus-in taw seen ...`. A variable, not an argument, so an older
+/// taw (a plugin updated before its binary, or a binary download that failed) ignores it and still
+/// marks the pane, where it would refuse an argument it does not know.
+pub(crate) const SEEN_HOOK_VARIABLE: &str = "TAW_SEEN_HOOK";
+
+/// The hook that runs `taw seen`, from [`SEEN_HOOK_VARIABLE`]; none when it is unset or empty.
+pub(crate) fn seen_hook() -> Option<String> {
+    std::env::var(SEEN_HOOK_VARIABLE)
+        .ok()
+        .filter(|hook| !hook.is_empty())
 }
 
 /// `taw unseen <pane>`: puts an agent idle after a finished turn that was looked at back to `done`,

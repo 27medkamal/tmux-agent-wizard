@@ -394,7 +394,7 @@ install_agent_wizard_hooks() {
   # through the session you came from) passes through the first, and tmux fires client-session-changed,
   # client-focus-in and pane-focus-in for it: the job marks a pane only if a client shows it when the job runs.
   for hook in "${seen[@]}"; do
-    tmux set-hook -ga "$hook" "run-shell -b '$bin_q seen --if-looked-at --hook $hook \"#{?hook_pane,#{hook_pane},#{pane_id}}\" >/dev/null 2>&1 || true'"
+    tmux set-hook -ga "$hook" "run-shell -b 'TAW_SEEN_HOOK=$hook $bin_q seen --if-looked-at \"#{?hook_pane,#{hook_pane},#{pane_id}}\" >/dev/null 2>&1 || true'"
   done
 
   for hook in "${autosave_open_hooks[@]}"; do

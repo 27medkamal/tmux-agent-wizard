@@ -598,7 +598,8 @@ fn each_recipes_agent_gets_its_install_its_folders_and_its_switch() {
     for (command, install, folders, switch) in RECIPES {
         let rig = Rig::new();
 
-        let out = rig.run(&[command, "--model", "x"]);
+        // No XDG_CONFIG_HOME: OpenCode's folder is then the default one under the home.
+        let out = rig.run_with(&[command, "--model", "x"], &[("XDG_CONFIG_HOME", "")]);
 
         assert!(out.status.success(), "{command}: {}", stderr(&out));
         let run = rig.the_run();
@@ -844,7 +845,10 @@ fn an_empty_or_relative_opencode_config_dir_is_left_out_of_the_sandbox() {
     for (value, said) in [("", false), ("elsewhere/opencode", true)] {
         let rig = Rig::new();
 
-        let out = rig.run_with(&["opencode"], &[("OPENCODE_CONFIG_DIR", value)]);
+        let out = rig.run_with(
+            &["opencode"],
+            &[("OPENCODE_CONFIG_DIR", value), ("XDG_CONFIG_HOME", "")],
+        );
 
         assert!(out.status.success(), "{value:?}: {}", stderr(&out));
         let run = rig.the_run();
@@ -869,6 +873,106 @@ fn an_empty_or_relative_opencode_config_dir_is_left_out_of_the_sandbox() {
             stderr(&out)
         );
     }
+}
+
+/// With OPENCODE_CONFIG_DIR unset, OpenCode's folder is `opencode` under a full-path
+/// XDG_CONFIG_HOME, as the integration installs it: that folder is mounted at its own path and
+/// XDG_CONFIG_HOME goes in with its value, so OpenCode inside reads what is mounted. The variable
+/// still comes first; an empty or relative XDG_CONFIG_HOME is ignored, and ~/.config/opencode is
+/// the last resort. settings=own follows it too.
+#[test]
+fn opencodes_folder_under_xdg_config_home_is_mounted_and_the_variable_goes_in() {
+    let named = |run: &[String], variable: &str| run.iter().any(|word| word.starts_with(variable));
+
+    // XDG_CONFIG_HOME alone.
+    let rig = Rig::new();
+    let xdg = rig.base.join("xdg-config");
+    let folder = xdg.join("opencode").display().to_string();
+    let out = rig.run(&["opencode"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let run = rig.the_run();
+    assert!(
+        holds(&run, &["-v", &format!("{folder}:{folder}")]),
+        "{run:?}"
+    );
+    assert!(
+        holds(&run, &["-e", &format!("XDG_CONFIG_HOME={}", xdg.display())]),
+        "{run:?}"
+    );
+    let default = rig.home.join(".config/opencode").display().to_string();
+    assert!(
+        !holds(&run, &["-v", &format!("{default}:{default}")]),
+        "{run:?}"
+    );
+    assert!(!named(&run, "OPENCODE_CONFIG_DIR="), "{run:?}");
+
+    // OPENCODE_CONFIG_DIR wins, and XDG_CONFIG_HOME stays out.
+    let rig = Rig::new();
+    let chosen = rig.home.join("chosen").display().to_string();
+    let out = rig.run_with(&["opencode"], &[("OPENCODE_CONFIG_DIR", chosen.as_str())]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let run = rig.the_run();
+    assert!(
+        holds(&run, &["-v", &format!("{chosen}:{chosen}")]),
+        "{run:?}"
+    );
+    assert!(
+        holds(&run, &["-e", &format!("OPENCODE_CONFIG_DIR={chosen}")]),
+        "{run:?}"
+    );
+    assert!(!named(&run, "XDG_CONFIG_HOME="), "{run:?}");
+    assert!(
+        !run.iter().any(|word| word.contains("xdg-config")),
+        "{run:?}"
+    );
+
+    // A relative or empty XDG_CONFIG_HOME is ignored.
+    for value in ["", "relative/xdg"] {
+        let rig = Rig::new();
+        let out = rig.run_with(&["opencode"], &[("XDG_CONFIG_HOME", value)]);
+        assert!(out.status.success(), "{value:?}: {}", stderr(&out));
+        let run = rig.the_run();
+        let default = rig.home.join(".config/opencode").display().to_string();
+        assert!(
+            holds(&run, &["-v", &format!("{default}:{default}")]),
+            "{value:?}: {run:?}"
+        );
+        assert!(!named(&run, "XDG_CONFIG_HOME="), "{value:?}: {run:?}");
+        assert!(!run.iter().any(|word| word.contains("relative")), "{run:?}");
+    }
+
+    // settings=own: the set of its own is mounted where the folder is.
+    let rig = Rig::new();
+    let own = rig.with_recipe("settings=own");
+    let state = rig.base.join("taw-state");
+    let out = rig.run_profile(
+        "/bin/bash",
+        &own,
+        &["opencode"],
+        &[("TAW_STATE_DIR", state.to_str().unwrap())],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let run = rig.the_run();
+    let folder = rig.base.join("xdg-config/opencode").display().to_string();
+    let mine = state
+        .join("sandbox/own/default/opencode")
+        .join(folder.replace('/', "_"))
+        .display()
+        .to_string();
+    assert!(
+        run.iter().any(|word| word == &format!("{mine}:{folder}")),
+        "{mine}:{folder} in {run:?}"
+    );
+    assert!(
+        holds(
+            &run,
+            &[
+                "-e",
+                &format!("XDG_CONFIG_HOME={}", rig.base.join("xdg-config").display())
+            ]
+        ),
+        "{run:?}"
+    );
 }
 
 /// The two accounts: a copy of the default whose first line sets CLAUDE_CONFIG_DIR, not
@@ -3393,7 +3497,10 @@ fn settings_own_gives_another_agent_folders_of_its_own_and_nothing_of_yours() {
         "/bin/bash",
         &own,
         &["opencode"],
-        &[("TAW_STATE_DIR", state.to_str().unwrap())],
+        &[
+            ("TAW_STATE_DIR", state.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", ""),
+        ],
     );
 
     assert!(out.status.success(), "{}", stderr(&out));
@@ -5460,6 +5567,7 @@ fn the_mount_points_under_your_home_go_in_for_the_start_script() {
         &[
             ("TAW_SANDBOX_DIR", project.to_str().unwrap()),
             ("TAW_SANDBOX_REPORT", report.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", ""),
         ],
     );
 

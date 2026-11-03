@@ -67,7 +67,17 @@ case "$agent" in
               *) say "OPENCODE_CONFIG_DIR is not a full path, so the sandbox leaves it out"
                  unset OPENCODE_CONFIG_DIR ;;
             esac
-            folders=("${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}" "$HOME/.local/share/opencode")
+            # OpenCode's folder as the integration finds it: the variable, else opencode under a
+            # full-path XDG_CONFIG_HOME (passed in below, like the variable, so OpenCode inside reads
+            # the folder that is mounted at its own path), else under ~/.config.
+            opencode_folder="${OPENCODE_CONFIG_DIR:-}"
+            case "${XDG_CONFIG_HOME:-}" in
+              /*) if [ -z "$opencode_folder" ]; then
+                    opencode_folder="$XDG_CONFIG_HOME/opencode"
+                    settings_from=XDG_CONFIG_HOME
+                  fi ;;
+            esac
+            folders=("${opencode_folder:-$HOME/.config/opencode}" "$HOME/.local/share/opencode")
             skip=(--auto) ;;
   copilot)  install=npm:@github/copilot settings_from=COPILOT_HOME
             folders=("${COPILOT_HOME:-$HOME/.copilot}")

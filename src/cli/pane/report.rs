@@ -249,8 +249,13 @@ pub(crate) fn report_agent(
     let resume = checked_resume(source, agent, resume)?;
     let session = checked_session(session_id, session_path)?;
     forget_a_dead_pid(&ctx.tmux, &pane_id);
-    let error = (state == ReportState::Error)
-        .then(|| store::ErrorMark::new(store::now_millis(), store::UNKNOWN_ERROR_KIND, message));
+    let error = (state == ReportState::Error).then(|| {
+        store::ErrorMark::new(
+            hook_started_ms(seq, store::now_millis()),
+            store::UNKNOWN_ERROR_KIND,
+            message,
+        )
+    });
 
     // The agent, its state, its owner and its session in one call: a watcher that read between
     // separate calls would see an agent that nobody owns (see `store::write_report`).
@@ -369,11 +374,38 @@ pub(crate) fn report_agent_session(
     }))
 }
 
+/// How far back a `--seq` read as a time may be and still be taken for when its hook started, in
+/// milliseconds: a hook runs for moments, and a number further back is a count, not a clock.
+const HOOK_START_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// When the hook that sent `seq` started, in milliseconds since the epoch, for the error mark it
+/// records: a mark the hook of a turn that has ended lands with after the next turn's `working` is then
+/// older than that `working`, and the watcher drops it. The hooks send the time they started as their
+/// `--seq`: Claude's and the other Python hooks in nanoseconds (`time.time_ns()`), the JavaScript and
+/// TypeScript plugins in microseconds (`Date.now() * 1000`, one more for each report). Whichever of
+/// those and milliseconds reads as a time within [`HOOK_START_WINDOW_MS`] before `now_ms` (a moment
+/// after it is taken as now) is the one; a `--seq` that reads as none of them, or no `--seq`, is
+/// `now_ms`.
+fn hook_started_ms(seq: Option<u64>, now_ms: u64) -> u64 {
+    let Some(seq) = seq else {
+        return now_ms;
+    };
+    [1_000_000, 1_000, 1]
+        .into_iter()
+        .map(|per_ms| seq / per_ms)
+        .find(|at| {
+            *at <= now_ms.saturating_add(1_000)
+                && now_ms.saturating_sub(*at) <= HOOK_START_WINDOW_MS
+        })
+        .map_or(now_ms, |at| at.min(now_ms))
+}
+
 /// `pane report-error`: the error an agent's turn ended on, as its hook saw it (Claude's `StopFailure`):
 /// the error record of the pane ([`store::ERROR_OPTIONS`]), with the kind `kind` (kept as `unknown` when
-/// it is not a short word, [`store::error_kind`]) and the first line of `message`, recorded now. It
-/// writes nothing else: the state and its source (`@agent_source`) stay the watcher's, which reads the record with the
-/// screen, and is nudged once it is written, as for [`report_agent`].
+/// it is not a short word, [`store::error_kind`]) and the first line of `message`, dated when its hook
+/// started ([`hook_started_ms`]). It writes nothing else: the state and its source (`@agent_source`)
+/// stay the watcher's, which reads the record with the screen, and is nudged once it is written, as for
+/// [`report_agent`].
 ///
 /// Only the pane's agent's error is recorded: a pane that records another agent, or none and no word
 /// from `agent`'s own hook that it is there, is left alone, and the reply says the report was not
@@ -391,7 +423,7 @@ pub(crate) fn report_error(
 ) -> anyhow::Result<Value> {
     let pane_id = common::resolve_pane(&ctx.tmux, pane)?;
     checked_source(source)?;
-    let mark = store::ErrorMark::new(store::now_millis(), kind, message);
+    let mark = store::ErrorMark::new(hook_started_ms(seq, store::now_millis()), kind, message);
     let taken = in_order(&ctx.tmux, &pane_id, source, seq, false, |order| {
         let (recorded, reported) = store::read_holder(&ctx.tmux, &pane_id)
             .map_err(|e| CliError::tmux(format!("{e:#}")))?;
@@ -738,6 +770,30 @@ pub const REPORT_METADATA: Sub = "report-metadata";
 mod tests {
     use super::*;
     use crate::cli::envelope::code_for;
+
+    /// An error mark is dated when its hook started, as its `--seq` says in the unit the hook sends,
+    /// and now when that says nothing of a time.
+    #[test]
+    fn an_error_mark_is_dated_when_its_hook_started_as_its_seq_says() {
+        let now = 1_762_000_000_000;
+        let started = now - 4_000;
+        // Claude's hook: `time.time_ns()`.
+        assert_eq!(
+            hook_started_ms(Some(started * 1_000_000 + 999_999), now),
+            started
+        );
+        // OpenCode's plugin: `Date.now() * 1000`, one more for each report.
+        assert_eq!(hook_started_ms(Some(started * 1_000 + 7), now), started);
+        assert_eq!(hook_started_ms(Some(started), now), started);
+        // No `--seq`, a count, a time long before or after: now.
+        assert_eq!(hook_started_ms(None, now), now);
+        assert_eq!(hook_started_ms(Some(42), now), now);
+        let an_hour_ago = (now - 3_600_000) * 1_000_000;
+        assert_eq!(hook_started_ms(Some(an_hour_ago), now), now);
+        assert_eq!(hook_started_ms(Some((now + 60_000) * 1_000_000), now), now);
+        // A clock a moment ahead is now.
+        assert_eq!(hook_started_ms(Some((now + 500) * 1_000_000), now), now);
+    }
 
     /// The unset asks tmux, in the invocation that makes it, whether the record still holds the pid that
     /// was found dead.

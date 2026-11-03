@@ -8760,3 +8760,192 @@ fn session_candidates_help_says_what_it_lists() {
         assert!(stdout.contains(word), "no `{word}` in:\n{stdout}");
     }
 }
+
+/// `taw pane report-error` with `extra` after its pane, source and agent: the envelope's result.
+fn report_error(f: &Fixture, pane: &str, agent: &str, extra: &[&str]) -> Value {
+    let mut args = vec![
+        "pane",
+        "report-error",
+        pane,
+        "--source",
+        "claude-hooks",
+        "--agent",
+        agent,
+    ];
+    args.extend_from_slice(extra);
+    f.ok(&args, "cli:pane:report-error", "ok")
+}
+
+/// The time and the kind `@agent_error` holds: a number of milliseconds, a space, and the kind.
+fn error_kind_of(mark: &str) -> &str {
+    let (at, kind) = mark
+        .split_once(' ')
+        .unwrap_or_else(|| panic!("{mark:?} is no mark"));
+    assert!(
+        at.len() >= 13 && at.bytes().all(|b| b.is_ascii_digit()),
+        "{mark:?} has no time in milliseconds"
+    );
+    kind
+}
+
+/// An agent's hook reports the error its turn ended on: the pane's agent gets its error record (the
+/// kind and the first line of the message), the pane's watcher is told there is something to read,
+/// and the state and its owner stay as the watcher wrote them. Reports are taken in their source's
+/// order: an older one is ignored, and a newer one with no message leaves none of the last one's.
+#[test]
+fn report_error_records_the_error_of_the_panes_agent_and_nudges_its_watcher() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    f.set_pane_option(&pane, "@agent_kind", "claude");
+    f.set_pane_option(&pane, "@agent_state", "working");
+    f.set_pane_option(&pane, "@agent_source", "manifest");
+    let watcher = nudge_counter(f.work.path());
+    let log = watcher.log.clone();
+    f.set_pane_option(&pane, "@agent_watch_pid", &watcher.id().to_string());
+
+    let got = report_error(
+        &f,
+        &pane,
+        "claude",
+        &[
+            "--kind",
+            "rate_limit",
+            "--message",
+            "\n  API Error: 429 {\"type\":\"rate_limit\"}\nsecond line",
+            "--seq",
+            "5",
+        ],
+    );
+    assert_eq!(got["agent_error"], "rate_limit", "{got}");
+    assert_eq!(got["in_order"], true, "{got}");
+    assert_eq!(got["pane_id"], pane.as_str(), "{got}");
+    wait_for_nudges(&log, 1);
+    let mark = f.pane_option(&pane, "@agent_error");
+    assert_eq!(error_kind_of(&mark), "rate_limit");
+    assert_eq!(
+        f.pane_option(&pane, "@agent_error_message"),
+        "API Error: 429 {\"type\":\"rate_limit\"}"
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "working");
+    assert_eq!(f.pane_option(&pane, "@agent_source"), "manifest");
+
+    // An older report of the same source is ignored, and says so.
+    let older = report_error(
+        &f,
+        &pane,
+        "claude",
+        &["--kind", "server_error", "--seq", "4"],
+    );
+    assert_eq!(older["in_order"], false, "{older}");
+    assert_eq!(f.pane_option(&pane, "@agent_error"), mark);
+
+    // A newer one with a kind taw does not keep, and no message.
+    let newer = report_error(&f, &pane, "claude", &["--kind", "Not A Kind", "--seq", "6"]);
+    assert_eq!(newer["in_order"], true, "{newer}");
+    assert_eq!(newer["agent_error"], "unknown", "{newer}");
+    wait_for_nudges(&log, 2);
+    assert_eq!(
+        error_kind_of(&f.pane_option(&pane, "@agent_error")),
+        "unknown"
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_error_message"), "");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(nudges(&log), 2, "one nudge for each report taken");
+}
+
+/// An error is the pane's agent's only: a pane that records another agent, or none and no word from
+/// that agent's hook that it is there, is not marked, and the reply says the report was not taken.
+/// (Grok imports Claude's hooks, so Claude's hook can run for a Grok.) A pane whose agent only its
+/// hook named is marked.
+#[test]
+fn report_error_is_refused_for_a_pane_that_is_not_that_agents() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    let refused = |what: &str| {
+        let got = report_error(&f, &pane, "claude", &["--kind", "rate_limit"]);
+        assert_eq!(got["in_order"], false, "{what}: {got}");
+        assert_eq!(f.pane_option(&pane, "@agent_error"), "", "{what}");
+        assert_eq!(f.pane_option(&pane, "@agent_error_message"), "", "{what}");
+    };
+    refused("a pane with no agent");
+    f.set_pane_option(&pane, "@agent_kind", "grok");
+    refused("a pane that records another agent");
+    f.set_pane_option(&pane, "@agent_reported_kind", "claude");
+    refused("a pane that records another agent over a word of this one's hook");
+    f.tmux(&[
+        "set-option",
+        "-p",
+        "-u",
+        "-t",
+        &f.terminal_id(&pane),
+        "@agent_kind",
+    ])
+    .unwrap();
+    f.set_pane_option(&pane, "@agent_reported_kind", "grok");
+    refused("a pane whose hook named another agent");
+
+    f.set_pane_option(&pane, "@agent_reported_kind", "claude");
+    let got = report_error(
+        &f,
+        &pane,
+        "claude",
+        &["--kind", "rate_limit", "--message", "x"],
+    );
+    assert_eq!(got["in_order"], true, "{got}");
+    assert_eq!(
+        error_kind_of(&f.pane_option(&pane, "@agent_error")),
+        "rate_limit"
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_error_message"), "x");
+}
+
+/// What `report-error` writes is the error record, in one tmux call, and never the state or its owner.
+#[test]
+fn report_error_writes_the_record_in_one_tmux_call_and_never_the_state() {
+    let f = Fixture::start();
+    let pane = f.first_pane();
+    f.set_pane_option(&pane, "@agent_kind", "claude");
+    let (shim, log) = tmux_shim(f.work.path(), "0");
+    let (code, stdout, stderr) = f.run_with_env(
+        &[
+            "pane",
+            "report-error",
+            &pane,
+            "--source",
+            "claude-hooks",
+            "--agent",
+            "claude",
+            "--kind",
+            "overloaded",
+            "--message",
+            "API Error: 529",
+        ],
+        &[("TAW_TMUX_BIN", shim.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let writes: Vec<&str> = calls
+        .lines()
+        .filter(|call| call.contains("set-option"))
+        .collect();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].contains("@agent_error "), "{}", writes[0]);
+    assert!(
+        writes[0].contains("@agent_error_message \"API Error: 529\""),
+        "{}",
+        writes[0]
+    );
+    for never in [
+        "@agent_state",
+        "@agent_source",
+        "@agent_kind ",
+        "@agent_report_stamp",
+    ] {
+        assert!(!writes[0].contains(never), "{never} in {}", writes[0]);
+    }
+    assert_eq!(
+        f.pane_option(&pane, "@agent_error_message"),
+        "API Error: 529"
+    );
+    assert_eq!(f.pane_option(&pane, "@agent_state"), "");
+}

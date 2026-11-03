@@ -711,7 +711,7 @@ pub fn error_message(text: &str) -> String {
 }
 
 /// The millisecond now, for a record written without a clock of its caller's.
-fn now_millis() -> u64 {
+pub fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

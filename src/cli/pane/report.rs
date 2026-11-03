@@ -1,5 +1,5 @@
 // Derived from herdr (https://github.com/herdrdev/herdr), Apache-2.0, modified for taw; see THIRD_PARTY_LICENSES.md.
-//! `taw pane report-agent | report-agent-session | release-agent | report-metadata` —
+//! `taw pane report-agent | report-agent-session | report-error | release-agent | report-metadata` —
 //! the verbs an integration hook or a plugin uses to tell `taw` what an agent is doing.
 //! Each writes the `@agent_*` pane options; nothing here
 //! computes state, it only records what the caller reported.
@@ -359,6 +359,57 @@ pub(crate) fn report_agent_session(
     }))
 }
 
+/// `pane report-error`: the error an agent's turn ended on, as its hook saw it (Claude's `StopFailure`):
+/// the error record of the pane ([`store::ERROR_OPTIONS`]), with the kind `kind` (kept as `unknown` when
+/// it is not a short word, [`store::error_kind`]) and the first line of `message`, recorded now. It
+/// writes nothing else: the state and its owner stay the watcher's, which reads the record with the
+/// screen, and is nudged once it is written, as for [`report_agent`].
+///
+/// Only the pane's agent's error is recorded: a pane that records another agent, or none and no word
+/// from `agent`'s own hook that it is there, is left alone, and the reply says the report was not
+/// taken (`in_order` false). Grok imports Claude's hooks, and Claude's hook then runs for a Grok. The
+/// pane is asked before the write and again by tmux in the call that writes, with the order of the
+/// source's reports by `--seq`, as for `report-agent` ([`in_order`]).
+pub(crate) fn report_error(
+    ctx: &Ctx,
+    pane: &str,
+    source: &str,
+    agent: &str,
+    kind: &str,
+    message: Option<&str>,
+    seq: Option<u64>,
+) -> anyhow::Result<Value> {
+    let pane_id = common::resolve_pane(&ctx.tmux, pane)?;
+    checked_source(source)?;
+    let mark = store::ErrorMark::new(store::now_millis(), kind, message);
+    let taken = in_order(&ctx.tmux, &pane_id, source, seq, false, |order| {
+        let (recorded, reported) = store::read_holder(&ctx.tmux, &pane_id)
+            .map_err(|e| CliError::tmux(format!("{e:#}")))?;
+        if !store::is_held_by_agent(&recorded, &reported, agent) {
+            log::debug!(
+                "ignoring an error of {agent:?} for {pane_id}: the pane records {recorded:?}, \
+                 reported {reported:?}"
+            );
+            return Ok(store::Written::Taken(None));
+        }
+        store::write_error(&ctx.tmux, &pane_id, agent, &mark, order)
+            .map(|written| match written {
+                store::Written::Taken(watcher) => store::Written::Taken(Some(watcher)),
+                store::Written::Changed => store::Written::Changed,
+            })
+            .map_err(|e| CliError::tmux(format!("writing the error of pane '{pane}': {e:#}")))
+    })?;
+    let written = taken.flatten();
+    if let Some(Some(pid)) = written {
+        crate::watch::nudge::send(pid);
+    }
+    Ok(json!({
+        "pane_id": crate::tmux::ids::pane_id(&session_of(ctx, &pane_id)?, &pane_id),
+        "agent_error": mark.kind,
+        "in_order": written.is_some(),
+    }))
+}
+
 // Follows herdr's src/terminal/state.rs, `can_record_reported_resume`.
 // Differences: the pane's hook authority is its `@agent_source` and `@agent_kind`, asked of tmux;
 // herdr's agent detected by its process is the agent the process in front of the pane names, as the
@@ -669,6 +720,7 @@ fn session_of(ctx: &Ctx, pane_id: &str) -> anyhow::Result<String> {
 /// The envelope sub-name for each report verb, so `cli/pane/mod.rs` need not repeat them.
 pub const REPORT_AGENT: Sub = "report-agent";
 pub const REPORT_AGENT_SESSION: Sub = "report-agent-session";
+pub const REPORT_ERROR: Sub = "report-error";
 pub const RELEASE_AGENT: Sub = "release-agent";
 pub const REPORT_METADATA: Sub = "report-metadata";
 

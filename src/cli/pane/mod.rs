@@ -323,6 +323,24 @@ pub enum Cmd {
         #[arg(last = true, value_name = "RESUME_ARG")]
         resume: Option<Vec<String>>,
     },
+    /// Report the error an agent's turn ended on
+    ReportError {
+        pane_id: String,
+        #[arg(long, value_name = "ID")]
+        source: String,
+        #[arg(long, value_name = "LABEL")]
+        agent: String,
+        /// The kind of error, a word of at most 64 bytes of a-z, 0-9 and _ (`rate_limit`);
+        /// anything else is kept as `unknown`.
+        #[arg(long, value_name = "WORD")]
+        kind: String,
+        /// What the agent said of the error: its first line is kept, cut to 200 characters.
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// The report's number in its source's order, as for `report-agent`.
+        #[arg(long, value_name = "N")]
+        seq: Option<u64>,
+    },
     /// Release pane agent lifecycle authority
     ReleaseAgent {
         pane_id: String,
@@ -591,6 +609,25 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
                 agent_session_path.as_deref(),
                 session_start_source.as_deref(),
                 resume.as_deref(),
+            ),
+        ),
+        Cmd::ReportError {
+            pane_id,
+            source,
+            agent,
+            kind,
+            message,
+            seq,
+        } => (
+            report::REPORT_ERROR,
+            report::report_error(
+                ctx,
+                &pane_id,
+                &source,
+                &agent,
+                &kind,
+                message.as_deref(),
+                seq,
             ),
         ),
         Cmd::ReleaseAgent {

@@ -184,7 +184,7 @@ the cursor. An `alt` key needs a terminal that sends Alt or Option as Escape;
 `ctrl-backspace` needs one that tells it from `ctrl-h`.
 
 Mouse: click selects; double-click goes; the wheel scrolls the tree, or the
-preview under the pointer; right-click: a menu with go, rename, close and new worktree, and on an agent's row paste image.
+preview under the pointer; right-click: a menu with go, rename, close and new worktree, and on an agent's row paste image and mark unread (mark read on an unseen done).
 A click outside the menu closes it, and a right-click there opens the menu of the
 row under the pointer instead. A click moves the lit letters with the cursor.
 
@@ -204,7 +204,7 @@ plain letter is text for it, and the only keys are fzf's own:
 | `Backspace`, `ctrl-u`, `ctrl-w`, `ctrl-a` / `ctrl-e`, `ctrl-b` / `ctrl-f`, `Left` `Right`, `ctrl-d`, `alt-d`, `alt-backspace`, `ctrl-y` | edit the query, as in `/`; these are fzf's own editing keys. `ctrl-d` deletes the character under the cursor, and on an empty query it quits, as in fzf (`Esc` quits whatever the query holds). `ctrl-backspace` deletes one character here, as in fzf, and `alt-b`, `alt-f` and `alt-d` go by fzf's words (letters and digits), where `/` goes by herdr's |
 
 Its hint line is the whole of it: `type filter (fzf syntax) · 4a session 4 row a ·
-↑/↓ ctrl-n/p move · Enter go · right-click menu · Esc quit`. Nothing else is bound. Paste image is an entry of an agent row's right-click menu here, not a key (a `[keys]` entry for `paste_image` binds one, and `?` then lists it). Mark unread has no key here either: a `[keys]` entry for `mark_unread` binds one (`u` would be text for the query), and `?` then lists it. A `[keys]` entry for
+↑/↓ ctrl-n/p move · Enter go · right-click menu · Esc quit`. Nothing else is bound. Paste image is an entry of an agent row's right-click menu here, not a key (a `[keys]` entry for `paste_image` binds one, and `?` then lists it). Mark unread (or mark read, on an unseen done agent) is an entry of an agent row's right-click menu here too, not a key: a `[keys]` entry for `mark_unread` binds one (`u` would be text for the query), and `?` then lists it. A `[keys]` entry for
 `move_down` or `move_up` puts the keys it binds in that line and in `?`, in place of
 the ones it replaces. With
 `[ui] projects_in_filter = true` its filter is a search for projects too: the directories

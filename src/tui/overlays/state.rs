@@ -76,6 +76,13 @@ pub const PASTE_IMAGE_ROW_HELP: &str = "rename  \u{b7}  close  \u{b7}  paste ima
 /// What an agent row's right-click menu calls the paste-image entry.
 pub const PASTE_IMAGE_ENTRY: &str = "paste image";
 
+/// What an agent row's right-click menu calls the mark-unread entry, and the same entry on an unseen done (what
+/// `u` does on that row in the default preset: the search preset's only way to it without a `[keys]` entry).
+pub const MARK_UNREAD_ENTRY: &str = "mark unread";
+
+/// [`MARK_UNREAD_ENTRY`] on an unseen done agent.
+pub const MARK_READ_ENTRY: &str = "mark read";
+
 /// What both presets' help says of the right-click menu (a shell row's menu has no paste-image entry).
 pub const MENU_HELP: &str = "menu: go, rename, close, new worktree, paste image";
 

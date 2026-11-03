@@ -16,7 +16,7 @@ use crate::session::worktree::{LinkedSession, SessionRef, linked_among};
 use crate::tui::actions::{self, Action, Leave, plan_leave};
 use crate::tui::data::{AgentRow, MachineHeader, SpaceRow};
 use crate::tui::keys::Action as KeyAction;
-use crate::tui::overlays::state::PASTE_IMAGE_ENTRY;
+use crate::tui::overlays::state::{MARK_READ_ENTRY, MARK_UNREAD_ENTRY, PASTE_IMAGE_ENTRY};
 use crate::tui::overlays::{Confirm, Item, Menu, Overlay, Prompt, PromptKind, RowAction, Scroll};
 use crate::tui::picker::{FarAnswer, ProjectPicker};
 use crate::tui::tree::{self, Row};
@@ -956,8 +956,8 @@ impl App<'_> {
     }
 
     /// Right-click: a menu of the row's own actions, labelled with their keys — go,
-    /// rename, close, new worktree, and on an agent row paste image (the search preset's only way to it, since
-    /// it binds fzf's own keys and nothing else) — and nothing tmux already has a key for (splits,
+    /// rename, close, new worktree, and on an agent row paste image and mark unread (or read; the search preset's
+    /// only way to them, since it binds fzf's own keys and nothing else) — and nothing tmux already has a key for (splits,
     /// windows). Not options, which is `o`. The same entries in both presets: the search
     /// preset has no `ctrl-o` menu. A parked worktree
     /// has no name of its own to change, so its menu has no rename.
@@ -1008,6 +1008,17 @@ impl App<'_> {
         items.push(Item::new('w', "new worktree…", RowAction::NewWorktree));
         if self.row_agent(&row).is_some() {
             items.push(Item::new('v', PASTE_IMAGE_ENTRY, RowAction::PasteImage));
+            let done = self.row_agent(&row).and_then(|agent| agent.state)
+                == Some(crate::store::AgentState::Done);
+            items.push(Item::new(
+                'u',
+                if done {
+                    MARK_READ_ENTRY
+                } else {
+                    MARK_UNREAD_ENTRY
+                },
+                RowAction::MarkUnread,
+            ));
         }
 
         let title = match (&row, &pane) {

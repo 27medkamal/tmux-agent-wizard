@@ -3234,7 +3234,8 @@ fn a_right_click_opens_the_same_actions_as_a_lettered_list() {
             RowAction::Rename,
             RowAction::Close,
             RowAction::NewWorktree,
-            RowAction::PasteImage
+            RowAction::PasteImage,
+            RowAction::MarkUnread
         ]
     );
 
@@ -3249,8 +3250,8 @@ fn a_right_click_opens_the_same_actions_as_a_lettered_list() {
 
 /// The menu offers the row's own actions and nothing tmux already has a
 /// key for — no splits, no windows — and no options, which is `o`. It is the same entries
-/// in both presets, and an agent row's has paste image after the four (the search preset's
-/// only way to it). A header's menu is the four; a parked worktree has no name of its own to
+/// in both presets, and an agent row's has paste image and mark unread after the four (the search preset's
+/// only way to them). A header's menu is the four; a parked worktree has no name of its own to
 /// change, so it has no rename.
 #[test]
 fn the_right_click_menu_lists_go_rename_close_new_worktree_and_on_an_agent_paste_image() {
@@ -3262,7 +3263,7 @@ fn the_right_click_menu_lists_go_rename_close_new_worktree_and_on_an_agent_paste
         let keys: Vec<Option<char>> = menu_items(&app).iter().map(|i| i.key).collect();
         assert_eq!(
             keys,
-            vec![None, Some('r'), Some('x'), Some('w'), Some('v')],
+            vec![None, Some('r'), Some('x'), Some('w'), Some('v'), Some('u')],
             "{preset:?}"
         );
         let labels: Vec<&str> = menu_items(&app).iter().map(|i| i.label.as_str()).collect();
@@ -3274,6 +3275,7 @@ fn the_right_click_menu_lists_go_rename_close_new_worktree_and_on_an_agent_paste
                 "close this pane (kill-pane)",
                 "new worktree\u{2026}",
                 "paste image",
+                "mark unread",
             ],
             "{preset:?}"
         );
@@ -6983,13 +6985,116 @@ fn the_search_preset_takes_paste_image_from_the_menu_and_not_from_a_key() {
 
     cursor_to_pane(&mut app, "%221");
     app.on_mouse(click(5, 3, MouseButton::Right));
-    let last = menu_items(&app).len() - 1;
-    for _ in 0..last {
+    // Paste image is the entry before the last (mark unread follows it).
+    let at = menu_items(&app)
+        .iter()
+        .position(|item| item.choice == RowAction::PasteImage)
+        .expect("an agent row's menu has paste image");
+    for _ in 0..at {
         app.on_key(key(KeyCode::Down));
     }
     assert_eq!(
         app.on_key(key(KeyCode::Enter)),
         Some(Action::PasteImage { pane })
+    );
+}
+
+/// An agent row's menu has "mark unread" on a looked-at idle agent and "mark read" on an unseen done, in both presets,
+/// and choosing it (by its letter or by Enter on it) produces what `u` produces on that row: the search preset has no
+/// `u` (a letter is text for its query), so the menu is how it marks unread without a `[keys]` entry.
+/// Mutation: the entry's label ignores a done row, or the entry is not pushed.
+#[test]
+fn the_menu_marks_an_idle_agent_unread_and_a_done_one_read_in_both_presets() {
+    for cfg in [config(), search_config()] {
+        let mut app = app(&cfg);
+        let preset = app.preset;
+        for (state, label, want) in [
+            (
+                AgentState::Idle,
+                "mark unread",
+                Action::MarkUnread {
+                    pane: "%221".to_string(),
+                },
+            ),
+            (
+                AgentState::Done,
+                "mark read",
+                Action::MarkRead {
+                    pane: "%221".to_string(),
+                },
+            ),
+        ] {
+            let mut snap = app.snap.clone();
+            for agent in &mut snap.agents {
+                if agent.pane_id == "%221" {
+                    agent.state = Some(state);
+                }
+            }
+            app.set_snapshot(snap);
+            cursor_to_pane(&mut app, "%221");
+            app.on_mouse(click(5, 3, MouseButton::Right));
+            let entry = menu_items(&app)
+                .iter()
+                .find(|item| item.choice == RowAction::MarkUnread)
+                .map(|item| (item.key, item.label.clone()));
+            assert_eq!(
+                entry,
+                Some((Some('u'), label.to_string())),
+                "{preset:?} {state:?}"
+            );
+            assert_eq!(
+                app.on_key(ch('u')),
+                Some(want.clone()),
+                "{preset:?} {state:?}"
+            );
+            assert_eq!(app.live_toast(), None, "{preset:?} {state:?}");
+
+            // By Enter on the entry, the last of the agent row's items.
+            cursor_to_pane(&mut app, "%221");
+            app.on_mouse(click(5, 3, MouseButton::Right));
+            let last = menu_items(&app).len() - 1;
+            for _ in 0..last {
+                app.on_key(key(KeyCode::Down));
+            }
+            assert_eq!(
+                app.on_key(key(KeyCode::Enter)),
+                Some(want),
+                "{preset:?} {state:?}"
+            );
+        }
+    }
+}
+
+/// On an agent that is neither idle nor done the menu still offers "mark unread", and choosing it says why in
+/// `taw unseen`'s words, as `u` does in the default preset; a row that is not an agent has no such entry.
+/// Mutation: the menu entry runs `mark_unread` only for idle and done rows.
+#[test]
+fn the_menu_entry_on_a_working_agent_says_why_and_a_header_has_none() {
+    let cfg = search_config();
+    let mut app = app(&cfg);
+    let mut snap = app.snap.clone();
+    for agent in &mut snap.agents {
+        if agent.pane_id == "%221" {
+            agent.state = Some(AgentState::Working);
+        }
+    }
+    app.set_snapshot(snap);
+    cursor_to_pane(&mut app, "%221");
+    app.on_mouse(click(5, 3, MouseButton::Right));
+    assert_eq!(app.on_key(ch('u')), None);
+    assert_eq!(
+        app.live_toast(),
+        Some("not marked unread: it is not idle after a finished turn")
+    );
+
+    cursor_to_header(&mut app, "infra");
+    app.on_mouse(click(5, 3, MouseButton::Right));
+    assert!(
+        menu_items(&app)
+            .iter()
+            .all(|item| item.choice != RowAction::MarkUnread),
+        "{:?}",
+        menu_items(&app)
     );
 }
 

@@ -1974,6 +1974,31 @@ fn the_whole_help_fits_the_sample_client_without_scrolling() {
     }
 }
 
+/// The search preset's help grows two lines once `[keys]` binds `paste_image` and `mark_unread` (the default
+/// preset draws both on lines it already had); with both bound it still shows all of it on the sample client:
+/// the mark-unread line, the paste line, the mouse, the legend's last line and the hint under the box.
+/// Mutation: a third line is added to the search preset's help.
+#[test]
+fn the_search_help_with_paste_image_and_mark_unread_bound_still_fits_the_sample_client() {
+    let cfg =
+        config("[keys]\npreset = \"search\"\npaste_image = \"ctrl+v\"\nmark_unread = \"ctrl+y\"\n");
+    let mut app = app(&cfg);
+    app.overlay = Overlay::Help(Scroll::default());
+    let screen = drawn(&mut app, W, H).join("\n");
+    for expected in [
+        "paste the clipboard's image into the agent",
+        "mark an agent unread (done again), or a done one read",
+        "next up from anywhere in tmux: what needs you, else every agent",
+        "scroll the tree, or the preview under the pointer",
+        "tree line: white on each session's open window, blue down your own session",
+        "in a container that taw started, or saw start",
+    ] {
+        assert!(screen.contains(expected), "missing {expected:?}:\n{screen}");
+    }
+    let hint = screen.lines().last().unwrap_or_default();
+    assert!(hint.contains("Esc close"), "{hint:?}\n{screen}");
+}
+
 #[test]
 fn the_help_overlay_groups_the_keys_and_carries_the_legend() {
     let cfg = config("");

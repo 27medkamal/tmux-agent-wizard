@@ -128,7 +128,9 @@ struct Cli {
     /// Print the agent skill, as `taw skill` does (alone: no command goes with it)
     //
     // Read by `main` before the line is parsed, since a command is required here. Only the lines
-    // `--skill` and `--pretty --skill` get that far; clap refuses `--skill` beside a command.
+    // `--skill` and `--pretty --skill` get that far; clap refuses `--skill` beside a command. Its
+    // stdout and status are those of `taw skill`; it skips config loading, so a broken config's
+    // warning on stderr shows for `taw skill` only.
     #[arg(long)]
     skill: bool,
     #[command(subcommand)]

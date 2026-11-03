@@ -81,6 +81,8 @@ fn run_taw(args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn skill_flag_prints_what_the_skill_verb_prints() {
+    // Stdout and status only: `taw --skill` skips config loading, so a broken config's warning on
+    // stderr shows for `taw skill` alone.
     let (verb_code, verb_text, verb_err) = run_taw(&["skill"]);
     assert_eq!(verb_code, 0, "taw skill failed: {verb_err}");
     assert!(
@@ -93,7 +95,6 @@ fn skill_flag_prints_what_the_skill_verb_prints() {
         text, verb_text,
         "taw --skill must print what taw skill prints"
     );
-    assert_eq!(err, verb_err);
     let (code, text, _) = run_taw(&["--pretty", "--skill"]);
     assert_eq!(code, 0);
     assert_eq!(text, verb_text, "--pretty must not alter the raw skill");

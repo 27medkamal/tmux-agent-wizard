@@ -255,6 +255,49 @@ fn kilos_plugin_reports_a_session_error_as_error_with_its_message_but_not_an_abo
     run_node_tests("session-error.test.mjs", &plugin);
 }
 
+/// The server plugin and Kilo's, each as an install lays it out, for a node test both must pass.
+fn server_and_kilo_plugins(dir: &Path) -> [PathBuf; 2] {
+    let kilo = dir.join("kilo");
+    std::fs::create_dir(&kilo).unwrap();
+    [
+        rendered_for(
+            dir,
+            "taw-agent-state-opencode.js",
+            "opencode",
+            "taw-agent-state.js",
+        ),
+        rendered_for(
+            &kilo,
+            "taw-agent-state-kilo.js",
+            "kilo",
+            "taw-agent-state.js",
+        ),
+    ]
+}
+
+#[test]
+fn the_server_plugin_and_kilos_keep_an_error_until_the_next_turn_starts() {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for plugin in server_and_kilo_plugins(dir.path()) {
+        run_node_tests("error-hold.test.mjs", &plugin);
+    }
+}
+
+#[test]
+fn the_server_plugin_and_kilos_run_one_taw_at_a_time_so_a_later_report_cannot_overtake_an_earlier_one()
+ {
+    if !node_with_module_hooks() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for plugin in server_and_kilo_plugins(dir.path()) {
+        run_node_tests("report-order.test.mjs", &plugin);
+    }
+}
+
 #[test]
 fn the_tui_plugin_reports_a_failed_session_as_error_with_its_message_but_not_an_abort_or_an_output_limit()
  {

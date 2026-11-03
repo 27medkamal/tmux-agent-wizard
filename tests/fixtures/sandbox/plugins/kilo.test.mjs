@@ -116,6 +116,10 @@ test("outside a sandbox a sub-agent's session is told to taw as today", async ()
   const hooks = await plugin();
   await hooks.event({ event: { type: "session.created", properties: child("ses_sub_c", "ses_root") } });
   await hooks.event({ event: { type: "session.status", properties: { sessionID: "ses_sub_c", status: "retrying" } } });
+  // Each run of taw starts when the one before it has exited, so the second report comes a moment later.
+  for (const until = Date.now() + 20000; requests.length < 2 && Date.now() < until; ) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   assert.deepEqual(requests.map((r) => [r.method, r.params.agent_session_id]), [
     ["pane.report_agent_session", "ses_sub_c"],
     ["pane.report_agent_session", "ses_sub_c"],

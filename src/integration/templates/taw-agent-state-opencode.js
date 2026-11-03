@@ -24,6 +24,10 @@ const REPORT_TIMEOUT_MS = 5_000;
 let reportSeq = Date.now() * 1000;
 let requestChain = Promise.resolve();
 let reportedRootSessionID;
+// Set by an `error` report and cleared by the next report of any other state but idle: the idle
+// OpenCode sends right after an error is not reported, so the pane keeps the error until the next
+// turn starts (a message, a busy status, a tool, a reply), as pi's and omp's plugins do.
+let errorShown = false;
 
 // Track child sessions so their events cannot replace the pane's root session.
 // User prompts carry the root id to preserve its identity and cross-talk guard.
@@ -105,6 +109,10 @@ function reportSession(sessionID) {
 }
 
 function reportState(state, sessionID, message) {
+  if (state === "idle" && errorShown) {
+    return Promise.resolve();
+  }
+  errorShown = state === "error";
   const params = { state, message };
   if (sessionID) {
     reportedRootSessionID = sessionID;

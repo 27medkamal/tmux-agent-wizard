@@ -28,15 +28,23 @@ function nextReportSeq() {
   return reportSeq;
 }
 
-// Fire-and-forget: never await, never throw, never let a taw invocation affect the
-// agent's own turn.
+// Each run of taw starts when the one before it has exited, so two reports reach the pane in the
+// order they were made and a later one can never overtake an earlier one (taw drops a report whose
+// --seq is lower than one it already took).
+let requestChain = Promise.resolve();
+
+// Fire-and-forget for the agent: nothing here awaits the chain, throws, or lets a taw invocation
+// affect the agent's own turn.
 function runTaw(args) {
   if (process.env.TAW_REPORT_FILE || !process.env.TMUX_PANE) return;
-  try {
-    execFile(TAW_BIN, args, { timeout: 5000 }, () => {});
-  } catch {
-    // ignore: a reporting failure must never break the user's session
-  }
+  requestChain = requestChain.then(() => new Promise((resolve) => {
+    try {
+      execFile(TAW_BIN, args, { timeout: 5000 }, () => resolve());
+    } catch {
+      // ignore: a reporting failure must never break the user's session
+      resolve();
+    }
+  }));
 }
 
 // Inside a sandbox (taw's own): the session goes to TAW_REPORT_FILE in the shape
@@ -102,7 +110,14 @@ function reportSession(sessionID) {
   ]);
 }
 
+// Set by an `error` report and cleared by the next report of any other state but idle: the idle
+// Kilo sends right after an error is not reported, so the pane keeps the error until the next turn
+// starts (a message, a busy status, a tool, a reply), as pi's and omp's plugins do.
+let errorShown = false;
+
 function reportState(state, sessionID, message) {
+  if (state === "idle" && errorShown) return;
+  errorShown = state === "error";
   const args = [
     "pane", "report-agent", process.env.TMUX_PANE,
     "--source", `integration:${AGENT}`,

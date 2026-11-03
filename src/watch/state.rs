@@ -1216,9 +1216,9 @@ fn arbitrate(
         arb.worked();
     }
     let to = if ready { read } else { promote_done(read, o) };
-    // The turn ended on an error the agent's hook recorded (R1): the `idle` or `done` it is at rest in
+    // The turn ended on an error the agent's hook recorded: the `idle` or `done` it is at rest in
     // is `error`, which waits on the person, and is no agent becoming ready. Looking at the pane does
-    // not change that; the next turn does (R2), and so does a question (R3).
+    // not change that; the next turn does, and so does a question.
     let to = if matches!(to, AgentState::Idle | AgentState::Done) && live_error(&o.prev).is_some() {
         AgentState::Error
     } else {
@@ -1582,7 +1582,7 @@ fn reported_change(
     let ready = via.is_none() && said == AgentState::Idle && arb.first_idle();
     let to = match via {
         Some(work) => completion(said, Some(work), o.prev.seen, o.foreground()),
-        // A reported `idle` over the `error` the pane holds leaves it `error` (R4), as one over an
+        // A reported `idle` over the `error` the pane holds leaves it `error`, as one over an
         // unseen `done` leaves it `done`: OpenCode reports `session.idle` after `session.error`.
         None if said == AgentState::Idle && basis == Some(AgentState::Error) => AgentState::Error,
         None if ready => said,
@@ -2549,7 +2549,7 @@ fn error_detail(o: &Observed) -> String {
         .map_or_else(|| o.title.trim().to_string(), str::to_string)
 }
 
-/// The error mark the pane's record holds (`@agent_error`), unless it is stale (R5): older than the
+/// The error mark the pane's record holds (`@agent_error`), unless it is stale: older than the
 /// `working` state written after it, which a new turn began at. `@agent_state_since` is in whole
 /// seconds and the mark in milliseconds, so a mark is stale only when it is older than the start of
 /// the second the turn was written in: one recorded in that same second is kept, as it may be the
@@ -2558,7 +2558,7 @@ fn live_error(prev: &AgentRecord) -> Option<&store::ErrorMark> {
     prev.error.as_ref().filter(|_| !stale_error(prev))
 }
 
-/// Whether the pane's error mark is older than the `working` state written after it (R5): a hook that
+/// Whether the pane's error mark is older than the `working` state written after it: a hook that
 /// landed late, which the next read takes off.
 fn stale_error(prev: &AgentRecord) -> bool {
     match (&prev.error, prev.state, prev.state_since) {
@@ -2570,8 +2570,8 @@ fn stale_error(prev: &AgentRecord) -> bool {
 }
 
 /// The error mark a decision takes off the pane, as `@agent_error` holds it, for the write to take it
-/// off only while the pane still holds it: a transition into `working` (R2) or `blocked` (R3), a
-/// report of either or of a turn between two reads (R4), and a stale mark (R5). A read of `working`
+/// off only while the pane still holds it: a transition into `working` or `blocked`, a report of
+/// either or of a turn between two reads, and a stale mark. A read of `working`
 /// over `working` takes off no live mark: the hook can land while the spinner still shows (the
 /// working-to-idle hold), and the `idle` read after it is the error.
 fn error_unset(prev: &AgentRecord, decision: &Decision) -> Option<String> {
@@ -8684,7 +8684,7 @@ mod tests {
     }
 
     #[test]
-    fn r1_an_idle_read_over_an_error_mark_is_error_noticed_with_its_message() {
+    fn an_idle_read_over_an_error_mark_is_error_noticed_with_its_message() {
         // A claude whose turn ended on an error its hook recorded, read at its prompt: from the
         // working it was in, the done an unseen finish left, and the idle it was looked at in.
         for from in [AgentState::Working, AgentState::Done, AgentState::Idle] {
@@ -8743,7 +8743,7 @@ mod tests {
     }
 
     #[test]
-    fn r2_working_over_working_keeps_the_mark_and_the_idle_after_it_is_error() {
+    fn working_over_working_keeps_the_mark_and_the_idle_after_it_is_error() {
         // The hook landed while the spinner still showed: the mark must last to the idle read.
         let prev = with_error(working_turn(), 1_000);
         let o = observed("claude", WORKING, prev.clone());
@@ -8764,7 +8764,7 @@ mod tests {
     }
 
     #[test]
-    fn r2_r3_a_new_turn_or_a_question_takes_the_error_off_with_the_state() {
+    fn a_new_turn_or_a_question_takes_the_error_off_with_the_state() {
         for (screen, to) in [
             (WORKING, AgentState::Working),
             (BLOCKED, AgentState::Blocked),
@@ -8787,7 +8787,7 @@ mod tests {
     }
 
     #[test]
-    fn r5_a_mark_older_than_the_turn_after_it_is_dropped() {
+    fn a_mark_older_than_the_turn_after_it_is_dropped() {
         // Working since the second 2000; a mark from before it is a late hook's, and goes.
         let stale = || {
             let mut record = with_error(working_turn(), 1_999_999);
@@ -8873,7 +8873,7 @@ mod tests {
     }
 
     #[test]
-    fn r4_a_reported_idle_over_error_stays_error_and_a_reported_working_replaces_it() {
+    fn a_reported_idle_over_error_stays_error_and_a_reported_working_replaces_it() {
         let (mut arb, base) = watching(AgentState::Error);
         let mut idle = reported_pane(AgentState::Idle, false, false);
         idle.prev = with_error(idle.prev, 1_000);

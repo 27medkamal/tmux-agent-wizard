@@ -2057,8 +2057,8 @@ impl Watcher<'_> {
                     );
                 }
             } else {
-                // A new turn or a question takes the error off in the invocation that writes it (R2,
-                // R3 of `state::update`).
+                // A new turn or a question takes the error off in the invocation that writes it
+                // (`state::update`).
                 let unset_error = update.unset_error.is_some()
                     && matches!(to, AgentState::Working | AgentState::Blocked);
                 store::write_decided_state(

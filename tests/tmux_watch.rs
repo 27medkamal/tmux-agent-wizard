@@ -1306,8 +1306,8 @@ fn the_agent_hooks_fire_for_each_state_the_watcher_writes_and_for_nothing_else()
     watcher.join().unwrap().unwrap();
 }
 
-/// An error the agent's hook recorded while its spinner still showed (R2) is the `error` its idle
-/// prompt is read as (R1), which fires `agent.error`; the idle under it fires nothing more, looking
+/// An error the agent's hook recorded while its spinner still showed is the `error` its idle
+/// prompt is read as, which fires `agent.error`; the idle under it fires nothing more, looking
 /// does not clear it, and the next turn takes the record off with it.
 #[test]
 fn an_error_recorded_mid_turn_fires_agent_error_at_the_prompt_and_the_next_turn_ends_it() {

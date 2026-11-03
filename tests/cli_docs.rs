@@ -58,6 +58,9 @@ fn cli_md_lists_exactly_the_groups_of_taw_help() {
 fn run_taw(args: &[&str]) -> (i32, String, String) {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().to_path_buf();
+    // A private tmux folder: whatever a broken test lets reach tmux finds no server of the machine.
+    let tmux_tmp = home.join("tmux");
+    std::fs::create_dir_all(&tmux_tmp).unwrap();
     let out = std::process::Command::new(common::taw_bin())
         .args(args)
         .env_remove("TMUX")
@@ -66,6 +69,7 @@ fn run_taw(args: &[&str]) -> (i32, String, String) {
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("TAW_CONFIG_DIR", home.join("taw"))
+        .env("TMUX_TMPDIR", &tmux_tmp)
         .output()
         .expect("taw runs");
     (
@@ -113,7 +117,8 @@ fn root_help_holds_no_sentence_about_how_main_reads_the_line() {
 
 #[test]
 fn skill_flag_with_a_verb_is_refused() {
-    let (code, stdout, stderr) = run_taw(&["--skill", "pane", "list"]);
+    // `config path` never talks to tmux, so a broken refusal runs it harmlessly.
+    let (code, stdout, stderr) = run_taw(&["--skill", "config", "path"]);
     assert_eq!(code, 2, "stdout={stdout} stderr={stderr}");
     assert!(stdout.is_empty(), "nothing is printed on stdout: {stdout}");
     assert!(

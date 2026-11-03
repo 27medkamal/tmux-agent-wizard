@@ -8604,6 +8604,37 @@ mod tests {
         assert_eq!(arb.take_mark(), None, "taken all the same");
     }
 
+    #[test]
+    fn a_read_drops_the_worked_flag_for_the_completion_reset_alone_and_for_the_acquisition_mark_alone()
+     {
+        let unseen = prev(Some("claude"), Some(AgentState::Blocked), false);
+        // Neither: the agent is the one that worked, and its flag stays.
+        let mut arb = Arbiter::default();
+        let update = Update::default().finish(&mut arb, &unseen);
+        assert!(!update.drop_worked, "no new agent");
+        // The completion reset alone.
+        let mut arb = Arbiter {
+            reset: true,
+            ..Arbiter::default()
+        };
+        let update = Update::default().finish(&mut arb, &unseen);
+        assert!(update.drop_worked, "the reset alone");
+        // The acquisition mark alone.
+        let mut arb = Arbiter {
+            mark: Some(MarkWrite::Set(Acquired::At(None))),
+            ..Arbiter::default()
+        };
+        let update = Update::default().finish(&mut arb, &unseen);
+        assert!(update.drop_worked, "the mark alone");
+        // The mark's end is no new agent.
+        let mut arb = Arbiter {
+            mark: Some(MarkWrite::Unset),
+            ..Arbiter::default()
+        };
+        let update = Update::default().finish(&mut arb, &unseen);
+        assert!(!update.drop_worked, "the mark taken off");
+    }
+
     const SUSPENDED_SESSION: &str = "5b2e9c1a-3f47-4d8e-a6b0-7c19e2d4f863";
 
     /// The record of a Claude that reported its session, in `state`, with `rule`.

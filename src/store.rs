@@ -519,6 +519,8 @@ pub fn write_state_over(
     let mut writes = Commands::default();
     writes.set(pane, "@agent_state", to.as_str());
     writes.set(pane, "@agent_state_since", &now.to_string());
+    // The since moves, which takes `taw unseen`'s mark away, as [`Commands::add_state`] does.
+    writes.unset(pane, UNREAD_OPTION);
     if let Some(seen) = seen {
         writes.set(pane, "@agent_seen", seen_value(seen));
     }
@@ -1754,10 +1756,14 @@ impl Commands {
             since,
             seen,
         } = *write;
+        // A since that moves takes `taw unseen`'s mark away ([`UNREAD_OPTION`]): the mark is the since
+        // of the `done` it wrote, and a state written in the same second would otherwise take it.
         if since == Since::WhenTheStateMoves {
             let moves = format!("#{{!=:#{{@agent_state}},{}}}", state.as_str());
-            let sets = format!("set-option -p -t {pane} @agent_state_since {now}");
-            self.add(&["if-shell", "-F", "-t", pane, &moves, &sets]);
+            let mut sets = Commands::default();
+            sets.set(pane, "@agent_state_since", &now.to_string());
+            sets.unset(pane, UNREAD_OPTION);
+            self.add(&["if-shell", "-F", "-t", pane, &moves, &sets.line()]);
         }
         if let Some(kind) = kind {
             self.set(pane, "@agent_kind", kind);
@@ -1765,6 +1771,7 @@ impl Commands {
         self.set(pane, "@agent_state", state.as_str());
         if since == Since::Always {
             self.set(pane, "@agent_state_since", &now.to_string());
+            self.unset(pane, UNREAD_OPTION);
         }
         match rule {
             // `@agent_rule` is free text (a manifest author picks the id), and it lands in the
@@ -3073,9 +3080,10 @@ mod tests {
             .rposition(|w| w == "#{!=:#{@agent_state},blocked}")
             .unwrap();
         assert_ne!(since, anew);
+        // With it, the mark `taw unseen` left goes: the since it names has moved.
         assert_eq!(
             commands[since + 1],
-            "set-option -p -t %3 @agent_state_since 100"
+            "set-option -p -t %3 @agent_state_since 100 ; set-option -u -p -t %3 @agent_unread"
         );
         let written = at(&commands, "@agent_state");
         assert!(anew < written && since < written, "{commands:?}");
@@ -3833,8 +3841,9 @@ mod unseen_tests {
 
     /// `taw unseen`'s write is one tmux invocation: the `done`, its since, seen 0 and the mark, under
     /// the check that the pane still holds the looked-at `idle`.
-    #[test]
-    fn unseen_writes_the_done_and_its_mark_in_one_invocation_under_the_check() {
+    /// Runs `write` against a stand-in tmux that records its arguments, one per line, each call
+    /// after a `CALL` line, and returns them.
+    fn recorded(write: impl FnOnce(&Tmux)) -> String {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("calls");
         let bin = dir.path().join("tmux");
@@ -3847,12 +3856,55 @@ mod unseen_tests {
         )
         .unwrap();
         crate::test_exec::make_executable(&bin);
-        let t = Tmux {
+        write(&Tmux {
             bin,
             socket: Some(crate::tmux::Socket::Name("s".to_string())),
-        };
-        write_unseen(&t, "%3", 42).unwrap();
-        let calls = std::fs::read_to_string(&log).unwrap();
+        });
+        std::fs::read_to_string(&log).unwrap()
+    }
+
+    /// Every state write that moves the since takes `taw unseen`'s mark away, so a real `done`
+    /// written in the same second as the marked one is not taken for it: the watcher's decided
+    /// states, a report's state when it moves, and a state written over a report's.
+    #[test]
+    fn every_state_write_that_moves_the_since_takes_the_unread_mark_away() {
+        let unset = ["set-option", "-u", "-p", "-t", "%3", "@agent_unread"];
+        for since in [Since::Always, Since::WhenTheStateMoves] {
+            let mut commands = Commands::default();
+            commands.add_state(
+                "%3",
+                &StateWrite {
+                    kind: None,
+                    state: AgentState::Done,
+                    rule: None,
+                    source: "manifest",
+                    now: 7,
+                    since,
+                    seen: Some(false),
+                },
+            );
+            let line = commands.line();
+            let top = commands.0.iter().any(|command| *command == unset);
+            let moving = commands
+                .0
+                .iter()
+                .any(|command| command[0] == "if-shell" && command[5].contains("@agent_unread"));
+            if since == Since::Always {
+                assert!(top, "{line}");
+            } else {
+                // Only when the state moves: a report that says again what the pane holds keeps it.
+                assert!(moving && !top, "{line}");
+            }
+        }
+        let calls = recorded(|t| {
+            write_state_over(t, "%3", AgentState::Working, AgentState::Idle, 7, None).unwrap();
+        });
+        assert!(calls.contains(&unset.join(" ")), "{calls}");
+    }
+
+    #[test]
+    fn unseen_writes_the_done_and_its_mark_in_one_invocation_under_the_check() {
+        let calls = recorded(|t| write_unseen(t, "%3", 42).unwrap());
         let lines: Vec<&str> = calls.lines().collect();
         assert_eq!(
             lines.iter().filter(|line| **line == "CALL").count(),

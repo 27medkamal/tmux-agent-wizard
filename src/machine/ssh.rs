@@ -4,7 +4,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::paths::Paths;
 
@@ -52,6 +53,17 @@ pub enum Mode {
 /// The most bytes a control socket's path may have. macOS allows 104 for a socket's path, and ssh binds
 /// the path with a 17-byte temporary suffix first.
 const CONTROL_PATH_MAX: usize = 86;
+
+/// The options every ssh of taw is given, in the design's order.
+const OPTIONS: [&str; 7] = [
+    "BatchMode=yes",
+    "NumberOfPasswordPrompts=0",
+    "StrictHostKeyChecking=yes",
+    "ConnectTimeout=10",
+    "ConnectionAttempts=1",
+    "ServerAliveInterval=15",
+    "ServerAliveCountMax=4",
+];
 
 /// The ssh command that runs `taw <args>` on `m`, as `mode` says. Its standard streams and its
 /// running are the caller's; it has `SSH_ASKPASS_REQUIRE=never` so that nothing is ever asked.
@@ -121,15 +133,7 @@ fn command_in(
         Mode::Attach => cmd.args(["-t", "-o", "LogLevel=ERROR"]),
     };
     cmd.arg("-C");
-    for option in [
-        "BatchMode=yes",
-        "NumberOfPasswordPrompts=0",
-        "StrictHostKeyChecking=yes",
-        "ConnectTimeout=10",
-        "ConnectionAttempts=1",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=4",
-    ] {
+    for option in OPTIONS {
         cmd.args(["-o", option]);
     }
     let control = match mode {
@@ -152,6 +156,181 @@ fn command_in(
     cmd.arg(&m.ssh).arg(remote_line(m, args));
     cmd.env("SSH_ASKPASS_REQUIRE", "never");
     cmd
+}
+
+/// What [`retire_stuck_master`] found when it looked at a machine's shared connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Master {
+    /// No shared connection to look at: no socket, or not one of ours. Nothing was run.
+    NotShared,
+    /// A command went through the shared connection and came back: it is not stuck.
+    Healthy,
+    /// The socket was replaced or removed while looking (another taw, or ssh itself, did it): the next
+    /// call makes a new connection anyway.
+    Replaced,
+    /// The shared connection did not answer and a connection of its own did not either: the machine
+    /// is down, and the shared connection is left as it is.
+    Down,
+    /// The shared connection did not answer and a connection of its own did: the shared one is stuck, and
+    /// has been ended, so that the next call makes a new one.
+    Retired,
+}
+
+/// The longest `ssh -O exit` is waited for. The master only has to take a message on its socket.
+const RETIRE_BOUND: Duration = Duration::from_secs(3);
+
+/// How long a stuck master is given to answer, and a connection of its own to connect, when none is told
+/// (see [`super::conn::Timing::probe`]).
+pub const PROBE_BOUND: Duration = Duration::from_secs(10);
+
+/// Looks at the shared connection of `m` after a call through it came to nothing at the connection
+/// level (the feed said nothing for the quiet time, or its output closed): when a command through the
+/// shared connection does not come back within `bound` but one on a connection of its own does, the
+/// shared connection is stuck (a laptop that slept, a network that changed: its master process is up
+/// and its link is dead), and it is ended, so that the next call makes a new one instead of every call
+/// waiting out the dead one.
+///
+/// The only command ever run on the machine is `exit`, which does nothing there. What the caller was
+/// running is never run again: a call that may have reached the machine (starting an agent, typing into a
+/// pane, closing a session) fails as it did, and the next call is the one that gets the new connection.
+///
+/// Ported from herdr src/remote/attach.rs `prepare_shared_transport`@6521382dbe (Apache-2.0).
+/// Modifications: herdr retries its own read-only status check once after this says the transport was
+/// retired, and taw retries nothing (the feed is made again by the connection's own backoff); herdr pins
+/// the socket by a handle and taw by its device and inode, looked at again before each step; herdr asks
+/// the master to stop with `-O stop` and taw asks it to exit (`-O exit`) and, when it does not answer,
+/// removes the socket it looked at, so that a master that cannot read its own socket does not keep
+/// the machine from recovering.
+pub fn retire_stuck_master(ssh: &Ssh, paths: &Paths, m: &Machine, bound: Duration) -> Master {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    retire_stuck_master_in(
+        ssh,
+        paths,
+        m,
+        &Places {
+            tmpdir: shared_tmpdir_left_out(std::env::var_os("TMPDIR")),
+            tmp: PathBuf::from("/tmp"),
+            uid,
+        },
+        bound,
+    )
+}
+
+fn retire_stuck_master_in(
+    ssh: &Ssh,
+    paths: &Paths,
+    m: &Machine,
+    places: &Places,
+    bound: Duration,
+) -> Master {
+    let Ok(path) = checked_control_path(paths, &m.name, places) else {
+        return Master::NotShared;
+    };
+    // The socket as it is now: every later step asks again, and goes no further when it is another's.
+    let Some(before) = socket_identity(&path, places.uid) else {
+        return Master::NotShared;
+    };
+    let same = || socket_identity(&path, places.uid) == Some(before);
+    let mut mux = probe_command(ssh);
+    // A refused mux session would otherwise fall back to a connection of its own, which cannot say whether
+    // the shared one works.
+    mux.args(["-o", "ControlMaster=no", "-o", "ProxyCommand=false"])
+        .arg("-o")
+        .arg(control_option(&path));
+    mux.arg(&m.ssh).arg("exit");
+    if run_bounded(mux, bound) == Some(true) {
+        return Master::Healthy;
+    }
+    if !same() {
+        return Master::Replaced;
+    }
+    // The same allowance as the shared one: a slow shell there must not read as a stuck master.
+    let mut fresh = probe_command(ssh);
+    fresh.args(["-o", "ControlPath=none"]);
+    fresh.arg(&m.ssh).arg("exit");
+    let fresh = run_bounded(fresh, bound);
+    if !same() {
+        return Master::Replaced;
+    }
+    if fresh != Some(true) {
+        return Master::Down;
+    }
+    let mut exit = probe_command(ssh);
+    exit.args(["-O", "exit"])
+        .arg("-o")
+        .arg(control_option(&path));
+    exit.arg(&m.ssh);
+    let asked = run_bounded(exit, RETIRE_BOUND);
+    if !same() {
+        // Gone, as `-O exit` leaves it, or put there again by someone else: either way a new one is made.
+        return Master::Retired;
+    }
+    if asked != Some(true) {
+        // The master did not take the message, so it is not going to remove its socket. The one looked at
+        // is taken away, so that the next call makes a master of its own; the old one ends when ssh's own
+        // keepalive ends it.
+        let _ = std::fs::remove_file(&path);
+    }
+    Master::Retired
+}
+
+/// `-o ControlPath=<path>`'s value.
+fn control_option(path: &Path) -> std::ffi::OsString {
+    let mut option = std::ffi::OsString::from("ControlPath=");
+    option.push(path);
+    option
+}
+
+/// An ssh that asks nothing and holds no terminal, with taw's options, for the commands that look at the
+/// shared connection. Its destination and what it runs are the caller's, after its own options.
+fn probe_command(ssh: &Ssh) -> Command {
+    let mut cmd = Command::new(&ssh.bin);
+    cmd.args(["-T", "-n", "-C"]);
+    for option in OPTIONS {
+        cmd.args(["-o", option]);
+    }
+    cmd.env("SSH_ASKPASS_REQUIRE", "never");
+    cmd
+}
+
+/// The device and inode of `path`, when it is there, is not a link, and is `uid`'s: what says it is the same
+/// socket as before. Nothing is said of what kind of file it is: ssh's socket is a socket, and a test's is a
+/// file.
+fn socket_identity(path: &Path, uid: u32) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    (!meta.file_type().is_symlink() && meta.uid() == uid).then(|| (meta.dev(), meta.ino()))
+}
+
+/// Runs `cmd` with nothing on its streams and gives whether it succeeded, `None` when it did not end
+/// within `bound` or could not be run. A child that did not end is ended by its own pid: SIGTERM first,
+/// which is how ssh ends what it started itself, then a kill, and is waited for.
+fn run_bounded(mut cmd: Command, bound: Duration) -> Option<bool> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let until = Instant::now() + bound;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    // SAFETY: signals a child this function started and has not yet waited for, so the pid is still its.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let grace = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < grace {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 /// Makes the folder ssh's control sockets live in, readable by the user alone, and keeps it so.

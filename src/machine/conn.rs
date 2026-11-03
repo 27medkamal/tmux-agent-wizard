@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::paths::Paths;
 
-use super::ssh::{self, Mode, Ssh};
+use super::ssh::{self, Master, Mode, Ssh};
 use super::wire::{self, Down, Hello, LineError, Up};
 use super::words::{self, Heard, Outcome};
 use super::{Machine, clean, files};
@@ -32,6 +32,9 @@ pub struct Timing {
     pub needs_you_retry: Duration,
     /// The longest wait between two tries of a machine that keeps dropping.
     pub max_wait: Duration,
+    /// How long a shared ssh connection that may be stuck is given to answer, and a connection of its own
+    /// to connect, when a machine is looked at after it stopped answering.
+    pub probe: Duration,
     /// How long a connection has to last for a later drop to start again from the short waits.
     pub settle: Duration,
 }
@@ -43,6 +46,7 @@ impl Default for Timing {
             lease_every: Duration::from_secs(5),
             needs_you_retry: Duration::from_secs(30),
             max_wait: Duration::from_secs(120),
+            probe: ssh::PROBE_BOUND,
             settle: Duration::from_secs(60),
         }
     }
@@ -728,6 +732,20 @@ impl Conn {
             words: text,
             short,
         });
+        // A machine that stopped answering may only have a shared ssh connection that is stuck: looked at
+        // after the words are out, so that they do not wait for it. Nothing is run again here: the feed is
+        // made again by the backoff, as before, and what is looked at runs only `exit` there.
+        if *outcome == Outcome::NotAnswering
+            && !self.gone
+            && ssh::retire_stuck_master(
+                &self.ctx.ssh,
+                &self.ctx.paths,
+                &self.machine,
+                self.ctx.timing.probe,
+            ) == Master::Retired
+        {
+            self.live.wake(Instant::now());
+        }
         if self.gone { Flow::Stop } else { Flow::Go }
     }
 }

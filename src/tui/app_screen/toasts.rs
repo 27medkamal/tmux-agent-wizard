@@ -1956,20 +1956,40 @@ mod tests {
         far.wait("the ssh outlived the toaster", |far| !far.alive());
     }
 
-    /// A machine that hangs loses the toast: the ssh is ended when the bound is up, by its pid.
+    /// A machine that hangs loses the toast: the ssh is ended when the bound is up, by its pid. Under load the
+    /// stand-in can take longer than the bound to start and write its pid, and is then ended before it says that
+    /// it ran: such a forward proves nothing, so another is sent once it has ended, until one has run (20 s in
+    /// all).
     #[test]
     fn a_forward_to_a_machine_that_hangs_is_ended_at_its_bound() {
         let dir = tempfile::tempdir().unwrap();
         let far = Far::new(dir.path(), "exec sleep 600");
-        let mut command = Command::new(&far.bin);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        send(command, None, Duration::from_millis(500), &Arc::default());
-
-        far.wait("the ssh never ran", |far| far.pid().is_some());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut sent = 0;
+        while far.pid().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the ssh never ran in {sent} forwards"
+            );
+            let mut command = Command::new(&far.bin);
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let forwards = Arc::<Mutex<Flight>>::default();
+            send(command, None, Duration::from_millis(500), &forwards);
+            sent += 1;
+            // The forward ends only once its ssh has ended: by itself, or ended at the bound and reaped.
+            while locked(&forwards).running > 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "forward {sent} was not ended at its bound: pid {:?}, alive {}",
+                    far.pid(),
+                    far.alive()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         far.wait("the ssh was not ended at its bound", |far| !far.alive());
     }
 

@@ -1273,6 +1273,53 @@ fn a_restart_leaves_the_watchers_alone_while_watching_is_off() {
     assert!(alive(pid), "the watcher was ended");
 }
 
+/// The plugin's load is what starts the old watchers again: a taw is rebuilt behind the same
+/// path, the plugin is loaded again (TPM's prefix + I, or a sourced tmux.conf), and the pane that
+/// already had a watcher has one from the new file, with no command typed.
+#[test]
+fn loading_the_plugin_again_starts_a_watcher_that_runs_a_replaced_taw() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let taw = tmp.path().join("taw");
+    copy_taw(&taw);
+    let server = server();
+    let pane = server.pane();
+
+    // The first load attaches the watcher, from the taw as it is.
+    server.source_plugin_with(&taw);
+    await_record(&server, &pane);
+    let old_pid = watcher_pid(&server, &pane);
+    let status = status_at(&server, &taw);
+    assert_eq!(row(&status, &pane)["binary"], "current", "{status}");
+
+    // A rebuild puts a new file where the taw was: the watcher is old until the next load.
+    replace_taw(&taw);
+    let status = status_at(&server, &taw);
+    assert_eq!(row(&status, &pane)["binary"], "old", "{status}");
+    assert_eq!(watcher_pid(&server, &pane), old_pid);
+
+    server.source_plugin_with(&taw);
+    assert!(
+        wait_for(
+            || server
+                .pane_opt(&pane, PID)
+                .parse::<u32>()
+                .is_ok_and(|pid| pid != old_pid && alive(pid)),
+            SETTLE
+        ),
+        "loading the plugin again left the old watcher on {pane} (pid {:?}, was {old_pid})",
+        server.pane_opt(&pane, PID)
+    );
+    await_record(&server, &pane);
+    assert!(
+        wait_for(|| !alive(old_pid), SETTLE),
+        "the old watcher is still running"
+    );
+    let status = status_at(&server, &taw);
+    assert_eq!(row(&status, &pane)["binary"], "current", "{status}");
+    assert_eq!(status["old"], 0, "{status}");
+}
+
 /// A watcher whose pipe is closed was let go of (by `taw watch detach`, say) and is on its way
 /// out. Nobody asked for a watcher on that pane, so the restart does not open one.
 #[test]

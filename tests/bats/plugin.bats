@@ -836,6 +836,16 @@ two_exits_are_marked() { [ "$(exit_marks | wc -w)" -eq 2 ]; }
   [[ "$output" == *" seen "* ]] || false
 }
 
+@test "the load starts the old watchers again: it runs watch attach-all --restart, once" {
+  load_plugin
+  wait_for 2 grep -qx -- "watch attach-all --restart" "$TAW_FAKE_LOG"
+
+  run grep -c "watch attach-all" "$TAW_FAKE_LOG"
+  [ "$output" -eq 1 ]
+  run grep -cx -- "watch attach-all --restart" "$TAW_FAKE_LOG"
+  [ "$output" -eq 1 ]
+}
+
 @test "runs the startup one-shots and records the reported version" {
   load_plugin
   wait_for 2 grep -q "manifest update --if-stale" "$TAW_FAKE_LOG"

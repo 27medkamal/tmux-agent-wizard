@@ -771,10 +771,16 @@ impl Server {
     /// when this call comes back — the *startup one-shots* it fires with `run-shell -b`
     /// are still asynchronous and have to be waited for.
     pub fn source_plugin(&self) {
+        self.source_plugin_with(Path::new(taw_bin()));
+    }
+
+    /// [`Server::source_plugin`] with `$TAW_BIN` at `bin`: a copy of the built binary that a test
+    /// replaces between two loads, as a rebuild does. `bin` has no single quote in its path.
+    pub fn source_plugin_with(&self, bin: &Path) {
         let script = plugin_script();
         self.tmux_ok(&[
             "run-shell",
-            &format!("TAW_BIN='{}' bash '{}'", taw_bin(), script.display()),
+            &format!("TAW_BIN='{}' bash '{}'", bin.display(), script.display()),
         ]);
     }
 }

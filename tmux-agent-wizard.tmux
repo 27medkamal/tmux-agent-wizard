@@ -421,7 +421,10 @@ install_agent_wizard_hooks() {
 }
 
 # Fires the one-shot startup commands and records the binary version as an
-# idempotency marker. $1: resolved bin (unquoted, to run directly for
+# idempotency marker. With watching on, it attaches a watcher to every pane that
+# has none and starts again the watchers that run a taw other than the installed
+# one (`watch attach-all --restart`), so a tmux start, TPM's prefix + I or a
+# sourced tmux.conf puts the panes already open on a rebuilt taw. $1: resolved bin (unquoted, to run directly for
 # --version). $2: same bin, double-quoted, for the run-shell command strings.
 run_agent_wizard_startup() {
   local bin="$1" bin_q="$2"
@@ -429,7 +432,7 @@ run_agent_wizard_startup() {
 
   watch=$(get_tmux_option "$tmux_option_watch" "$default_watch")
   if [ "$watch" != "off" ]; then
-    tmux run-shell -b "$bin_q watch attach-all >/dev/null 2>&1 || true"
+    tmux run-shell -b "$bin_q watch attach-all --restart >/dev/null 2>&1 || true"
   fi
   tmux run-shell -b "$bin_q status refresh >/dev/null 2>&1 || true"
   tmux run-shell -b "$bin_q plugin startup >/dev/null 2>&1 || true"

@@ -2737,6 +2737,31 @@ mod tests {
     }
 
     #[test]
+    fn a_watcher_started_again_says_nothing_of_a_turn_that_ended_before_it_read() {
+        // The plugin's load starts the old watchers again (`taw watch attach-all --restart`), so a
+        // watcher meets a pane whose agent finished long ago: the record says `done` (unseen) or
+        // `idle` (seen), and the pane shows the idle prompt. Its first read takes the record as it
+        // finds it: no toast, no write, the done stays unseen and the idle stays seen.
+        for (state, seen) in [(Done, false), (Idle, true)] {
+            let finished = AgentRecord {
+                kind: Some("claude".to_string()),
+                state: Some(state),
+                rule: Some("live_idle_prompt".to_string()),
+                source: Some("manifest".to_string()),
+                seen,
+                ..AgentRecord::default()
+            };
+            let rows = vec![out(0, I), out(2000, I)];
+            let mut sim = Sim::fresh(finished, BACKGROUND, rows);
+            sim.run_until(4000);
+            assert!(!sim.reads.is_empty(), "the watcher never read the pane");
+            assert!(sim.toasts.is_empty(), "{state:?}: {:?}", sim.toasts);
+            assert_eq!(sim.record().state, Some(state));
+            assert_eq!(sim.record().seen, seen, "{state:?}");
+        }
+    }
+
+    #[test]
     fn an_agent_started_whose_hook_reports_before_the_watcher_reads_is_taken_all_the_same() {
         // `taw agent start` launches a Pi in place of one that had finished, and the new Pi's
         // hook reports its question before the watcher has read the pane since: the record the

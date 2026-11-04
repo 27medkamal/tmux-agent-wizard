@@ -105,14 +105,16 @@ impl LoadedManifest {
         })
     }
 
-    /// Whether the rule `id` of this manifest is a visible idle read off the screen: one that
-    /// carries `visible_idle`, in a region other than the terminal's title or progress.
-    pub fn shows_idle_on_screen(&self, id: &str) -> bool {
+    /// Whether the rule `id` of this manifest is a visible idle beside the terminal's title: one
+    /// that carries `visible_idle`, in a region other than the title. The screen's (a prompt box
+    /// at rest, a composer) and the progress's (Grok's `4;0;0`, a signal that turned from working)
+    /// both count.
+    pub fn shows_idle_beside_the_title(&self, id: &str) -> bool {
         self.rules.iter().any(|rule| {
             rule.id == id
                 && rule.visible_idle
                 && rule.state() == AgentState::Idle
-                && !matches!(rule.region.trim(), "osc_title" | "osc_progress")
+                && rule.region.trim() != "osc_title"
         })
     }
 

@@ -1215,8 +1215,9 @@ fn arbitrate(
     // Except a title that read idle while the agent was working too: Claude inside tmux sets
     // `✳ ` in every state (2.1.316 animates its `◐`/`◑` only outside a multiplexer), so that
     // title is no sign the turn ended, and a frame whose only visible idle is that title is held
-    // like any plain idle. A title that turned to `✳ ` from a working one, or a screen that shows
-    // an idle of its own beside it (Codex's composer under its title), is still written at once.
+    // like any plain idle. A title that turned to `✳ ` from a working one, or a visible idle of its
+    // own beside it (Codex's composer under its title, Grok's progress `4;0;0` under its static
+    // `grok`), is still written at once.
     let title_says_nothing = evaluation.visible_idle
         && evaluation
             .matched_rule
@@ -1226,7 +1227,7 @@ fn arbitrate(
         && !evaluation
             .evaluated_rules
             .iter()
-            .any(|rule| rule.matched && manifest.shows_idle_on_screen(&rule.id));
+            .any(|rule| rule.matched && manifest.shows_idle_beside_the_title(&rule.id));
     let plain_idle_after_working = o.prev.state == Some(AgentState::Working)
         && evaluation.state == AgentState::Idle
         && (!evaluation.visible_idle || title_says_nothing)
@@ -3105,6 +3106,41 @@ mod tests {
                 assert_eq!(rule.as_deref(), Some("osc_title_idle"));
             }
             other => panic!("a title that turned idle is not held, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
+    }
+
+    #[test]
+    fn a_grok_turn_ended_by_its_progress_under_its_static_title_is_written_at_once() {
+        // With title updates off Grok's title stays `grok` through the turn, so its idle title
+        // rule matched at the working read too. The progress turning from `4;1;-1` to `4;0;0` is
+        // a signal that changed, a visible idle beside the title: no hold.
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("grok");
+        let mut working = observed(
+            "grok",
+            HALF_DRAWN,
+            prev_with_rule(
+                Some("grok"),
+                Some(AgentState::Working),
+                Some("osc_progress_working"),
+            ),
+        );
+        working.title = "grok".to_string();
+        working.osc_progress = "4;1;-1".to_string();
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        assert!(
+            arb.idle_title_at_work,
+            "the idle title rule matched at work"
+        );
+        let mut ended = working.clone();
+        ended.osc_progress = "4;0;0".to_string();
+        match decide_at(&ended, base, 100, &mut arb) {
+            Decision::Transition { from, to, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+            }
+            other => panic!("a progress end is written at once, got {other:?}"),
         }
         assert!(!arb.hold_active());
     }

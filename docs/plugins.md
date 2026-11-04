@@ -49,6 +49,8 @@ and `taw plugin log list` take `--plugin`. `disable` and `uninstall` end the pro
 commands started in this boot: the command's process group while the command runs, and once it has exited
 (a command that puts a daemon in the background), its group while a process in it started within 10 seconds of
 the command. A group that cannot be told for the plugin's that way is left alone, with a line in taw's log.
+When taw cannot list the processes to check a group (`ps` fails), it keeps the plugin's record and says so in
+its log, and the next `disable` checks again.
 
 `taw plugin update` fetches a plugin installed from GitHub again at the ref it was
 installed with (a branch moves, a tag stays, a full commit pins), with no argument for

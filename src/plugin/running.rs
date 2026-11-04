@@ -18,6 +18,10 @@
 //!   that ends before the rest), and every process of that one started after the first group was
 //!   gone, so it is left alone and the log says so.
 //!
+//! A group is never taken for one with no members because `ps` could not list the processes (it
+//! did not start, it failed, or its listing left out taw itself): `stop` then keeps the record and
+//! says so in taw's log, and startup keeps it as running.
+//!
 //! A start time, not a token in the environment, is the proof for a group without its leader: macOS
 //! no longer shows another process's environment (`KERN_PROCARGS2` and `ps -E` give the arguments
 //! only), and how long ago a process started (`ps -o etime=`) reads the same on macOS and Linux,
@@ -55,7 +59,21 @@ fn now_secs() -> u64 {
 /// `ps`, made to print times the same way whatever the locale and time zone of whoever runs taw: a
 /// start time recorded by the tmux server's startup is compared with one read from a user's shell.
 fn ps() -> std::process::Command {
+    #[cfg(test)]
+    if let Some(stand_in) = PS_STAND_IN.with_borrow(Clone::clone) {
+        let mut command = std::process::Command::new(&stand_in[0]);
+        command.args(&stand_in[1..]);
+        return pinned(command);
+    }
     pinned(std::process::Command::new("ps"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The program, with its first arguments, that runs in this thread in place of `ps`, while a
+    /// test stands for a `ps` that fails.
+    static PS_STAND_IN: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn pinned(mut command: std::process::Command) -> std::process::Command {
@@ -127,32 +145,67 @@ fn parse_elapsed(text: &str) -> Option<u64> {
     Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 }
 
+/// How many times [`group_members`] runs `ps` before it gives up, and the pause before the second
+/// try, which grows by as much before each try after it (50, 100 and 150 ms, 300 ms in all): `ps`
+/// can fail to start (fork gives `EAGAIN` while the user's processes are at their limit) or fail
+/// for a moment on a busy machine.
+const PS_TRIES: u32 = 4;
+const PS_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The processes in the process group `group`, each with how many seconds ago it started
-/// (`ps -A -o pid=,pgid=,etime=`), none when `ps` fails.
-fn group_members(group: u32) -> Vec<(u32, u64)> {
-    let Ok(out) = ps()
+/// (`ps -A -o pid=,pgid=,etime=`). `None` when taw could not tell, [`PS_TRIES`] times over: never
+/// read as a group with no members.
+fn group_members(group: u32) -> Option<Vec<(u32, u64)>> {
+    for tried in 0..PS_TRIES {
+        if tried > 0 {
+            std::thread::sleep(PS_PAUSE * tried);
+        }
+        if let Some(members) = list_group(group) {
+            return Some(members);
+        }
+    }
+    None
+}
+
+/// One try of [`group_members`]: `None` when `ps` did not start, exited with a failure, or listed
+/// every process but taw itself (a listing cut short).
+fn list_group(group: u32) -> Option<Vec<(u32, u64)>> {
+    let out = ps()
         .args(["-A", "-o", "pid=,pgid=,etime="])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let me = std::process::id();
+    let mut listed_me = false;
+    let members = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
             let pid = words.next()?.parse::<u32>().ok()?;
+            listed_me |= pid == me;
             let pgid = words.next()?.parse::<u32>().ok()?;
             let elapsed = parse_elapsed(words.next()?)?;
             (pgid == group).then_some((pid, elapsed))
         })
-        .collect()
+        .collect();
+    listed_me.then_some(members)
 }
 
-/// Whether any process of the system is in the process group `group`.
+/// The processes in the process group `group`, for a test, which fails when `ps` could not tell.
+#[cfg(test)]
+fn listed_members(group: u32) -> Vec<(u32, u64)> {
+    group_members(group).expect("ps could not list the processes")
+}
+
+/// Whether any process of the system is in the process group `group`, for a test, which fails
+/// when `ps` could not tell.
+#[cfg(test)]
 fn group_has_members(group: u32) -> bool {
-    !group_members(group).is_empty()
+    !listed_members(group).is_empty()
 }
 
 /// Whether a process that started at `start` (seconds on [`GROUP_CLOCK`]) started with a command
@@ -394,15 +447,17 @@ fn keeps_no_locks(err: &std::io::Error) -> bool {
 }
 
 /// Drops plugin `id`'s records that name nothing any more: those from an earlier boot, and those
-/// whose leader is not the process recorded and whose group has no members. Run when startup runs,
-/// before the new records are added.
+/// whose leader is not the process recorded and whose group has no members. A record whose group
+/// could not be listed ([`group_members`]) is kept as running. Run when startup runs, before the new
+/// records are added.
 pub fn forget_gone(ctx: &PluginCtx, id: &str) {
     let path = pid_file(ctx, id);
     let boot = boot_id();
     let kept = keep_records(&path, |line| {
         Record::parse(line).is_some_and(|record| {
             record.of_this_boot(boot.as_deref())
-                && (record.leader_is_there() || group_has_members(record.pid))
+                && (record.leader_is_there()
+                    || group_members(record.pid).is_none_or(|members| !members.is_empty()))
         })
     });
     if let Err(err) = kept {
@@ -428,7 +483,16 @@ fn keep_records(path: &std::path::Path, mut keep: impl FnMut(&str) -> bool) -> s
         .filter(|line| keep(line))
         .map(|line| format!("{line}\n"))
         .collect();
-    let done = if kept.is_empty() {
+    let done = put_records(path, &kept);
+    // The lock is let go only once the file at `path` is the new one.
+    drop(file);
+    done
+}
+
+/// Puts `kept` in place of the records file at `path`, by a new file renamed into place, or removes
+/// the file when `kept` is empty. The caller holds the file's lock ([`lock_records`]).
+fn put_records(path: &std::path::Path, kept: &str) -> std::io::Result<()> {
+    if kept.is_empty() {
         std::fs::remove_file(path)
     } else {
         let mut new = path.as_os_str().to_owned();
@@ -439,28 +503,40 @@ fn keep_records(path: &std::path::Path, mut keep: impl FnMut(&str) -> bool) -> s
             let _ = std::fs::remove_file(&new);
         }
         wrote
-    };
-    // The lock is let go only once the file at `path` is the new one.
-    drop(file);
-    done
+    }
 }
 
-/// Ends what plugin `id`'s startup commands started that is still running, and forgets the record.
-/// Returns how many process groups it signalled.
-pub fn stop(ctx: &PluginCtx, id: &str) -> usize {
+/// What [`stop`] did with a plugin's records.
+#[derive(Debug, Default, PartialEq)]
+pub struct Stopped {
+    /// The process groups it signalled.
+    pub signalled: usize,
+    /// The records it kept because it could not list the processes to check their group: not
+    /// known to have ended, so a later `stop` checks them again.
+    pub unchecked: usize,
+}
+
+/// Ends what plugin `id`'s startup commands started that is still running, and forgets the records,
+/// but for those whose group it could not check ([`Stopped::unchecked`]), which it keeps and names
+/// in taw's log.
+pub fn stop(ctx: &PluginCtx, id: &str) -> Stopped {
     use std::io::Read as _;
     let path = pid_file(ctx, id);
-    // Held until the file is removed, so a record a startup adds meanwhile is not removed unread.
+    let mut stopped = Stopped::default();
+    // Held until the file is rewritten, so a record a startup adds meanwhile is not removed unread.
     let Ok(mut file) = lock_records(&path, false) else {
-        return 0;
+        return stopped;
     };
     let mut text = String::new();
     if file.read_to_string(&mut text).is_err() {
-        return 0;
+        return stopped;
     }
     let boot = boot_id();
-    let mut signalled = 0;
-    for record in text.lines().filter_map(Record::parse) {
+    let mut kept = String::new();
+    for (line, record) in text
+        .lines()
+        .filter_map(|line| Record::parse(line).map(|record| (line, record)))
+    {
         // A pid of an earlier boot names nothing of ours.
         if !record.of_this_boot(boot.as_deref()) {
             continue;
@@ -472,7 +548,15 @@ pub fn stop(ctx: &PluginCtx, id: &str) -> usize {
             Some(_) => continue,
             // The leader has exited: the group is ours when a member started with the command.
             None => {
-                let members = group_members(pid);
+                let Some(members) = group_members(pid) else {
+                    log::warn!(
+                        "plugin '{id}': kept the record of process group {pid}: its startup command has exited and taw could not list the processes to check the group"
+                    );
+                    kept.push_str(line);
+                    kept.push('\n');
+                    stopped.unchecked += 1;
+                    continue;
+                };
                 if members.is_empty() {
                     continue;
                 }
@@ -496,18 +580,28 @@ pub fn stop(ctx: &PluginCtx, id: &str) -> usize {
         // SAFETY: `killpg` takes two integers and touches no memory of this process. The group is the
         // one the recorded process leads: it was started with `process_group(0)`.
         if unsafe { libc::killpg(group, libc::SIGTERM) } == 0 {
-            signalled += 1;
+            stopped.signalled += 1;
         }
     }
-    let _ = std::fs::remove_file(&path);
+    if let Err(err) = put_records(&path, &kept) {
+        log::warn!("plugin '{id}': could not rewrite its startup records, {err}");
+    }
     drop(file);
-    signalled
+    stopped
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plugin::tests_support::test_paths;
+
+    /// What `stop` gives when it signalled `count` groups and checked every record.
+    fn signalled(count: usize) -> Stopped {
+        Stopped {
+            signalled: count,
+            unchecked: 0,
+        }
+    }
 
     /// The time a record made now keeps for when taw started its command.
     fn spawned_now() -> u64 {
@@ -567,10 +661,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(stop(&ctx, "q"), 0);
+        assert_eq!(stop(&ctx, "q"), signalled(0));
         assert!(started_at(pid).is_some(), "an unrecorded process was ended");
 
-        assert_eq!(stop(&ctx, "p"), 1);
+        assert_eq!(stop(&ctx, "p"), signalled(1));
         // Gone, or a zombie this test process has not reaped (it started the process itself).
         let ended = || {
             std::process::Command::new("ps")
@@ -658,7 +752,7 @@ mod tests {
             group_has_members(gone_pid),
             "the sleeper is not in the group"
         );
-        assert_eq!(stop(&ctx, "late"), 1);
+        assert_eq!(stop(&ctx, "late"), signalled(1));
         wait_until_group_ends(gone_pid);
 
         // Recorded while the leader ran, then the leader ended and the sleeper stayed.
@@ -674,19 +768,19 @@ mod tests {
         // The shell has started the background sleeper before its leader is killed (under load it
         // can still be on its way there).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while group_members(early_pid).len() < 2 && std::time::Instant::now() < deadline {
+        while listed_members(early_pid).len() < 2 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(
-            group_members(early_pid).len() >= 2,
+            listed_members(early_pid).len() >= 2,
             "the background sleeper did not start: {:?}",
-            group_members(early_pid)
+            listed_members(early_pid)
         );
         // SAFETY: a signal to the one child this test started.
         unsafe { libc::kill(early_pid as libc::pid_t, libc::SIGKILL) };
         early.wait().unwrap();
         assert!(group_has_members(early_pid));
-        assert_eq!(stop(&ctx, "early"), 1);
+        assert_eq!(stop(&ctx, "early"), signalled(1));
         wait_until_group_ends(early_pid);
     }
 
@@ -704,7 +798,7 @@ mod tests {
         ended.wait().unwrap();
         record(&ctx, "ended", ended_pid);
         assert!(!group_has_members(ended_pid));
-        assert_eq!(stop(&ctx, "ended"), 0);
+        assert_eq!(stop(&ctx, "ended"), signalled(0));
 
         // A pid that is alive but is not the recorded process, whatever its start time.
         let mut other = start_group("exec sleep 30");
@@ -718,7 +812,7 @@ mod tests {
             format!("{other_pid}\t-\t{boot}\t{}\n", spawned_now()),
         )
         .unwrap();
-        assert_eq!(stop(&ctx, "other"), 0);
+        assert_eq!(stop(&ctx, "other"), signalled(0));
         assert!(started_at(other_pid).is_some(), "a live process was ended");
         // SAFETY: a signal to the one child this test started.
         unsafe { libc::kill(other_pid as libc::pid_t, libc::SIGKILL) };
@@ -767,7 +861,11 @@ mod tests {
             String::new(),
         ] {
             std::fs::write(&path, format!("{pid}\t-\t{boot}\t{spawned}\n")).unwrap();
-            assert_eq!(stop(&ctx, "reused"), 0, "recorded at {spawned:?}");
+            assert_eq!(
+                stop(&ctx, "reused"),
+                signalled(0),
+                "recorded at {spawned:?}"
+            );
             assert!(!path.exists());
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -775,6 +873,88 @@ mod tests {
             group_has_members(pid),
             "a group taw did not start was ended"
         );
+    }
+
+    /// Stands a program, with its first arguments, in for `ps` in this thread until dropped.
+    struct PsStandIn;
+    impl PsStandIn {
+        fn with(program: &[&str]) -> PsStandIn {
+            PS_STAND_IN.set(Some(program.iter().map(|word| word.to_string()).collect()));
+            PsStandIn
+        }
+    }
+    impl Drop for PsStandIn {
+        fn drop(&mut self) {
+            PS_STAND_IN.set(None);
+        }
+    }
+
+    /// A `ps` that cannot list the processes (it does not start, it fails, or its listing is cut
+    /// short) is not read as a group with no members: `stop` signals nothing, keeps the record and
+    /// says it could not check, and startup keeps the record as running. A `ps` whose first listing
+    /// fails is tried again, and `stop` then ends the group.
+    #[test]
+    fn a_ps_that_cannot_list_the_processes_leaves_the_record_kept_and_unchecked() {
+        let (dir, paths, cfg) = ctx_parts();
+        let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
+        let bin = std::path::PathBuf::from("/bin/true");
+        let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
+
+        let mut daemon = start_group("sleep 30 &");
+        let pid = daemon.id();
+        let _guard = Guard(pid as libc::pid_t);
+        daemon.wait().unwrap();
+        wait_for_leaderless_group(pid);
+        record(&ctx, "unchecked", pid);
+        let path = pid_file(&ctx, "unchecked");
+        let written = std::fs::read_to_string(&path).unwrap();
+
+        let missing = dir.path().join("no-such-ps");
+        let fails: [&[&str]; 3] = [
+            &[missing.to_str().unwrap()],
+            &["sh", "-c", "exit 1"],
+            &["sh", "-c", "ps \"$@\" | head -n 1", "sh"],
+        ];
+        for stand_in in fails {
+            let _ps = PsStandIn::with(stand_in);
+            assert_eq!(
+                stop(&ctx, "unchecked"),
+                Stopped {
+                    signalled: 0,
+                    unchecked: 1
+                },
+                "ps as {stand_in:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).ok().as_deref(),
+                Some(written.as_str()),
+                "stop with ps as {stand_in:?} dropped the record"
+            );
+            forget_gone(&ctx, "unchecked");
+            assert_eq!(
+                std::fs::read_to_string(&path).ok().as_deref(),
+                Some(written.as_str()),
+                "startup with ps as {stand_in:?} dropped the record"
+            );
+        }
+        assert!(
+            group_has_members(pid),
+            "the group was ended while ps could not list it"
+        );
+
+        // The first listing fails (a marker file says it was made), the next one is `ps` itself.
+        let marker = dir.path().join("ps-failed-once");
+        let ps_once = PsStandIn::with(&[
+            "sh",
+            "-c",
+            "[ \"$1\" != -A ] || [ -e \"$0\" ] && exec ps \"$@\"; : > \"$0\"; exit 1",
+            marker.to_str().unwrap(),
+        ]);
+        assert_eq!(stop(&ctx, "unchecked"), signalled(1));
+        assert!(marker.exists(), "the first listing did not fail");
+        assert!(!path.exists(), "the record of the ended group was kept");
+        drop(ps_once);
+        wait_until_group_ends(pid);
     }
 
     /// A record from an earlier boot is ignored by `stop`, whatever its pid is now, and startup drops
@@ -796,7 +976,7 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains(&format!("\t{boot}\t")), "{written}");
         std::fs::write(&path, written.replace(&boot, "an-earlier-boot")).unwrap();
-        assert_eq!(stop(&ctx, "earlier"), 0);
+        assert_eq!(stop(&ctx, "earlier"), signalled(0));
         assert!(
             started_at(live_pid).is_some(),
             "a record of an earlier boot ended a process"
@@ -1054,7 +1234,7 @@ mod tests {
                 "errno {errno}: the ended record was not dropped"
             );
 
-            assert_eq!(stop(&ctx, "nolock"), 1, "errno {errno}");
+            assert_eq!(stop(&ctx, "nolock"), signalled(1), "errno {errno}");
             leader.wait().unwrap();
             assert!(!path.exists(), "errno {errno}: the record was kept");
         }
@@ -1073,7 +1253,7 @@ mod tests {
         );
         std::fs::write(&path, &line).unwrap();
         assert!(keep_records(&path, |_| false).is_err());
-        assert_eq!(stop(&ctx, "io"), 0);
+        assert_eq!(stop(&ctx, "io"), signalled(0));
         assert!(started_at(pid).is_some(), "the group was ended");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), line);
         // SAFETY: a signal to the one child this test started.

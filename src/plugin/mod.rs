@@ -265,10 +265,9 @@ pub fn link(
 
 /// Unregisters a plugin, leaving its files (checkout or linked directory) untouched. Also
 /// used by [`uninstall`] as its first step.
-pub fn unlink(ctx: &PluginCtx, id: &str) -> anyhow::Result<()> {
+pub fn unlink(ctx: &PluginCtx, id: &str) -> anyhow::Result<running::Stopped> {
     registry::remove(ctx.paths, id)?;
-    running::stop(ctx, id);
-    Ok(())
+    Ok(running::stop(ctx, id))
 }
 
 /// Unregisters a plugin, and, only when it was installed from GitHub (never for a linked
@@ -276,7 +275,7 @@ pub fn unlink(ctx: &PluginCtx, id: &str) -> anyhow::Result<()> {
 /// folder its record names. A single GitHub checkout can hold several separately-installed
 /// plugins (one per subdir, e.g. this project's own echo-plugin-style monorepo layout);
 /// uninstalling one must not delete the files backing its siblings.
-pub fn uninstall(ctx: &PluginCtx, id: &str) -> anyhow::Result<()> {
+pub fn uninstall(ctx: &PluginCtx, id: &str) -> anyhow::Result<running::Stopped> {
     let loaded = registry::load(ctx.paths)?;
     let record = loaded
         .plugins
@@ -345,13 +344,13 @@ fn refuse_a_path_outside_the_plugins_folder(
 
 /// Enables or disables a registered plugin (disabled plugins run no startup/action/event/
 /// pane commands).
-pub fn set_enabled(ctx: &PluginCtx, id: &str, enabled: bool) -> anyhow::Result<()> {
+pub fn set_enabled(ctx: &PluginCtx, id: &str, enabled: bool) -> anyhow::Result<running::Stopped> {
     registry::set_enabled(ctx.paths, id, enabled)?;
-    if !enabled {
-        // What its startup commands started (a loop that renames, a watcher) ends with it.
-        running::stop(ctx, id);
+    if enabled {
+        return Ok(running::Stopped::default());
     }
-    Ok(())
+    // What its startup commands started (a loop that renames, a watcher) ends with it.
+    Ok(running::stop(ctx, id))
 }
 
 /// Every registered plugin (installed or linked), enabled or not.

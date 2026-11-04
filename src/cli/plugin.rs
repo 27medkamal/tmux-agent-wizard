@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::common;
 use super::envelope::CliError;
 use super::{Ctx, Sub};
+use crate::plugin::running::Stopped;
 use crate::plugin::{self, PluginCtx, actions, context, panes, registry};
 
 #[derive(Subcommand, Debug)]
@@ -221,15 +222,24 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
         // `dispatch` routes `update` to [`update`] for its exit status; this arm is the same
         // call for any other caller.
         Cmd::Update { plugins, yes } => ("update", update(ctx, &plugins, yes).map(|(v, _)| v)),
-        Cmd::Uninstall { plugin } => ("uninstall", uninstall(&pctx, &plugin)),
+        Cmd::Uninstall { plugin } => (
+            "uninstall",
+            uninstall(&pctx, &plugin, &mut std::io::stderr()),
+        ),
         Cmd::Link {
             path,
             disabled,
             enabled,
         } => ("link", link(&pctx, &path, !disabled || enabled)),
-        Cmd::Unlink { plugin } => ("unlink", unlink(&pctx, &plugin)),
-        Cmd::Enable { plugin } => ("enable", set_enabled(&pctx, &plugin, true)),
-        Cmd::Disable { plugin } => ("disable", set_enabled(&pctx, &plugin, false)),
+        Cmd::Unlink { plugin } => ("unlink", unlink(&pctx, &plugin, &mut std::io::stderr())),
+        Cmd::Enable { plugin } => (
+            "enable",
+            set_enabled(&pctx, &plugin, true, &mut std::io::stderr()),
+        ),
+        Cmd::Disable { plugin } => (
+            "disable",
+            set_enabled(&pctx, &plugin, false, &mut std::io::stderr()),
+        ),
         Cmd::List { plugin, .. } => ("list", list(&pctx, plugin.as_deref())),
         Cmd::ConfigDir { plugin } => ("config-dir", config_dir(&pctx, &plugin)),
         Cmd::Log { plugin, only } => ("log", log(&pctx, &plugin, only.as_deref())),
@@ -403,7 +413,7 @@ fn update_envelope(lines: Vec<plugin::update::PluginUpdate>) -> (Value, i32) {
 
 /// Registry operations name a plugin that may not exist; `not_found` is the right code
 /// for that, and the underlying error text is preserved in the message.
-fn registry_op(id: &str, result: anyhow::Result<()>) -> anyhow::Result<()> {
+fn registry_op<T>(id: &str, result: anyhow::Result<T>) -> anyhow::Result<T> {
     result.map_err(|e| {
         let text = e.to_string();
         if text.contains("not found") || text.contains("no plugin") {
@@ -414,9 +424,33 @@ fn registry_op(id: &str, result: anyhow::Result<()>) -> anyhow::Result<()> {
     })
 }
 
-fn uninstall(pctx: &PluginCtx, id: &str) -> anyhow::Result<Value> {
-    registry_op(id, plugin::uninstall(pctx, id))?;
-    Ok(json!({ "id": id }))
+/// Tells the person, on `err`, that a stop could not check some of a plugin's startup groups
+/// ([`Stopped::warning`]), and says so in the result: `unchecked_groups` holds their ids, and is
+/// left out when every group was checked. `registered` is whether the plugin still is.
+fn say_what_was_not_checked(
+    id: &str,
+    registered: bool,
+    stopped: &Stopped,
+    err: &mut dyn std::io::Write,
+    mut result: Value,
+) -> Value {
+    if let Some(warning) = stopped.warning(id, registered) {
+        // A closed stderr loses the warning, never the command's result.
+        let _ = writeln!(err, "{warning}");
+        result["unchecked_groups"] = json!(stopped.unchecked);
+    }
+    result
+}
+
+fn uninstall(pctx: &PluginCtx, id: &str, err: &mut dyn std::io::Write) -> anyhow::Result<Value> {
+    let stopped = registry_op(id, plugin::uninstall(pctx, id))?;
+    Ok(say_what_was_not_checked(
+        id,
+        false,
+        &stopped,
+        err,
+        json!({ "id": id }),
+    ))
 }
 
 fn link(pctx: &PluginCtx, path: &std::path::Path, enabled: bool) -> anyhow::Result<Value> {
@@ -424,7 +458,7 @@ fn link(pctx: &PluginCtx, path: &std::path::Path, enabled: bool) -> anyhow::Resu
     Ok(json!({ "plugin": record_json(&record) }))
 }
 
-fn unlink(pctx: &PluginCtx, id: &str) -> anyhow::Result<Value> {
+fn unlink(pctx: &PluginCtx, id: &str, err: &mut dyn std::io::Write) -> anyhow::Result<Value> {
     // `registry::remove` (behind `plugin::unlink`) is idempotent — a no-op for an unknown
     // id — so without an explicit existence check `plugin unlink <unknown>` reported success
     // for a plugin that was never linked. Confirm it exists first, matching the `not_found`
@@ -432,13 +466,30 @@ fn unlink(pctx: &PluginCtx, id: &str) -> anyhow::Result<Value> {
     if registry::find(pctx.paths, id)?.is_none() {
         return Err(CliError::not_found(format!("plugin '{id}' not found")));
     }
-    registry_op(id, plugin::unlink(pctx, id))?;
-    Ok(json!({ "id": id }))
+    let stopped = registry_op(id, plugin::unlink(pctx, id))?;
+    Ok(say_what_was_not_checked(
+        id,
+        false,
+        &stopped,
+        err,
+        json!({ "id": id }),
+    ))
 }
 
-fn set_enabled(pctx: &PluginCtx, id: &str, enabled: bool) -> anyhow::Result<Value> {
-    registry_op(id, plugin::set_enabled(pctx, id, enabled))?;
-    Ok(json!({ "id": id, "enabled": enabled }))
+fn set_enabled(
+    pctx: &PluginCtx,
+    id: &str,
+    enabled: bool,
+    err: &mut dyn std::io::Write,
+) -> anyhow::Result<Value> {
+    let stopped = registry_op(id, plugin::set_enabled(pctx, id, enabled))?;
+    Ok(say_what_was_not_checked(
+        id,
+        true,
+        &stopped,
+        err,
+        json!({ "id": id, "enabled": enabled }),
+    ))
 }
 
 fn list(pctx: &PluginCtx, filter: Option<&str>) -> anyhow::Result<Value> {
@@ -919,5 +970,106 @@ mod tests {
             "$TMUX_PANE from a different server must not be exposed as this server's caller"
         );
         assert_eq!(validated_caller_pane(&s.0, None), None);
+    }
+
+    /// A stop that could not check a startup group (its leader is gone and `ps` fails) tells the
+    /// person on stderr, once, naming the plugin and the group and what ends it, and the result
+    /// says so in `unchecked_groups`; one that checked every group prints nothing and leaves the
+    /// key out. The record stays on disk, since it is the only handle on the group.
+    #[test]
+    fn a_stop_that_could_not_check_a_group_says_so_on_stderr_and_in_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::plugin::tests_support::test_paths(dir.path());
+        let cfg = crate::config::Config::default();
+        let tmux = Tmux::with_socket_name("taw-cli-plugin-test-unused");
+        let bin = std::path::PathBuf::from("/bin/true");
+        let pctx = PluginCtx {
+            tmux: &tmux,
+            cfg: &cfg,
+            paths: &paths,
+            taw_bin: &bin,
+            server_env: None,
+        };
+        // A process that has ended: its group has no leader, and what `ps` lists decides the rest.
+        let mut gone = std::process::Command::new("sh")
+            .args(["-c", "true"])
+            .spawn()
+            .unwrap();
+        let group = gone.id();
+        gone.wait().unwrap();
+        let link_with_record = |id: &str| {
+            let folder = dir.path().join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("herdr-plugin.toml"),
+                format!("id = \"{id}\"\nversion = \"1.0.0\"\nmin_herdr_version = \"0.1.0\"\n"),
+            )
+            .unwrap();
+            plugin::link(&pctx, &folder, true).unwrap();
+            plugin::running::record(&pctx, id, group);
+            paths.plugin_state_dir.join(id).join("startup.pids")
+        };
+        let said = |id: &str, how: &str| {
+            format!(
+                "warning: plugin '{id}': taw could not check whether its startup processes in process group {group} still run, because ps failed, so they may still be running. {how}, or end them yourself with `kill -TERM -- -{group}`.\n"
+            )
+        };
+        let disable_again = "Run `taw plugin disable dis` again to check and end them";
+
+        // ps fails: one warning, the group in the result, the record kept.
+        let record = link_with_record("dis");
+        let mut err = Vec::new();
+        let result = {
+            let _ps = plugin::running::PsStandIn::with(&["sh", "-c", "exit 1"]);
+            set_enabled(&pctx, "dis", false, &mut err).unwrap()
+        };
+        assert_eq!(String::from_utf8(err).unwrap(), said("dis", disable_again));
+        assert_eq!(
+            result,
+            json!({ "id": "dis", "enabled": false, "unchecked_groups": [group] })
+        );
+        assert!(record.exists(), "the record of an unchecked group went");
+
+        // ps works again: the same command ends the record, says nothing and leaves the key out.
+        let mut err = Vec::new();
+        let result = set_enabled(&pctx, "dis", false, &mut err).unwrap();
+        assert_eq!(String::from_utf8(err).unwrap(), "");
+        assert_eq!(result, json!({ "id": "dis", "enabled": false }));
+        assert!(!record.exists(), "the checked record stayed");
+
+        // Enabling stops nothing, so it never warns, whatever ps does.
+        link_with_record("on");
+        let mut err = Vec::new();
+        let result = {
+            let _ps = plugin::running::PsStandIn::with(&["sh", "-c", "exit 1"]);
+            set_enabled(&pctx, "on", true, &mut err).unwrap()
+        };
+        assert_eq!(String::from_utf8(err).unwrap(), "");
+        assert_eq!(result, json!({ "id": "on", "enabled": true }));
+
+        // `unlink` and `uninstall` remove the plugin first, so the warning says to install it again.
+        let reinstall = |id: &str| {
+            format!("Install or link the plugin again under the id {id} and disable it to end them")
+        };
+        for (id, stop) in [
+            (
+                "unl",
+                unlink as fn(&PluginCtx, &str, &mut dyn std::io::Write) -> _,
+            ),
+            ("uni", uninstall),
+        ] {
+            let record = link_with_record(id);
+            let mut err = Vec::new();
+            let result = {
+                let _ps = plugin::running::PsStandIn::with(&["sh", "-c", "exit 1"]);
+                stop(&pctx, id, &mut err).unwrap()
+            };
+            assert_eq!(String::from_utf8(err).unwrap(), said(id, &reinstall(id)));
+            assert_eq!(result, json!({ "id": id, "unchecked_groups": [group] }));
+            assert!(
+                record.exists(),
+                "{id}: the record of an unchecked group went"
+            );
+        }
     }
 }

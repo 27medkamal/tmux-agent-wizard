@@ -49,8 +49,13 @@ and `taw plugin log list` take `--plugin`. `disable` and `uninstall` end the pro
 commands started in this boot: the command's process group while the command runs, and once it has exited
 (a command that puts a daemon in the background), its group while a process in it started within 10 seconds of
 the command. A group that cannot be told for the plugin's that way is left alone, with a line in taw's log.
-When taw cannot list the processes to check a group (`ps` fails), it keeps the plugin's record and says so in
-its log, and the next `disable` checks again.
+When taw cannot list the processes to check a group (`ps` fails, or is missing), it keeps the plugin's record
+and does not end the group, since it cannot tell it from one that has ended. The command then prints one warning on
+stderr that names the plugin and the group, and its JSON result gains `unchecked_groups`, the ids of those groups
+(the key is left out when every group was checked). After `disable`, the plugin is still registered, so running
+`taw plugin disable <id>` again checks again. `uninstall` and `unlink` have already removed the plugin, so a later
+`disable` finds nothing: installing or linking the plugin again under the same id and disabling it ends the group, as does
+`kill -TERM -- -<group>` run by hand. The record stays on disk until one of those.
 
 `taw plugin update` fetches a plugin installed from GitHub again at the ref it was
 installed with (a branch moves, a tag stays, a full commit pins), with no argument for

@@ -76,6 +76,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Stands a program, with its first arguments, in for `ps` in this thread until dropped.
+#[cfg(test)]
+pub(crate) struct PsStandIn;
+#[cfg(test)]
+impl PsStandIn {
+    pub(crate) fn with(program: &[&str]) -> PsStandIn {
+        PS_STAND_IN.set(Some(program.iter().map(|word| word.to_string()).collect()));
+        PsStandIn
+    }
+}
+#[cfg(test)]
+impl Drop for PsStandIn {
+    fn drop(&mut self) {
+        PS_STAND_IN.set(None);
+    }
+}
+
 fn pinned(mut command: std::process::Command) -> std::process::Command {
     command.env("LC_ALL", "C").env("TZ", "UTC0");
     command
@@ -511,9 +528,47 @@ fn put_records(path: &std::path::Path, kept: &str) -> std::io::Result<()> {
 pub struct Stopped {
     /// The process groups it signalled.
     pub signalled: usize,
-    /// The records it kept because it could not list the processes to check their group: not
-    /// known to have ended, so a later `stop` checks them again.
-    pub unchecked: usize,
+    /// The process groups of the records it kept because it could not list the processes to
+    /// check them: not known to have ended, so a later `stop` checks them again.
+    pub unchecked: Vec<u32>,
+}
+
+impl Stopped {
+    /// What a person is told when [`stop`] could not check a group, `None` when it checked them all.
+    /// `registered` says whether the plugin is still registered, which settles what ends the groups:
+    /// another `taw plugin disable` while it is, otherwise installing it again under the same id
+    /// (its kept record is then found) and disabling it. Ending the group by hand works either way.
+    pub fn warning(&self, id: &str, registered: bool) -> Option<String> {
+        if self.unchecked.is_empty() {
+            return None;
+        }
+        let groups = self
+            .unchecked
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>();
+        let (noun, kill) = if groups.len() == 1 {
+            ("group", format!("-{}", groups[0]))
+        } else {
+            (
+                "groups",
+                groups
+                    .iter()
+                    .map(|group| format!("-{group}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+        let again = if registered {
+            format!("Run `taw plugin disable {id}` again to check and end them")
+        } else {
+            format!("Install or link the plugin again under the id {id} and disable it to end them")
+        };
+        Some(format!(
+            "warning: plugin '{id}': taw could not check whether its startup processes in process {noun} {} still run, because ps failed, so they may still be running. {again}, or end them yourself with `kill -TERM -- {kill}`.",
+            groups.join(", ")
+        ))
+    }
 }
 
 /// Ends what plugin `id`'s startup commands started that is still running, and forgets the records,
@@ -554,7 +609,7 @@ pub fn stop(ctx: &PluginCtx, id: &str) -> Stopped {
                     );
                     kept.push_str(line);
                     kept.push('\n');
-                    stopped.unchecked += 1;
+                    stopped.unchecked.push(pid);
                     continue;
                 };
                 if members.is_empty() {
@@ -599,7 +654,7 @@ mod tests {
     fn signalled(count: usize) -> Stopped {
         Stopped {
             signalled: count,
-            unchecked: 0,
+            unchecked: Vec::new(),
         }
     }
 
@@ -875,20 +930,6 @@ mod tests {
         );
     }
 
-    /// Stands a program, with its first arguments, in for `ps` in this thread until dropped.
-    struct PsStandIn;
-    impl PsStandIn {
-        fn with(program: &[&str]) -> PsStandIn {
-            PS_STAND_IN.set(Some(program.iter().map(|word| word.to_string()).collect()));
-            PsStandIn
-        }
-    }
-    impl Drop for PsStandIn {
-        fn drop(&mut self) {
-            PS_STAND_IN.set(None);
-        }
-    }
-
     /// A `ps` that cannot list the processes (it does not start, it fails, or its listing is cut
     /// short) is not read as a group with no members: `stop` signals nothing, keeps the record and
     /// says it could not check, and startup keeps the record as running. A `ps` whose first listing
@@ -921,7 +962,7 @@ mod tests {
                 stop(&ctx, "unchecked"),
                 Stopped {
                     signalled: 0,
-                    unchecked: 1
+                    unchecked: vec![pid]
                 },
                 "ps as {stand_in:?}"
             );

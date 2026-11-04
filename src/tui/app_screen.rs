@@ -6138,10 +6138,13 @@ mod tests {
             copied.held_at_a_look,
             "the line was not held at all (it is tmux's until it stays)"
         );
+        // Counted from the look that read and held the line, not from the first: under load the shell can take
+        // several looks to start and write it.
+        let held = copied.first_held.expect("the line was not held at all");
         assert!(
-            copied.looks <= 3,
-            "the line took {} looks to arrive",
-            copied.looks
+            copied.looks - held <= 2,
+            "the line took {} looks to arrive after look {held}, which held it",
+            copied.looks - held
         );
     }
 

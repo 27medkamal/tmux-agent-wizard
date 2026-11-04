@@ -105,6 +105,17 @@ impl LoadedManifest {
         })
     }
 
+    /// Whether the rule `id` of this manifest is a visible idle read off the screen: one that
+    /// carries `visible_idle`, in a region other than the terminal's title or progress.
+    pub fn shows_idle_on_screen(&self, id: &str) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.id == id
+                && rule.visible_idle
+                && rule.state() == AgentState::Idle
+                && !matches!(rule.region.trim(), "osc_title" | "osc_progress")
+        })
+    }
+
     /// Parse a taw [`supplements`](crate::detect::supplements) document — TOML holding
     /// only `[[rules]]`, no manifest header — and append its rules to this manifest,
     /// tagged [`RuleSource::Taw`]. Returns how many rules were appended.

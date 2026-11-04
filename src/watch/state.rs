@@ -119,6 +119,10 @@ pub struct Arbiter {
     /// What the last read leaves `@agent_acquiring` as, when that is not what the pane holds: the
     /// mark the caller writes ([`Update::finish`]).
     mark: Option<MarkWrite>,
+    /// The last read that wrote a state found the agent working with a title its idle rule reads
+    /// as idle all the same (Claude inside tmux keeps `✳ ` in every state). Such a title says
+    /// nothing of the turn's end, so the next idle on it alone is held, as [`decide`] says.
+    idle_title_at_work: bool,
 }
 
 /// A write of `@agent_acquiring` (`store::ACQUIRING_OPTION`) that a read leaves to its caller.
@@ -348,6 +352,7 @@ impl Arbiter {
             start_evidence_dropped: false,
             session: None,
             reset: false,
+            idle_title_at_work: false,
             mark: None,
         }
     }
@@ -1206,9 +1211,25 @@ fn arbitrate(
     // frame is as often a redraw caught half-way as a turn's end. It is written once three
     // more reads agree, or 700 ms after the first; anything else ends the hold. A visible
     // idle — the prompt box at rest, the `✳` title — or a blocker is written at once.
+    //
+    // Except a title that read idle while the agent was working too: Claude inside tmux sets
+    // `✳ ` in every state (2.1.316 animates its `◐`/`◑` only outside a multiplexer), so that
+    // title is no sign the turn ended, and a frame whose only visible idle is that title is held
+    // like any plain idle. A title that turned to `✳ ` from a working one, or a screen that shows
+    // an idle of its own beside it (Codex's composer under its title), is still written at once.
+    let title_says_nothing = evaluation.visible_idle
+        && evaluation
+            .matched_rule
+            .as_ref()
+            .is_some_and(|rule| rule.region.trim() == "osc_title")
+        && arb.idle_title_at_work
+        && !evaluation
+            .evaluated_rules
+            .iter()
+            .any(|rule| rule.matched && manifest.shows_idle_on_screen(&rule.id));
     let plain_idle_after_working = o.prev.state == Some(AgentState::Working)
         && evaluation.state == AgentState::Idle
-        && !evaluation.visible_idle
+        && (!evaluation.visible_idle || title_says_nothing)
         && !evaluation.visible_blocker
         && o.prev.kind.as_deref() == Some(kind.as_str())
         && !agent_exited;
@@ -1230,6 +1251,10 @@ fn arbitrate(
     if read == AgentState::Working {
         arb.worked();
     }
+    arb.idle_title_at_work = read == AgentState::Working
+        && evaluation.evaluated_rules.iter().any(|rule| {
+            rule.matched && rule.region.trim() == "osc_title" && rule.state == AgentState::Idle
+        });
     let to = if ready { read } else { promote_done(read, o) };
     // The turn ended on an error the agent's hook recorded: the `idle` or `done` it is at rest in
     // is `error`, which waits on the person, and is no agent becoming ready. Looking at the pane does
@@ -3024,6 +3049,64 @@ mod tests {
             }
             other => panic!("a visible idle is not held, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_idle_title_the_turn_ran_under_is_held_like_a_plain_idle() {
+        // Claude inside tmux keeps `✳ x` in every state: the working read was under it too, so a
+        // frame without the working line under the same title is a redraw caught half-way as
+        // often as the turn's end, and waits for the hold.
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let mut working = observed("claude", WORKING, working_turn());
+        working.title = "\u{2733} x".to_string();
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        let mut gap = observed("claude", HALF_DRAWN, working_turn());
+        gap.title = "\u{2733} x".to_string();
+        for ms in [100, 200, 300] {
+            assert_eq!(
+                decide_at(&gap, base, ms, &mut arb),
+                Decision::Keep,
+                "at {ms} ms"
+            );
+            assert!(arb.hold_active(), "at {ms} ms");
+        }
+        match decide_at(&gap, base, 400, &mut arb) {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("osc_title_idle"));
+            }
+            other => panic!("the hold must release after three confirmations, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
+    }
+
+    #[test]
+    fn an_idle_title_after_a_working_title_is_written_at_once() {
+        // The turn ran under the spinner title `osc_title_working` reads; `✳ x` after it is the
+        // title changing to say the turn ended, a visible idle as before.
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let mut working = observed("claude", WORKING, working_turn());
+        working.title = "\u{25D0} x".to_string();
+        assert_eq!(
+            decide_at(&working, base, 0, &mut arb),
+            Decision::RuleChanged {
+                rule: Some("osc_title_working".to_string())
+            }
+        );
+        let mut ended = observed("claude", HALF_DRAWN, working_turn());
+        ended.title = "\u{2733} x".to_string();
+        match decide_at(&ended, base, 100, &mut arb) {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("osc_title_idle"));
+            }
+            other => panic!("a title that turned idle is not held, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
     }
 
     #[test]

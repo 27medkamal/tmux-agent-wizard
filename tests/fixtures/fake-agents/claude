@@ -13,6 +13,9 @@
 #                         between), as Claude redraws its timer, and the last one stays
 #   FAKE_CLAUDE_FINISHED  the screen drawn when a turn ends (the idle screen until then)
 #   FAKE_CLAUDE_TITLE     one title for every state, as Claude 2.1.316 sets inside tmux
+#   FAKE_CLAUDE_GAP       what SIGALRM's gaps show instead of a blank: this screen drawn over
+#                         the last in place, then the current screen drawn over it in place
+#   FAKE_CLAUDE_GAP_SECONDS  how long each gap lasts (0.25 by default)
 here="$(cd "$(dirname "$0")" && pwd)"
 screens="$here/../screens"
 screen_file() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$screens/$1" ;; esac; }
@@ -45,7 +48,15 @@ tick() {
 ended() { if [ -n "${FAKE_CLAUDE_ERROR:-}" ]; then echo failed; else echo idle; fi; }
 trap 'case "$state" in idle | failed) state=working ;; *) state=$(ended); turns=$((turns + 1)) ;; esac; render' USR1
 trap 'state=blocked; render' USR2
-trap 'for _ in 1 2 3 4 5 6; do printf "\033[2J\033[H"; sleep 0.25; render; sleep 0.42; done' ALRM
+gap() { if [ -n "${FAKE_CLAUDE_GAP:-}" ]; then draw_over "$FAKE_CLAUDE_GAP"; else printf '\033[2J\033[H'; fi; }
+back() {
+  if [ -n "${FAKE_CLAUDE_GAP:-}" ] && [ "$state" = working ]; then
+    draw_over "${working_screens[$frame]}"
+  else
+    render
+  fi
+}
+trap 'for _ in 1 2 3 4 5 6; do gap; sleep "${FAKE_CLAUDE_GAP_SECONDS:-0.25}"; back; sleep 0.42; done' ALRM
 trap 'exit 0' TERM INT
 render
 ticks=0

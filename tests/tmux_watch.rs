@@ -4472,6 +4472,160 @@ fn a_continuously_redrawn_turn_reads_working_within_two_ticks() {
     watcher.join().unwrap().unwrap();
 }
 
+/// Claude inside tmux keeps `✳ fake task` as its title in every state, so the title says nothing
+/// of a turn's end. Mid-turn, a frame without the working line (a redraw tmux reads in two pieces)
+/// shows for 150 ms six times, under that title, and the full working frame comes back each time:
+/// the turn runs on, and the hooks hear no `agent.done`. Read at once, each such frame was a done
+/// in the middle of the turn, with its hook and notice, then working again.
+///
+/// The hold rechecks every 100 ms as it does outside the tests, so three confirmations take 300 ms,
+/// twice as long as a gap; the watcher is fed output every 30 ms so a read lands in every gap.
+#[test]
+fn a_frame_without_the_working_line_under_claudes_unchanging_title_is_no_done() {
+    const WORKING: &str = "claude-2.1.227-working.txt";
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = test_paths(tmp.path());
+    paths.ensure().unwrap();
+
+    // The working screen down to the line above its status line: no working line, no prompt box.
+    let fixture = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/screens/{WORKING}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let top: Vec<&str> = fixture
+        .lines()
+        .take_while(|line| !line.contains("esc to interrupt"))
+        .collect();
+    assert!(
+        !top.is_empty() && top.len() < fixture.lines().count(),
+        "{WORKING} has no status line"
+    );
+    let gap = tmp.path().join("working-without-its-status-line.txt");
+    std::fs::write(&gap, format!("{}\n", top.join("\n"))).unwrap();
+    let command = format!(
+        "exec env FAKE_CLAUDE_TITLE='\u{2733} fake task' FAKE_CLAUDE_GAP='{}' \
+         FAKE_CLAUDE_GAP_SECONDS=0.15 {}",
+        gap.display(),
+        fake_agent()
+    );
+    let server = Server::start(Some(&command));
+    let pane = server.pane();
+    let agent_pid = server.0.display(&pane, "#{pane_pid}").unwrap();
+    let screen = || server.0.capture_pane(&pane, false).unwrap();
+    assert!(
+        poll_until(SETTLE, || screen().contains("? for shortcuts")),
+        "the fake agent never drew its idle screen"
+    );
+    seed_idle_claude(&server, &pane);
+
+    let mut cfg = recording_config();
+    let heard = tmp.path().join("hooks-heard.txt");
+    let line = |what: &str| toml::Value::String(format!("echo \"{what}\" >> {}", heard.display()));
+    let event = line("$TAW_EVENT $TAW_STATE/$TAW_PREVIOUS_STATE");
+    cfg.hooks = toml::from_str::<Config>(&format!(
+        "[hooks]\n\"agent.done\" = {event}\n\"agent.idle\" = {event}\n\"agent.working\" = {event}\n"
+    ))
+    .unwrap()
+    .hooks;
+    let heard_now = || {
+        std::fs::read_to_string(&heard)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let timing = Timing {
+        hold_recheck: Duration::from_millis(100),
+        ..test_timing()
+    };
+    count_reads();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let t = server.0.clone();
+        let paths = paths.clone();
+        let pane = pane.clone();
+        let taw_bin = PathBuf::from(env!("CARGO_BIN_EXE_taw"));
+        std::thread::spawn(move || {
+            watch::run_with_reader(&t, &cfg, &paths, &taw_bin, &pane, timing, Box::new(reader))
+        })
+    };
+    let thread = watcher.thread().id();
+
+    signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, WORKING);
+    assert!(
+        await_state(&server, &pane, &mut writer, "working"),
+        "the turn never read working (state {:?})",
+        server.option(&pane, "@agent_state")
+    );
+    assert!(
+        poll_until(SETTLE, || heard_now()
+            .contains(&"agent.working working/idle".to_string())),
+        "the hooks never heard the turn start: {:?}",
+        heard_now()
+    );
+
+    let feeder = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = writer.write_all(b".");
+                let _ = writer.flush();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            // Dropping the writer here is the EOF that ends the watcher.
+        })
+    };
+    let reads_before = reads_of(thread);
+    signal(&agent_pid, "-ALRM");
+    // Every gap and the working frame after it, seen on the pane.
+    let mut gaps = 0;
+    let mut in_gap = false;
+    let deadline = Instant::now() + SETTLE;
+    while gaps < 6 || in_gap {
+        let now = screen();
+        let gap_now = !now.contains("esc to interrupt");
+        if gap_now && !in_gap {
+            gaps += 1;
+        }
+        in_gap = gap_now;
+        assert!(
+            Instant::now() < deadline,
+            "the fake agent drew {gaps} of its six gaps; the pane shows {now:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        poll_until(SETTLE, || reads_of(thread) >= reads_before + 20),
+        "the watcher read the pane {} times through the gaps",
+        reads_of(thread) - reads_before
+    );
+    assert_eq!(
+        server.option(&pane, "@agent_state"),
+        "working",
+        "the turn left working (rule {:?}); the hooks heard {:?}",
+        server.option(&pane, "@agent_rule"),
+        heard_now()
+    );
+    assert_eq!(
+        heard_now(),
+        ["agent.working working/idle"],
+        "a frame without the working line under the unchanged title was heard as more than the \
+         turn running"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    feeder.join().unwrap();
+    assert!(
+        poll_until(SETTLE, || watcher.is_finished()),
+        "run_with_reader did not return on EOF"
+    );
+    watcher.join().unwrap().unwrap();
+}
+
 /// herdr's name owner, against tmux: a pane recorded as Claude, named `reviewer`, whose
 /// foreground process is now Codex. The watcher records Codex, and the name goes with the
 /// agent it was given to — unless the pane was set up for Codex (its kind hint, what `taw

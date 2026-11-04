@@ -61,6 +61,7 @@ fn now_secs() -> u64 {
 fn ps() -> std::process::Command {
     #[cfg(test)]
     if let Some(stand_in) = PS_STAND_IN.with_borrow(Clone::clone) {
+        PS_RUNS.set(PS_RUNS.get() + 1);
         let mut command = std::process::Command::new(&stand_in[0]);
         command.args(&stand_in[1..]);
         return pinned(command);
@@ -70,18 +71,21 @@ fn ps() -> std::process::Command {
 
 #[cfg(test)]
 thread_local! {
-    /// The program, with its first arguments, that runs in this thread in place of `ps`, while a
+    /// How many times [`ps`] was asked for a command in this thread while a stand-in was set.
+    static PS_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The program, with its leading arguments, that runs in this thread in place of `ps`, while a
     /// test stands for a `ps` that fails.
     static PS_STAND_IN: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Stands a program, with its first arguments, in for `ps` in this thread until dropped.
+/// Stands a program, with its leading arguments, in for `ps` in this thread until dropped.
 #[cfg(test)]
 pub(crate) struct PsStandIn;
 #[cfg(test)]
 impl PsStandIn {
     pub(crate) fn with(program: &[&str]) -> PsStandIn {
+        PS_RUNS.set(0);
         PS_STAND_IN.set(Some(program.iter().map(|word| word.to_string()).collect()));
         PsStandIn
     }
@@ -162,46 +166,78 @@ fn parse_elapsed(text: &str) -> Option<u64> {
     Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 }
 
-/// The time [`group_members`] spends on one group before it gives up, the `ps` runs and the pauses
-/// together, and the pause before the second try, which grows by as much before each try after it
-/// (50, 100 and 150 ms): `ps` can fail to start (fork gives `EAGAIN` while the user's processes are at
-/// their limit) or fail for a moment on a busy machine. The bound is per group, not per call: a call
-/// holds one record per startup command, a few, and each needs its own answer, where a bound shared by
-/// them would leave the records after a bad stretch with one try. A `ps` that never works then costs a
-/// call about this much per kept record, and never more than one `ps` run beyond it.
+/// The time one call of [`stop`] or [`forget_gone`] spends retrying `ps` in all, the `ps` runs and
+/// the pauses together, and the pause before the second try, which grows by as much before each try
+/// after it (50 and 100 ms: the third pause, 150 ms, never fits in the bound, so a group gets three
+/// runs at most): `ps` can fail to start (fork gives `EAGAIN` while the user's processes are at their
+/// limit) or fail for a moment on a busy machine. The bound is one budget per call, a [`PsBudget`]
+/// that every group of the call draws on. A bound for each group would cost this much for every
+/// kept record, and a record is kept for every startup command of every tmux start in a boot while
+/// `ps` cannot list. So a group that could not be listed ends the retrying for the whole call: a `ps`
+/// that failed for this long is failing for the next group too, so every later group of the call is
+/// left unchecked without running `ps` at all, and a call costs this much plus one `ps` run. A `ps` that is not installed (the program was not found) is run once and never again.
 const PS_BOUND: std::time::Duration = std::time::Duration::from_millis(300);
 const PS_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// What one call of [`stop`] or [`forget_gone`] has left to spend on retrying `ps` ([`PS_BOUND`]).
+#[derive(Default)]
+struct PsBudget {
+    /// The time the groups listed so far took, the runs and pauses together.
+    spent: std::time::Duration,
+    /// A group could not be listed: `ps` is not tried for the later groups of the call.
+    gave_up: bool,
+}
+
+/// Why one run of `ps` gave no listing.
+enum PsFailure {
+    /// The program is not there: retrying cannot help.
+    Missing,
+    /// It did not start, exited with a failure, or listed every process but taw itself (a listing
+    /// cut short).
+    Failed,
+}
+
 /// The processes in the process group `group`, each with how many seconds ago it started
-/// (`ps -A -o pid=,pgid=,etime=`). `None` when taw could not tell within [`PS_BOUND`]: never read as
-/// a group with no members.
-fn group_members(group: u32) -> Option<Vec<(u32, u64)>> {
+/// (`ps -A -o pid=,pgid=,etime=`). `None` when taw could not tell within what is left of `budget`
+/// ([`PS_BOUND`]): never read as a group with no members.
+fn group_members(group: u32, budget: &mut PsBudget) -> Option<Vec<(u32, u64)>> {
+    if budget.gave_up {
+        return None;
+    }
     let began = std::time::Instant::now();
     let mut tried = 0;
-    loop {
-        if let Some(members) = list_group(group) {
-            return Some(members);
+    let members = loop {
+        match list_group(group) {
+            Ok(members) => break Some(members),
+            Err(PsFailure::Missing) => break None,
+            Err(PsFailure::Failed) => {}
         }
         tried += 1;
         let pause = PS_PAUSE * tried;
-        if began.elapsed() + pause > PS_BOUND {
-            return None;
+        if budget.spent + began.elapsed() + pause > PS_BOUND {
+            break None;
         }
         std::thread::sleep(pause);
-    }
+    };
+    budget.spent += began.elapsed();
+    budget.gave_up = members.is_none();
+    members
 }
 
-/// One try of [`group_members`]: `None` when `ps` did not start, exited with a failure, or listed
-/// every process but taw itself (a listing cut short).
-fn list_group(group: u32) -> Option<Vec<(u32, u64)>> {
-    let out = ps()
+/// One try of [`group_members`].
+fn list_group(group: u32) -> Result<Vec<(u32, u64)>, PsFailure> {
+    let out = match ps()
         .args(["-A", "-o", "pid=,pgid=,etime="])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .ok()?;
+    {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(PsFailure::Missing),
+        Err(_) => return Err(PsFailure::Failed),
+    };
     if !out.status.success() {
-        return None;
+        return Err(PsFailure::Failed);
     }
     let me = std::process::id();
     let mut listed_me = false;
@@ -216,13 +252,17 @@ fn list_group(group: u32) -> Option<Vec<(u32, u64)>> {
             (pgid == group).then_some((pid, elapsed))
         })
         .collect();
-    listed_me.then_some(members)
+    if listed_me {
+        Ok(members)
+    } else {
+        Err(PsFailure::Failed)
+    }
 }
 
 /// The processes in the process group `group`, for a test, which fails when `ps` could not tell.
 #[cfg(test)]
 fn listed_members(group: u32) -> Vec<(u32, u64)> {
-    group_members(group).expect("ps could not list the processes")
+    group_members(group, &mut PsBudget::default()).expect("ps could not list the processes")
 }
 
 /// Whether any process of the system is in the process group `group`, for a test, which fails
@@ -477,11 +517,13 @@ fn keeps_no_locks(err: &std::io::Error) -> bool {
 pub fn forget_gone(ctx: &PluginCtx, id: &str) {
     let path = pid_file(ctx, id);
     let boot = boot_id();
+    let mut budget = PsBudget::default();
     let kept = keep_records(&path, |line| {
         Record::parse(line).is_some_and(|record| {
             record.of_this_boot(boot.as_deref())
                 && (record.leader_is_there()
-                    || group_members(record.pid).is_none_or(|members| !members.is_empty()))
+                    || group_members(record.pid, &mut budget)
+                        .is_none_or(|members| !members.is_empty()))
         })
     });
     if let Err(err) = kept {
@@ -594,6 +636,7 @@ pub fn stop(ctx: &PluginCtx, id: &str) -> Stopped {
         return stopped;
     }
     let boot = boot_id();
+    let mut budget = PsBudget::default();
     let mut kept = String::new();
     for (line, record) in text
         .lines()
@@ -610,7 +653,7 @@ pub fn stop(ctx: &PluginCtx, id: &str) -> Stopped {
             Some(_) => continue,
             // The leader has exited: the group is ours when a member started with the command.
             None => {
-                let Some(members) = group_members(pid) else {
+                let Some(members) = group_members(pid, &mut budget) else {
                     log::warn!(
                         "plugin '{id}': kept the record of process group {pid}: its startup command has exited and taw could not list the processes to check the group"
                     );
@@ -1039,9 +1082,68 @@ mod tests {
             "echo run >> \"$0\"; sleep 0.2; exit 1",
             runs.to_str().unwrap(),
         ]);
-        assert_eq!(group_members(1), None);
+        assert_eq!(group_members(1, &mut PsBudget::default()), None);
         let count = std::fs::read_to_string(&runs).unwrap().lines().count();
         assert!((1..=2).contains(&count), "ps was run {count} times");
+    }
+
+    /// The retry's bound is one budget for a whole call: a stop over several records of groups that
+    /// cannot be listed (their leaders are gone and `ps` fails) ends within the bound and a margin,
+    /// not the bound for each group, and a later group is not even tried once the budget is spent.
+    #[test]
+    fn a_stop_over_several_unchecked_groups_spends_one_ps_budget() {
+        let (dir, paths, cfg) = ctx_parts();
+        let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
+        let bin = std::path::PathBuf::from("/bin/true");
+        let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
+        let path = pid_file(&ctx, "many");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spawned = spawned_now();
+        let boot = boot_id().unwrap();
+        // Pids no system gives out, so no leader is there; the groups were never signalled.
+        let lines: String = (0..8u32)
+            .map(|n| format!("{}\t-\t{boot}\t{spawned}\n", 4_100_000 + n))
+            .collect();
+        std::fs::write(&path, &lines).unwrap();
+        let _ps = PsStandIn::with(&["sh", "-c", "exit 1"]);
+
+        let began = std::time::Instant::now();
+        let stopped = stop(&ctx, "many");
+        let took = began.elapsed();
+        assert_eq!(stopped.signalled, 0);
+        assert_eq!(stopped.unchecked.len(), 8, "{stopped:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
+        let margin = std::time::Duration::from_millis(300);
+        assert!(
+            took < PS_BOUND + margin,
+            "8 unchecked groups took {took:?}, over the {PS_BOUND:?} budget plus {margin:?}"
+        );
+
+        let began = std::time::Instant::now();
+        forget_gone(&ctx, "many");
+        let took = began.elapsed();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
+        assert!(
+            took < PS_BOUND + margin,
+            "startup over 8 unchecked groups took {took:?}, over the {PS_BOUND:?} budget plus {margin:?}"
+        );
+        drop(dir);
+    }
+
+    /// A `ps` that is not installed is run once for a whole call, however many groups it holds.
+    #[test]
+    fn a_ps_that_is_not_installed_is_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-ps");
+        let _ps = PsStandIn::with(&[missing.to_str().unwrap()]);
+        let mut budget = PsBudget::default();
+        for group in [1, 2, 3] {
+            assert_eq!(group_members(group, &mut budget), None);
+        }
+        assert_eq!(PS_RUNS.get(), 1, "ps was run more than once");
+        // And a call of its own tries it once for a group, not three times.
+        assert_eq!(group_members(1, &mut PsBudget::default()), None);
+        assert_eq!(PS_RUNS.get(), 2, "ps was run again for one group");
     }
 
     /// A record from an earlier boot is ignored by `stop`, whatever its pid is now, and startup drops

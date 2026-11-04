@@ -11,11 +11,13 @@
 #
 # An update that finds nothing newer than the taw it has (the release for the
 # plugin's new version is not out yet, and the latest is that taw) changes nothing
-# and says nothing; the next load tries again. One that replaces taw starts the
-# watchers already running again from the new one (taw watch attach-all --restart),
-# unless watching is off. The plugin's own load runs that command too, but the load
-# that starts this download ran it before the download finished; the load made after
-# the download restarts what it replaced, and this restart then finds nothing old.
+# and says nothing; the next load tries again. One that replaces taw loads the
+# plugin again (TAW_AFTER_INSTALL=1), and that load starts the watchers already
+# running again from the new taw (taw watch attach-all --restart), unless watching
+# is off, so this script runs no restart of its own: one here would run at the same
+# time as the load's, which queues its restart in the background and returns. The
+# load that started this download ran its restart with the taw still installed, so
+# it restarted nothing.
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-install}"
 log="$CURRENT_DIR/bin/install.log"
@@ -34,9 +36,6 @@ if TAW_NO_BUILD="$no_build" bash "$CURRENT_DIR/scripts/install.sh" --download >"
   fi
   TAW_AFTER_INSTALL=1 bash "$CURRENT_DIR/tmux-agent-wizard.tmux"
   if [ "$mode" = update ]; then
-    if [ "$(tmux show-option -gqv @agent-wizard-watch)" != off ]; then
-      "$CURRENT_DIR/bin/taw" watch attach-all --restart >/dev/null 2>&1
-    fi
     tmux display-message "tmux-agent-wizard: taw updated to ${version:-the new version}"
   else
     key=$(tmux show-option -gqv @agent-wizard)

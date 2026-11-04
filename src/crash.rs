@@ -72,6 +72,12 @@ pub enum Seen {
 /// share a name, a name never holds a separator, and a `.` can never make `..`. A path whose name
 /// would be long keeps its end (the socket's own name) and a hash of the whole.
 pub fn record_file_name(socket_path: &str) -> String {
+    format!("{}.json", server_file_stem(socket_path))
+}
+
+/// The name of a file of the server on `socket_path` without its extension, made as
+/// [`record_file_name`] says: the one name a server's files go by in a folder of taw's.
+pub fn server_file_stem(socket_path: &str) -> String {
     let mut name = String::new();
     for byte in socket_path.trim_start_matches('/').bytes() {
         match byte {
@@ -92,7 +98,7 @@ pub fn record_file_name(socket_path: &str) -> String {
         }
         name = format!("{}-{hash:016x}", &name[name.len() - 150..]);
     }
-    format!("{name}.json")
+    name
 }
 
 /// Reads a record; `None` for a file that is not there or does not hold one.

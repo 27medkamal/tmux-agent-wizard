@@ -1694,3 +1694,215 @@ fn restart_is_a_flag_of_attach_all_and_says_what_it_does() {
         "the flag should say which watchers it takes: {stdout}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Two runs at once
+// ---------------------------------------------------------------------------------------
+
+/// How long each run of [`at_once`] waits between its look at a pane's pipe and the pipe it opens:
+/// long enough that both runs have looked before either opens one, which without the lock both
+/// do, and short enough for a test.
+const PAUSE_MS: &str = "1000";
+
+/// `taw <args>` for each of `runs` started together, each through `stand_in` and with the pause
+/// before every pipe it opens, and the `result` of each once all have ended.
+fn at_once(server: &Server, stand_in: &StandIn, runs: &[&[&str]]) -> Vec<Value> {
+    let children: Vec<(&[&str], std::process::Child)> = runs
+        .iter()
+        .map(|args| {
+            let mut cmd = server.taw_command(args);
+            cmd.env("TAW_TMUX_BIN", &stand_in.bin)
+                .env(watch::PAUSE_BEFORE_PIPING_VAR, PAUSE_MS)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            (*args, cmd.spawn().unwrap())
+        })
+        .collect();
+    children
+        .into_iter()
+        .map(|(args, child)| {
+            let out = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(
+                out.status.success(),
+                "`taw {}` failed: {stdout}{stderr}",
+                args.join(" ")
+            );
+            parse_envelope(args, &stdout, &stderr)["result"].clone()
+        })
+        .collect()
+}
+
+/// The pipes opened on `pane` with a watcher at their other end, as the stand-in saw them asked for.
+fn pipes_opened_on(stand_in: &StandIn, pane: &str) -> usize {
+    stand_in
+        .calls()
+        .iter()
+        .filter(|call| {
+            call.contains(&format!("pipe-pane -t {pane} ")) && call.contains("watch run")
+        })
+        .count()
+}
+
+/// The pids of the live `taw watch run <pane>` processes that `server` started (its descendants),
+/// read from `ps`: a shell between tmux and the watcher is not one, nor is a watcher of another
+/// server's pane of that name.
+fn watchers_on(server: &Server, pane: &str) -> Vec<u32> {
+    let server_pid: u32 = server
+        .tmux_ok(&["display-message", "-p", "#{pid}"])
+        .trim()
+        .parse()
+        .unwrap();
+    let out = Command::new("ps")
+        .args(["-Ao", "pid=,ppid=,args="])
+        .output()
+        .unwrap();
+    let rows: Vec<(u32, u32, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            let ppid = words.next()?.parse().ok()?;
+            Some((pid, ppid, words.collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    let parent: std::collections::HashMap<u32, u32> =
+        rows.iter().map(|(pid, ppid, _)| (*pid, *ppid)).collect();
+    let descends = |mut pid: u32| {
+        for _ in 0..32 {
+            match parent.get(&pid) {
+                Some(&ppid) if ppid == server_pid => return true,
+                Some(&ppid) if ppid > 1 => pid = ppid,
+                _ => return false,
+            }
+        }
+        false
+    };
+    rows.iter()
+        .filter(|(pid, _, args)| {
+            let words: Vec<&str> = args.split(' ').collect();
+            words.len() == 4
+                && words[0].ends_with("taw")
+                && words[1..] == ["watch", "run", pane]
+                && descends(*pid)
+        })
+        .map(|(pid, _, _)| *pid)
+        .collect()
+}
+
+/// Whether `pane` comes to have one live watcher, the one its `@agent_watch_pid` names, with its
+/// pipe open; what was seen last is in the message of a failure.
+fn one_watcher_that_its_pid_names(server: &Server, pane: &str) -> Result<(), String> {
+    let mut seen = String::new();
+    let settled = wait_for(
+        || {
+            let watchers = watchers_on(server, pane);
+            let pid = server.pane_opt(pane, PID);
+            let piped = server.piped(pane);
+            seen = format!("watchers {watchers:?}, {PID} '{pid}', pipe {piped}");
+            piped == "1" && watchers.len() == 1 && pid == watchers[0].to_string()
+        },
+        SETTLE,
+    );
+    if settled { Ok(()) } else { Err(seen) }
+}
+
+/// Two `attach-all --restart` at once (the plugin loaded twice in a row, or an update's reload and
+/// its own restart) take turns: each old watcher is started again once, by one of them, and each
+/// pane is left with one watcher, whose pid its record names. Without the lock both find each pane
+/// with no pipe after the old watcher has left, both open one, and the second replaces the watcher
+/// the first started, which can take the pid from the pane.
+#[test]
+fn two_restarts_at_once_start_each_old_watcher_once_and_leave_its_pid_on_the_pane() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let server = server();
+    let panes = [server.pane(), another_pane(&server)];
+    let stand_in = StandIn::new(&server);
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let old: Vec<u32> = panes
+        .iter()
+        .zip(&dirs)
+        .map(|(pane, dir)| old_watcher_that_leaves_at_eof(&server, pane, dir.path()))
+        .collect();
+
+    let restart: &[&str] = &["watch", "attach-all", "--restart"];
+    let results = at_once(&server, &stand_in, &[restart, restart]);
+
+    let restarted: u64 = results
+        .iter()
+        .map(|r| r["restarted"].as_u64().unwrap())
+        .sum();
+    let failed: u64 = results.iter().map(|r| r["failed"].as_u64().unwrap()).sum();
+    assert_eq!(
+        (restarted, failed),
+        (2, 0),
+        "each old watcher is started again once: {results:?}"
+    );
+    for (pane, old_pid) in panes.iter().zip(&old) {
+        assert_eq!(
+            pipes_opened_on(&stand_in, pane),
+            1,
+            "one pipe opened on {pane}: {:#?}",
+            stand_in.calls()
+        );
+        if let Err(seen) = one_watcher_that_its_pid_names(&server, pane) {
+            panic!("pane {pane} has not one watcher that its record names: {seen}");
+        }
+        assert!(!alive(*old_pid), "the old watcher of {pane} is still there");
+    }
+}
+
+/// A pane's own hook (`watch attach <pane>`, for a pane just made) and an `attach-all` that runs
+/// meanwhile take turns too: the pane gets one pipe, and one watcher whose pid its record names.
+#[test]
+fn a_new_panes_attach_while_an_attach_all_runs_opens_one_pipe_on_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let server = server();
+    let pane = server.pane();
+    let stand_in = StandIn::new(&server);
+    assert_eq!(server.piped(&pane), "0", "the pane starts with no pipe");
+
+    at_once(
+        &server,
+        &stand_in,
+        &[&["watch", "attach-all"], &["watch", "attach", &pane]],
+    );
+
+    assert_eq!(
+        pipes_opened_on(&stand_in, &pane),
+        1,
+        "one pipe opened on {pane}: {:#?}",
+        stand_in.calls()
+    );
+    if let Err(seen) = one_watcher_that_its_pid_names(&server, &pane) {
+        panic!("pane {pane} has not one watcher that its record names: {seen}");
+    }
+}
+
+/// A run that holds the lock for longer than the other will wait holds up nothing for ever: the
+/// other waits the time it is given, goes on without the lock, and the lock is taken again once
+/// the holder lets go.
+#[test]
+fn a_run_that_holds_the_lock_too_long_is_waited_for_no_longer_than_the_bound() {
+    let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+    let server = server();
+    let t = tmux_of(&server);
+    let holder = watch::hold_sweeps_waiting(&t, server.state_dir(), Duration::ZERO);
+    assert!(holder.held(), "the lock is free on a new server");
+
+    let started = std::time::Instant::now();
+    let other = watch::hold_sweeps_waiting(&t, server.state_dir(), Duration::from_millis(300));
+    let waited = started.elapsed();
+    assert!(!other.held(), "the lock was taken while another held it");
+    assert!(
+        waited >= Duration::from_millis(300) && waited < SETTLE,
+        "waited {waited:?}"
+    );
+
+    drop(holder);
+    assert!(
+        watch::hold_sweeps_waiting(&t, server.state_dir(), Duration::ZERO).held(),
+        "the lock was not let go with its holder"
+    );
+}

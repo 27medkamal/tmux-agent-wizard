@@ -1044,7 +1044,12 @@ two_exits_are_marked() { [ "$(exit_marks | wc -w)" -eq 2 ]; }
   echo "9.9.8 9.9.8 test-target" >"$work/bin/.taw-release"
   tmux -L "$SOCK" run-shell "PATH='$(clean_path)' bash '$isolated'"
   wait_for 10 messages_contain "taw updated to 9.9.9"
-  wait_for 10 grep -qx -- "watch attach-all --restart" "$TAW_FAKE_LOG"
+  # Two loads, the one that started the download and the one it made after, each with its
+  # restart; the download runs none of its own, which would overlap the second load's.
+  wait_for 10 test "$(grep -c "^server started$" "$TAW_FAKE_LOG")" -ge 2
+  wait_for 10 test "$(grep -cx -- "watch attach-all --restart" "$TAW_FAKE_LOG")" -ge 2
+  run grep -cx -- "watch attach-all --restart" "$TAW_FAKE_LOG"
+  [ "$output" = 2 ]
 }
 
 @test "with @agent-wizard-watch off, a background update starts no watcher" {

@@ -167,9 +167,14 @@ when the pane closes or the pipe is removed.
 
 1. **Attach.** A tmux hook (`after-new-window`, `after-split-window`,
    `after-new-session`) runs `taw watch attach <pane>`, which runs
-   `tmux pipe-pane -o -t <pane> "<taw> watch run <pane>"`. `-o` is a
-   toggle-if-absent: calling attach on a pane that already has a pipe is a no-op,
-   so hooks can fire repeatedly without stacking watchers. `attach-all` does the
+   `tmux pipe-pane -t <pane> "<taw> watch run <pane>"` when `#{pane_pipe}` says the
+   pane has no pipe (not `-o`, which closes a pipe that is open): calling attach on a
+   pane that already has a pipe is a no-op, so hooks can fire repeatedly without
+   stacking watchers. The look and the `pipe-pane` are made under a lock of the tmux
+   server's (`<state>/watch/<server>.lock`, `watch::hold_sweeps`), which `attach` and
+   `attach-all` hold, so that two runs at once never both open a pipe on one pane and
+   the second never replaces the watcher the first started; a run waits at most ten
+   seconds for it, then goes on without it and says so in the log. `attach-all` does the
    same for every pane on the server (run at each plugin load, as `attach-all --restart`,
    for panes that existed before `taw` was loaded and for watchers whose taw has been replaced).
 2. **Read.** `taw watch run <pane>` is the process tmux started; it reads stdin

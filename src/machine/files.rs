@@ -79,8 +79,11 @@ pub fn read(paths: &Paths, name: &str) -> Option<MachineFile> {
 /// link to one is fine). A FIFO or a device is an error: a FIFO put there after a look at the path would
 /// otherwise block the open for as long as nothing is at its other end, and a device would be read or
 /// written as if it were a file. The look is at the open file, not at the path, so nothing can be put in
-/// between. The one place machine files are opened.
-fn open_regular(options: &mut std::fs::OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+/// between. The one place machine files are opened, and the watchers' lock ([`crate::watch::hold_sweeps`]).
+pub(crate) fn open_regular(
+    options: &mut std::fs::OpenOptions,
+    path: &Path,
+) -> std::io::Result<std::fs::File> {
     let file = options.custom_flags(libc::O_NONBLOCK).open(path)?;
     if file.metadata()?.is_file() {
         Ok(file)

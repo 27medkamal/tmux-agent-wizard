@@ -223,6 +223,7 @@ command to run in `restart`). `taw watch attach-all --restart` attaches a watche
 that has none, as `attach-all` does, and starts each old watcher again as well, counting the
 ones it could not start in `failed` (see Troubleshooting). The plugin's load runs it, unless
 watching is off, so reloading the plugin (TPM's prefix + I) starts the old watchers again.
+Two of these on one tmux server at once take turns, so each old watcher is started once.
 
 Verbs added for the last herdr socket methods (all return the JSON envelope, `--pretty`
 accepted): `taw layout export [tab]` / `apply <tab> <layout>` / `set-split-ratio <pane> <ratio>`

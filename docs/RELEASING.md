@@ -35,12 +35,14 @@ the open panes at the next load (TPM's prefix + I, a tmux start or a sourced `tm
 
 After TPM updates the plugin (`prefix + U`) to a checkout with a new version, the next
 load fetches the matching binary in the background while the old one keeps working.
-Once the new binary is in place, the watchers already running are started again from
-it (`taw watch attach-all --restart`), unless watching is off. The load that started
-the download restarts nothing, since the taw it runs is still the installed one. The
-load the download then makes restarts what the download replaced, and the restart
-that follows it finds every watcher current and leaves them alone, so the two never
-fight. When the release it
+Once the new binary is in place, the download loads the plugin again, and that load
+starts the watchers already running again from it (`taw watch attach-all --restart`),
+unless watching is off. The load that started the download restarts nothing, since the
+taw it runs is still the installed one. `scripts/auto-install.sh` runs no restart of
+its own: the load it makes queues its restart in the background and returns, so one
+more right after it would run at the same time. Two `attach-all` runs on one tmux
+server at once (prefix + I pressed twice, say) take turns on a lock in taw's state
+folder, waiting at most ten seconds for the other. When the release it
 finds is the taw already there, nothing changes and nothing is said, and the load
 after that tries again.
 Only a downloaded binary is ever refreshed: a source build (`scripts/install.sh` with

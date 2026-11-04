@@ -500,11 +500,123 @@ fn attach_inner(t: &Tmux, pane: &str, taw_bin: &Path) -> anyhow::Result<AttachOu
         debug!("pane '{pane}' already has a pipe open; leaving its watcher alone");
         return Ok(AttachOutcome::AlreadyWatched);
     }
+    pause_before_piping();
     let command = watch_run_command(t, taw_bin, pane)
         .with_context(|| format!("building the watcher command for pane '{pane}'"))?;
     t.run_ok(&["pipe-pane", "-t", pane, &command])
         .with_context(|| format!("opening a watcher pipe on pane '{pane}'"))?;
     Ok(AttachOutcome::Attached)
+}
+
+/// The variable a test sets to a number of milliseconds to make [`attach_inner`] wait that long
+/// between its look at `#{pane_pipe}` and its `pipe-pane`, so that two runs both find the pane
+/// with no pipe and both open one, as they could without [`hold_sweeps`]. Unset, or not a number,
+/// there is no pause.
+pub const PAUSE_BEFORE_PIPING_VAR: &str = "TAW_TEST_PAUSE_BEFORE_PIPE_MS";
+
+fn pause_before_piping() {
+    if let Some(ms) = std::env::var(PAUSE_BEFORE_PIPING_VAR)
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms.min(10_000)));
+    }
+}
+
+/// The longest [`hold_sweeps`] waits for another run that holds the lock: longer than a run with
+/// a restart holds it ([`RESTART_WAIT`] and a look at each pane), so that a run waits its turn,
+/// and short enough that a holder that is stuck holds up a plugin load by no more than this.
+const SWEEP_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock one `taw watch attach-all` holds on its tmux server while it looks at the panes and
+/// opens their pipes ([`hold_sweeps`]). Let go when dropped, or when the process ends however it
+/// ends; `None` inside when it was not taken and the run goes on without it.
+#[derive(Debug)]
+pub struct SweepLock {
+    file: Option<std::fs::File>,
+}
+
+impl SweepLock {
+    /// Whether the lock was taken.
+    pub fn held(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+/// Where the lock of the server on `socket_path` is: `<state>/watch/<server>.lock`, named as the
+/// server's crash record is ([`crate::crash::server_file_stem`]).
+pub fn sweep_lock_file(state_dir: &Path, socket_path: &str) -> PathBuf {
+    state_dir.join("watch").join(format!(
+        "{}.lock",
+        crate::crash::server_file_stem(socket_path)
+    ))
+}
+
+/// Takes the lock that keeps two `attach-all` runs on one tmux server apart: two of them at once
+/// (the plugin loaded twice in a row, say) both look at a pane, both find no pipe and both open
+/// one, and the second then replaces the watcher the first started, which can leave the pane
+/// without the pid of the watcher it has. Waits at most [`SWEEP_LOCK_WAIT`] for a run that holds
+/// it, then goes on without it and says so in the log, so that no holder that is stuck stops a
+/// load; one whose lock cannot be made (no state folder, no socket path) goes on without it too.
+pub fn hold_sweeps(t: &Tmux, state_dir: &Path) -> SweepLock {
+    hold_sweeps_waiting(t, state_dir, SWEEP_LOCK_WAIT)
+}
+
+/// [`hold_sweeps`], waiting at most `wait`.
+pub fn hold_sweeps_waiting(t: &Tmux, state_dir: &Path, wait: Duration) -> SweepLock {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let none = SweepLock { file: None };
+    let socket_path = match t.run(&["display-message", "-p", "#{socket_path}"]) {
+        Ok(path) if !path.trim().is_empty() => path.trim().to_string(),
+        Ok(_) | Err(_) => {
+            warn!(
+                "could not tell which tmux server this is; looking at the panes without the lock"
+            );
+            return none;
+        }
+    };
+    let path = sweep_lock_file(state_dir, &socket_path);
+    let opened = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            crate::machine::files::open_regular(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .mode(0o600),
+                &path,
+            )
+        });
+    let file = match opened {
+        Ok(file) => file,
+        Err(err) => {
+            warn!(
+                "could not open {}: {err}; looking at the panes without the lock",
+                path.display()
+            );
+            return none;
+        }
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        // SAFETY: flock on a descriptor this function owns; the lock goes with the descriptor.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return SweepLock { file: Some(file) };
+        }
+        if Instant::now() >= deadline {
+            warn!(
+                "another taw watch attach-all on this server held {} for {wait:?}; \
+                 looking at the panes without it",
+                path.display()
+            );
+            return none;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The `pipe-pane` shell command that starts the watcher on `pane`, pinned to the **same**

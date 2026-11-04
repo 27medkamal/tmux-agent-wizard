@@ -54,8 +54,12 @@ pub(crate) fn run(ctx: &Ctx, cmd: Cmd) -> (Sub, anyhow::Result<Value>) {
 
 /// `attach` reports `attached: false` when `@agent-wizard-watch` is `off` — a user
 /// opt-out, not a failure, so the tmux hooks that call this on every new pane stay quiet.
+///
+/// It holds the server's lock as `attach-all` does ([`watch::hold_sweeps`]): a pane made while
+/// an `attach-all` runs is looked at by both, and the two would both open a pipe on it.
 fn attach(ctx: &Ctx, pane: &str) -> anyhow::Result<Value> {
     let pane_id = common::resolve_pane(&ctx.tmux, pane)?;
+    let _lock = watch::hold_sweeps(&ctx.tmux, &ctx.paths.state_dir);
     let attached = watch::attach(&ctx.tmux, &pane_id, &ctx.taw_bin)?;
     Ok(json!({
         "terminal_id": pane_id,
@@ -68,7 +72,11 @@ fn attach(ctx: &Ctx, pane: &str) -> anyhow::Result<Value> {
 /// count, and `failed` is how many were let go of and could not be started, which leaves their
 /// panes with none, with `note` saying so in words (`null` when none failed). A plain
 /// `attach-all`, the plugin's own call at startup, reports what it always has.
+///
+/// Both hold the server's lock ([`watch::hold_sweeps`]) from the look at the panes to the last
+/// pipe opened, so that two runs at once take turns.
 fn attach_all(ctx: &Ctx, restart: bool) -> anyhow::Result<Value> {
+    let _lock = watch::hold_sweeps(&ctx.tmux, &ctx.paths.state_dir);
     let attached = watch::attach_all(&ctx.tmux, &ctx.taw_bin)?;
     if !restart {
         return Ok(json!({ "attached": attached }));

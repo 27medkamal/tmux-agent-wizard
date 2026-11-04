@@ -2736,29 +2736,36 @@ mod tests {
         assert_eq!(sim.record().state, Some(Done));
     }
 
+    /// The plugin's load starts the old watchers again (`taw watch attach-all --restart`), so a
+    /// watcher meets a pane whose agent finished long ago: the record says `state` (`seen` or not),
+    /// and the pane shows the idle prompt. Its first read takes the record as it finds it: no
+    /// toast, no write.
+    fn started_again_on_a_finished_turn(state: AgentState, seen: bool) {
+        let finished = AgentRecord {
+            kind: Some("claude".to_string()),
+            state: Some(state),
+            rule: Some("live_idle_prompt".to_string()),
+            source: Some("manifest".to_string()),
+            seen,
+            ..AgentRecord::default()
+        };
+        let rows = vec![out(0, I), out(2000, I)];
+        let mut sim = Sim::fresh(finished, BACKGROUND, rows);
+        sim.run_until(4000);
+        assert!(!sim.reads.is_empty(), "the watcher never read the pane");
+        assert!(sim.toasts.is_empty(), "{state:?}: {:?}", sim.toasts);
+        assert_eq!(sim.record().state, Some(state));
+        assert_eq!(sim.record().seen, seen, "{state:?}");
+    }
+
     #[test]
-    fn a_watcher_started_again_says_nothing_of_a_turn_that_ended_before_it_read() {
-        // The plugin's load starts the old watchers again (`taw watch attach-all --restart`), so a
-        // watcher meets a pane whose agent finished long ago: the record says `done` (unseen) or
-        // `idle` (seen), and the pane shows the idle prompt. Its first read takes the record as it
-        // finds it: no toast, no write, the done stays unseen and the idle stays seen.
-        for (state, seen) in [(Done, false), (Idle, true)] {
-            let finished = AgentRecord {
-                kind: Some("claude".to_string()),
-                state: Some(state),
-                rule: Some("live_idle_prompt".to_string()),
-                source: Some("manifest".to_string()),
-                seen,
-                ..AgentRecord::default()
-            };
-            let rows = vec![out(0, I), out(2000, I)];
-            let mut sim = Sim::fresh(finished, BACKGROUND, rows);
-            sim.run_until(4000);
-            assert!(!sim.reads.is_empty(), "the watcher never read the pane");
-            assert!(sim.toasts.is_empty(), "{state:?}: {:?}", sim.toasts);
-            assert_eq!(sim.record().state, Some(state));
-            assert_eq!(sim.record().seen, seen, "{state:?}");
-        }
+    fn a_watcher_started_again_says_nothing_of_a_done_it_finds_unseen() {
+        started_again_on_a_finished_turn(Done, false);
+    }
+
+    #[test]
+    fn a_watcher_started_again_says_nothing_of_an_idle_it_finds_seen() {
+        started_again_on_a_finished_turn(Idle, true);
     }
 
     #[test]

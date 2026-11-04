@@ -4259,8 +4259,9 @@ fn the_hooks_a_watcher_starts_see_the_environment_of_their_session_over_the_glob
     await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
     waits_for("agent.done global-sock unset unset");
-    // One `agent.done`, the turn's end: a frame read before the idle screen was drawn would be
-    // another, before `agent.blocked`.
+    // One `agent.done`, the turn's end: a frame read in the permission screen's clear, between
+    // the working screen and the permission prompt, would be another, between `agent.working`
+    // and `agent.blocked`.
     assert_eq!(
         lines(),
         [
@@ -4375,8 +4376,9 @@ fn a_watcher_reads_tmuxs_environment_once_and_again_after_a_reload() {
     await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
     waits_for("agent.done second-topic");
-    // One `agent.done`, the turn's end: a frame read before the idle screen was drawn would be
-    // another, before `agent.blocked`.
+    // One `agent.done`, the turn's end: a frame read in the permission screen's clear, between
+    // the working screen and the permission prompt, would be another, between `agent.working`
+    // and `agent.blocked`.
     assert_eq!(
         lines(),
         [

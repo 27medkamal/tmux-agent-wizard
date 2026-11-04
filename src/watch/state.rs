@@ -1210,7 +1210,8 @@ fn arbitrate(
     // held (herdr's `should_hold_working_to_idle`, on the raw verdict before `done`): such a
     // frame is as often a redraw caught half-way as a turn's end. It is written once three
     // more reads agree, or 700 ms after the first; anything else ends the hold. A visible
-    // idle — the prompt box at rest, the `✳` title — or a blocker is written at once.
+    // idle (a title that turned to `✳`, Claude's prompt box under the summary of a finished
+    // turn) or a blocker is written at once.
     //
     // Except a title that read idle while the agent was working too: Claude inside tmux sets
     // `✳ ` in every state (2.1.316 animates its `◐`/`◑` only outside a multiplexer), so that
@@ -1218,6 +1219,13 @@ fn arbitrate(
     // like any plain idle. A title that turned to `✳ ` from a working one, or a visible idle of its
     // own beside it (Codex's composer under its title, Grok's progress `4;0;0` under its static
     // `grok`), is still written at once.
+    //
+    // The rule is any agent's, not Claude's alone: any agent whose idle title rule matched at a
+    // working read has a title-only end held, up to 300 ms later than before. Codex with a title
+    // that has no spinner (its `osc_title_idle` under `screen_working_fallback`), Amp (`- amp -`
+    // under its screen rules) and Hermes, if its `✓` stays through a turn, are such agents.
+    // Codex's composer (`taw_composer_idle`) is a visible idle beside its title, so a Codex turn
+    // that ends with the composer back is still written at once.
     let title_says_nothing = evaluation.visible_idle
         && evaluation
             .matched_rule

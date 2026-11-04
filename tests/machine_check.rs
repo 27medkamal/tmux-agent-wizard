@@ -155,12 +155,30 @@ impl Drop for EndOnDrop {
 fn at_the_deadline_ssh_and_what_it_started_are_ended() {
     let rig = Rig::new();
     rig.stand_in.fail_as("studio", Failure::HangWithHelper);
-    let (code, stdout) = rig.check(&["studio", "--deadline-ms", "1000"]);
-    assert_eq!(stdout, "studio  not answering\n");
-    assert_eq!(code, 1);
-    let ssh = rig.stand_in.pids();
-    let helpers = rig.stand_in.helper_pids();
-    assert_eq!((ssh.len(), helpers.len()), (1, 1), "{ssh:?} {helpers:?}");
+    // The deadline runs from the spawn of the ssh. Under load the stand-in's shell can take longer than the
+    // deadline to start and record its pids: it is then ended, rightly, before it says that it ran, and that
+    // check proves nothing about what the ssh started, so another is made until one has started its helper (20 s
+    // in all).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut checks = 0;
+    let (ssh, helpers) = loop {
+        assert!(
+            Instant::now() < deadline,
+            "the stand-in never started its helper in {checks} checks: {:?} {:?}",
+            rig.stand_in.pids(),
+            rig.stand_in.helper_pids()
+        );
+        let (code, stdout) = rig.check(&["studio", "--deadline-ms", "1000"]);
+        checks += 1;
+        assert_eq!(stdout, "studio  not answering\n");
+        assert_eq!(code, 1);
+        let helpers = rig.stand_in.helper_pids();
+        if !helpers.is_empty() {
+            break (rig.stand_in.pids(), helpers);
+        }
+    };
+    assert_eq!(helpers.len(), 1, "{ssh:?} {helpers:?}");
+    assert!(!ssh.is_empty(), "{ssh:?} {helpers:?}");
     let _guard = EndOnDrop(helpers.clone());
     // The kill is done before check answers; the wait only covers a process that init has yet to reap.
     for pid in ssh.iter().chain(&helpers) {

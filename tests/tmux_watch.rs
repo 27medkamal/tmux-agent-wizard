@@ -1264,22 +1264,18 @@ fn the_agent_hooks_fire_for_each_state_the_watcher_writes_and_for_nothing_else()
             .map(str::to_string)
             .collect()
     };
-    // A line is `<event> <state>/<previous state> <agent> <session> <pane>`. The state before
-    // is whatever the watcher had written, and a screen caught half-drawn as the fake agent
-    // redraws reads `unknown` for a moment, so the test asks only that it was another state:
-    // what it pins is that each state the watcher writes is one agent event, told where.
+    // A line is `<event> <state>/<previous state> <agent> <session> <pane>`. The fake agent
+    // redraws by setting its title, clearing the pane, then printing the new screen, and a read
+    // in that gap is a state of its own: a blank pane under the working title is `unknown` after
+    // idle, and under the idle title, after working, it is a `done`, with its `agent.done`.
+    // So after each signal the test waits for the whole new screen before the watcher reads, and
+    // each state it then writes comes from the state before it, one line each.
     let tail = format!("claude one {pane}");
-    let fired = |event: &str, state: &str| {
-        lines().iter().any(|line| {
-            line.strip_prefix(&format!("{event} {state}/"))
-                .and_then(|rest| rest.strip_suffix(&format!(" {tail}")))
-                .is_some_and(|previous| previous != state)
-        })
-    };
-    let expect = |event: &str, state: &str| {
+    let expect = |line: &str| {
+        let want = format!("{line} {tail}");
         assert!(
-            poll_until(SETTLE, || fired(event, state)),
-            "no {event} for {state}: got {:?}, log {:?}",
+            poll_until(SETTLE, || lines().contains(&want)),
+            "no {want:?}: got {:?}, log {:?}",
             lines(),
             std::fs::read_to_string(paths.logs_dir.join("hooks.log")).unwrap_or_default()
         );
@@ -1288,17 +1284,34 @@ fn the_agent_hooks_fire_for_each_state_the_watcher_writes_and_for_nothing_else()
     assert!(await_state(&server, &pane, &mut writer, "idle"));
     // The first thing the watcher writes for an agent only its hint names is `unknown`, which
     // is no agent event: the idle that follows it is the one.
-    expect("agent.idle", "idle");
+    expect("agent.idle idle/unknown");
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
-    expect("agent.working", "working");
+    expect("agent.working working/idle");
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(await_state(&server, &pane, &mut writer, "blocked"));
-    expect("agent.blocked", "blocked");
+    expect("agent.blocked blocked/working");
     // Back at the prompt in a session nobody is attached to: a completion, so `done`.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
-    expect("agent.done", "done");
+    expect("agent.done done/blocked");
+    // One event for each state the watcher wrote, and nothing else: a `done` heard early (from a
+    // read in a redraw's gap) would have let the wait above pass before the real one's hook ran,
+    // and that hook would then land after the look below.
+    assert_eq!(
+        lines(),
+        [
+            "agent.idle idle/unknown",
+            "agent.working working/idle",
+            "agent.blocked blocked/working",
+            "agent.done done/blocked",
+        ]
+        .map(|line| format!("{line} {tail}")),
+        "the hooks heard more or other than the four states"
+    );
 
     // The user looks: `done` goes back to `idle`, which is no state change of the
     // watcher's, and the screen has not changed either. Nothing more fires.

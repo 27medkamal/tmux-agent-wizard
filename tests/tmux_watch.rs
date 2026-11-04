@@ -323,7 +323,10 @@ fn await_state(server: &Server, pane: &str, writer: &mut std::io::PipeWriter, wa
 /// which matches no rule, and an agent only its hint names that was not working is `unknown` on it;
 /// after working, the same blank under the idle title is a visible idle, written at once as `done`.
 /// Every test whose watcher reads the pane after a signal waits here after the signal, before it
-/// feeds the watcher the output that makes it read the pane.
+/// feeds the watcher the output that makes it read the pane. That keeps the reads the test's own
+/// writes cause off a half-drawn screen, and only those: the watcher's own forced reads (the
+/// identity recheck of `test_timing`, a read owed on the next tick) can still land in the few ms
+/// between the clear and the print.
 fn await_drawn(server: &Server, pane: &str, screen: &str) {
     let file = format!(
         "{}/tests/fixtures/screens/{screen}",

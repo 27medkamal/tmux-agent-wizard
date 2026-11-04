@@ -221,7 +221,8 @@ alive, and marks each live watcher whose `taw` is not the one installed (`binary
 `binary_note` for an old one, the count of those `--restart` would start in `old` and the
 command to run in `restart`). `taw watch attach-all --restart` attaches a watcher to every pane
 that has none, as `attach-all` does, and starts each old watcher again as well, counting the
-ones it could not start in `failed` (see Troubleshooting).
+ones it could not start in `failed` (see Troubleshooting). The plugin's load runs it, unless
+watching is off, so reloading the plugin (TPM's prefix + I) starts the old watchers again.
 
 Verbs added for the last herdr socket methods (all return the JSON envelope, `--pretty`
 accepted): `taw layout export [tab]` / `apply <tab> <layout>` / `set-split-ratio <pane> <ratio>`

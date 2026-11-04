@@ -127,11 +127,13 @@ a `set-environment -g` made before the plugin loads, or before it is sourced aga
 of `tmux.conf` or `prefix + I`), is dropped with the rest. Each time you attach, tmux then
 copies it from that terminal into the session, so the session's new panes have it.
 
-**"I rebuilt `taw` and my open panes still behave as before."** A watcher is started once,
-by tmux, and lives as long as its pane, so after `scripts/install.sh` or any rebuild (cargo
+**"I rebuilt `taw` and my open panes still behave as before."** A watcher is started by
+tmux and lives as long as its pane, so after `scripts/install.sh` or any rebuild (cargo
 replaces `target/release/taw` with a new file) every watcher that is already running keeps
-the `taw` it started with. New panes get the new one. `taw watch status` says which is
-which: each pane's row has `binary`, `current` or `old` (`null` where no watcher is alive),
+the `taw` it started with, until the plugin loads again: reload the plugin (TPM's prefix + I,
+or source your `tmux.conf`; a tmux start does it too) and it starts each old watcher again
+from the new `taw`, unless `@agent-wizard-watch` is `off`. New panes get the new one at once.
+Between the rebuild and the reload, `taw watch status` says which is which: each pane's row has `binary`, `current` or `old` (`null` where no watcher is alive),
 and for an old one `binary_note` says why, in words. The result counts in `old` the watchers
 `--restart` would start (an old watcher whose pipe is already closed was let go of, and is not
 one), and `restart` names the command when there is any, or says that watching is off when it
@@ -139,8 +141,10 @@ is:
 
 ```sh
 taw watch status --pretty
-taw watch attach-all --restart    # start every old watcher again
+taw watch attach-all --restart    # start every old watcher again, without a reload
 ```
+
+That is the command the plugin's load runs.
 
 A watcher is old when the file it was started from is not the file at that path any more:
 a rebuild or a reinstall put a new one there, or took it away. A watcher with no record of

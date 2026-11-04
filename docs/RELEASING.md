@@ -29,10 +29,18 @@ When there is no asset for the machine, or the download fails, it builds from
 source if `cargo` is installed. `set -g @agent-wizard-auto-install off` turns all of
 this off; the plugin then only says the binary is missing.
 
+Every load of the plugin starts again the watchers whose `taw` is no longer the installed
+one (`taw watch attach-all --restart`), unless watching is off, so a source build reaches
+the open panes at the next load (TPM's prefix + I, a tmux start or a sourced `tmux.conf`).
+
 After TPM updates the plugin (`prefix + U`) to a checkout with a new version, the next
 load fetches the matching binary in the background while the old one keeps working.
 Once the new binary is in place, the watchers already running are started again from
-it (`taw watch attach-all --restart`), unless watching is off. When the release it
+it (`taw watch attach-all --restart`), unless watching is off. The load that started
+the download restarts nothing, since the taw it runs is still the installed one. The
+load the download then makes restarts what the download replaced, and the restart
+that follows it finds every watcher current and leaves them alone, so the two never
+fight. When the release it
 finds is the taw already there, nothing changes and nothing is said, and the load
 after that tries again.
 Only a downloaded binary is ever refreshed: a source build (`scripts/install.sh` with

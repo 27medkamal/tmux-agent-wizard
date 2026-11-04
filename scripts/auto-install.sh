@@ -13,7 +13,9 @@
 # plugin's new version is not out yet, and the latest is that taw) changes nothing
 # and says nothing; the next load tries again. One that replaces taw starts the
 # watchers already running again from the new one (taw watch attach-all --restart),
-# unless watching is off.
+# unless watching is off. The plugin's own load runs that command too, but the load
+# that starts this download ran it before the download finished; the load made after
+# the download restarts what it replaced, and this restart then finds nothing old.
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-install}"
 log="$CURRENT_DIR/bin/install.log"

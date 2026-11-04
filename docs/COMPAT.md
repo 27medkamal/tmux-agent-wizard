@@ -248,6 +248,7 @@ status event, `agent.done` (`agent.idle` for a pane being looked at) and the don
 fire once, and letting the pane go a read later is the status event alone. Watchers started by an
 older taw announce no reports until they are started again: `taw watch status` marks them, and
 `taw watch attach-all --restart`, run with the taw that is installed, starts each of them again.
+The plugin's load runs it, so reloading the plugin does.
 
 Two more keys are not events. `pre_close` is asked before taw closes a session, a window or a
 pane (`taw workspace close`, `tab close`, `pane close`, and the popup's `x`), and

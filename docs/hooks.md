@@ -100,7 +100,7 @@ let go a read later, which is the status event alone. One that had been announce
 the rest report who the agent is and leave its state to taw, which reads it off the screen. Watchers
 started by an older taw announce no reports until they are started again: `taw watch status` marks
 them, and `taw watch attach-all --restart`, run with the taw that is installed, starts each of them
-again.
+again. The plugin's load runs it, so reloading the plugin does.
 
 `sandbox.started` fires when taw sees a container runtime in front of a pane running an agent,
 whether `taw sandbox` started that container or you typed it by hand, and `sandbox.stopped` when
@@ -198,6 +198,7 @@ is cut at 4096 bytes and holds no NUL byte; the JSON is whole.
     `taw` has been moved or replaced since it began, an upgrade doing that: the line names that
     `taw`. `taw watch status` marks the watchers that run an older one, and
     `taw watch attach-all --restart`, run with the current one, starts them again.
+    The plugin's load runs it.
     `taw hooks log` prints the end of the file (`--lines N`, 20 by default), and the file is
     moved aside to `hooks.log.1` when it passes 256 KiB.
 

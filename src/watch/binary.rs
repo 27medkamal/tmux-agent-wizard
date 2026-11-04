@@ -3,9 +3,10 @@
 //! tmux starts a watcher once and never restarts it, and a watcher lives as long as its pane.
 //! So when taw is rebuilt or reinstalled (cargo replaces `target/release/taw` with a new file,
 //! and the plugin's `bin/taw` is a link to that), every watcher keeps running the taw it was
-//! started with, and nothing says so: a fix that is in the new taw does not reach the panes
-//! that are already open. `taw watch status` marks those watchers and
-//! `taw watch attach-all --restart` starts them again.
+//! started with until something starts it again: a fix that is in the new taw does not reach
+//! the panes that are already open. The plugin's load does (it runs
+//! `taw watch attach-all --restart` when watching is on), and `taw watch status` marks the
+//! watchers that are still old in between.
 //!
 //! A watcher cannot ask the system which file it was loaded from, so each writes down what it
 //! runs as it starts, in the pane option [`OPTION`]:

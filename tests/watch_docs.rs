@@ -77,13 +77,16 @@ fn the_readme_says_how_to_find_the_old_watchers_and_start_them_again() {
     );
     for needle in [
         // The install steps point at it, since that is when a rebuild happens.
-        "After a rebuild or an update, the watchers that are already running keep the `taw` they started with. `taw watch status` marks them, and `taw watch attach-all --restart`, run with the new one, starts each of them again (see Troubleshooting).",
+        "After a rebuild or an update, the watchers that are already running keep the `taw` they started with until the plugin loads again. Reload the plugin (TPM's prefix + I, or source your `tmux.conf`; a tmux start does it too) and each of them is started again from the new one, unless watching is off. Until then `taw watch status` marks them, and `taw watch attach-all --restart` starts them at once without a reload (see Troubleshooting).",
         // The CLI notes.
         "`taw watch status` lists every pane with whether it is piped and whether its watcher is alive, and marks each live watcher whose `taw` is not the one installed",
         "the count of those `--restart` would start in `old`",
         "`taw watch attach-all --restart` attaches a watcher to every pane that has none, as `attach-all` does, and starts each old watcher again as well, counting the ones it could not start in `failed`",
         // The ledger of what goes beyond herdr.
         "| **Old watchers are marked, and one command starts them again**",
+        // The plugin's load runs the restart.
+        "The plugin's load runs it, unless watching is off, so reloading the plugin (TPM's prefix + I) starts the old watchers again.",
+        "reload the plugin (TPM's prefix + I, or source your `tmux.conf`; a tmux start does it too) and it starts each old watcher again from the new `taw`, unless `@agent-wizard-watch` is `off`",
     ] {
         assert!(readme.contains(needle), "README never says {needle:?}");
     }

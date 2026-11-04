@@ -320,9 +320,10 @@ fn await_state(server: &Server, pane: &str, writer: &mut std::io::PipeWriter, wa
 /// Waits until `pane` shows the whole of the fake agent's screen `screen` (a file in
 /// `tests/fixtures/screens`), every row of it and nothing else. The fake redraws by clearing the
 /// pane and then printing the screen: a read between the two finds a blank pane under the new title,
-/// which matches no rule, and an agent only its hint names that was not working is `unknown` on it.
-/// A test that pins the state an event comes from waits here after each signal, before it feeds the
-/// watcher the output that makes it read the pane.
+/// which matches no rule, and an agent only its hint names that was not working is `unknown` on it;
+/// after working, the same blank under the idle title is a visible idle, written at once as `done`.
+/// Every test whose watcher reads the pane after a signal waits here after the signal, before it
+/// feeds the watcher the output that makes it read the pane.
 fn await_drawn(server: &Server, pane: &str, screen: &str) {
     let file = format!(
         "{}/tests/fixtures/screens/{screen}",
@@ -599,12 +600,14 @@ fn a_prompt_answered_in_front_of_the_user_earns_no_done_toast_when_they_leave() 
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "working"),
         "never reached working (state {:?})",
         server.option(&pane, "@agent_state")
     );
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "blocked"),
         "never reached blocked (state {:?})",
@@ -612,6 +615,7 @@ fn a_prompt_answered_in_front_of_the_user_earns_no_done_toast_when_they_leave() 
     );
     // Esc on the prompt: back at the prompt, in front of the user.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "idle"),
         "the answered prompt should be an idle the user has seen (state {:?})",
@@ -705,6 +709,7 @@ fn a_finish_while_the_users_terminal_is_in_the_background_is_done() {
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "working"),
         "never reached working (state {:?})",
@@ -718,6 +723,7 @@ fn a_finish_while_the_users_terminal_is_in_the_background_is_done() {
         flags()
     );
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(
         await_state(&server, &pane, &mut writer, "done"),
         "a finish while the user's terminal was in the background is not one they saw \
@@ -1064,6 +1070,7 @@ fn watches_a_pane_through_its_agents_whole_lifecycle() {
 
     // --- working ---------------------------------------------------------------------
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(
         await_state(&mut writer, "working"),
         "never reached working (state {:?})",
@@ -1082,6 +1089,7 @@ fn watches_a_pane_through_its_agents_whole_lifecycle() {
 
     // --- blocked, and the notification it earns ---------------------------------------
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(
         await_state(&mut writer, "blocked"),
         "never reached blocked (state {:?})",
@@ -1128,18 +1136,21 @@ fn watches_a_pane_through_its_agents_whole_lifecycle() {
     // `idle` after `blocked` is a completion, as herdr counts them, and nobody is attached
     // to this session: the agent's return to its prompt is `done`, like a turn's end.
     signal(&agent_pid, "-USR1"); // blocked -> idle
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(
         await_state(&mut writer, "done"),
         "a background blocked -> idle should become done (state {:?})",
         server.option(&pane, "@agent_state")
     );
     signal(&agent_pid, "-USR1"); // idle -> working
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(
         await_state(&mut writer, "working"),
         "never reached working again (state {:?})",
         server.option(&pane, "@agent_state")
     );
     signal(&agent_pid, "-USR1"); // working -> idle, in a session nobody is attached to
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(
         await_state(&mut writer, "done"),
         "a background working -> idle should become done (state {:?})",
@@ -3879,9 +3890,11 @@ fn the_notification_hook_runs_when_a_toast_would_after_its_delay_and_says_what_i
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     let blocked_at = Instant::now();
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(await_state(&server, &pane, &mut writer, "blocked"));
     // The request toast waits 3 s: a hook that had run at the transition would be here now.
     assert!(
@@ -3911,6 +3924,7 @@ fn the_notification_hook_runs_when_a_toast_would_after_its_delay_and_says_what_i
     // Back at the prompt in a session nobody is attached to is a finish: a done, after its own
     // delay.
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
     assert_eq!(
         lines().len(),
@@ -3973,8 +3987,10 @@ fn the_notification_hook_does_not_run_while_the_user_is_looking_at_the_pane() {
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(await_state(&server, &pane, &mut writer, "blocked"));
     // Well past the 1 s delay.
     std::thread::sleep(Duration::from_millis(3000));
@@ -4075,8 +4091,10 @@ fn the_hooks_a_watcher_starts_see_tmuxs_global_environment_and_the_server_that_f
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
 
     for (file, event) in [
@@ -4220,6 +4238,7 @@ fn the_hooks_a_watcher_starts_see_the_environment_of_their_session_over_the_glob
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     waits_for("agent.working sock-of-the-first-client unset unset");
 
@@ -4227,12 +4246,14 @@ fn the_hooks_a_watcher_starts_see_the_environment_of_their_session_over_the_glob
     // watcher was not told, and the next hook has it all the same.
     set(&["-t", "one", "SSH_AUTH_SOCK", "sock-of-the-second-client"]);
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(await_state(&server, &pane, &mut writer, "blocked"));
     waits_for("agent.blocked sock-of-the-second-client unset unset");
 
     // A session that no longer says anything of it leaves the global environment's.
     set(&["-t", "one", "-u", "SSH_AUTH_SOCK"]);
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
     waits_for("agent.done global-sock unset unset");
 
@@ -4319,6 +4340,7 @@ fn a_watcher_reads_tmuxs_environment_once_and_again_after_a_reload() {
     };
 
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-2.1.227-working.txt");
     assert!(await_state(&server, &pane, &mut writer, "working"));
     waits_for("agent.working first-topic");
 
@@ -4326,6 +4348,7 @@ fn a_watcher_reads_tmuxs_environment_once_and_again_after_a_reload() {
     // the watcher read, since it does not ask tmux for every event.
     set_topic("second-topic");
     signal(&agent_pid, "-USR2");
+    await_drawn(&server, &pane, "claude-permission.txt");
     assert!(await_state(&server, &pane, &mut writer, "blocked"));
     waits_for("agent.blocked first-topic");
 
@@ -4335,6 +4358,7 @@ fn a_watcher_reads_tmuxs_environment_once_and_again_after_a_reload() {
         .set_global_option(watch::reload::RELOAD_OPTION, "2")
         .unwrap();
     signal(&agent_pid, "-USR1");
+    await_drawn(&server, &pane, "claude-idle.txt");
     assert!(await_state(&server, &pane, &mut writer, "done"));
     waits_for("agent.done second-topic");
 

@@ -162,26 +162,33 @@ fn parse_elapsed(text: &str) -> Option<u64> {
     Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
 }
 
-/// How many times [`group_members`] runs `ps` before it gives up, and the pause before the second
-/// try, which grows by as much before each try after it (50, 100 and 150 ms, 300 ms in all): `ps`
-/// can fail to start (fork gives `EAGAIN` while the user's processes are at their limit) or fail
-/// for a moment on a busy machine.
-const PS_TRIES: u32 = 4;
+/// The time [`group_members`] spends on one group before it gives up, the `ps` runs and the pauses
+/// together, and the pause before the second try, which grows by as much before each try after it
+/// (50, 100 and 150 ms): `ps` can fail to start (fork gives `EAGAIN` while the user's processes are at
+/// their limit) or fail for a moment on a busy machine. The bound is per group, not per call: a call
+/// holds one record per startup command, a few, and each needs its own answer, where a bound shared by
+/// them would leave the records after a bad stretch with one try. A `ps` that never works then costs a
+/// call about this much per kept record, and never more than one `ps` run beyond it.
+const PS_BOUND: std::time::Duration = std::time::Duration::from_millis(300);
 const PS_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The processes in the process group `group`, each with how many seconds ago it started
-/// (`ps -A -o pid=,pgid=,etime=`). `None` when taw could not tell, [`PS_TRIES`] times over: never
-/// read as a group with no members.
+/// (`ps -A -o pid=,pgid=,etime=`). `None` when taw could not tell within [`PS_BOUND`]: never read as
+/// a group with no members.
 fn group_members(group: u32) -> Option<Vec<(u32, u64)>> {
-    for tried in 0..PS_TRIES {
-        if tried > 0 {
-            std::thread::sleep(PS_PAUSE * tried);
-        }
+    let began = std::time::Instant::now();
+    let mut tried = 0;
+    loop {
         if let Some(members) = list_group(group) {
             return Some(members);
         }
+        tried += 1;
+        let pause = PS_PAUSE * tried;
+        if began.elapsed() + pause > PS_BOUND {
+            return None;
+        }
+        std::thread::sleep(pause);
     }
-    None
 }
 
 /// One try of [`group_members`]: `None` when `ps` did not start, exited with a failure, or listed
@@ -954,13 +961,21 @@ mod tests {
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
 
+        // Taken where taw takes it, before the command starts: a `record` after the waits below could
+        // fall more than the 2 seconds `started_with` allows past the sleeper's start at a high load.
+        let spawned = spawned_now();
         let mut daemon = start_group("sleep 30 &", &dir.path().join("daemon.err"));
         let pid = daemon.id();
         let _guard = Guard(pid as libc::pid_t);
         daemon.wait().unwrap();
         wait_for_leaderless_group(pid, &dir.path().join("daemon.err"));
-        record(&ctx, "unchecked", pid);
         let path = pid_file(&ctx, "unchecked");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("{pid}\t-\t{}\t{spawned}\n", boot_id().unwrap()),
+        )
+        .unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
 
         let missing = dir.path().join("no-such-ps");
@@ -1009,6 +1024,24 @@ mod tests {
         assert!(!path.exists(), "the record of the ended group was kept");
         drop(ps_once);
         wait_until_group_ends(pid);
+    }
+
+    /// The retry's bound is the time spent, the `ps` runs included: a `ps` that takes 200 ms to fail is
+    /// run once or twice (a second run needs the first to end before the 300 ms bound less its pause),
+    /// not the four times a count of tries gave, which took over a second.
+    #[test]
+    fn a_ps_that_is_slow_to_fail_is_not_run_again_past_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        let _ps = PsStandIn::with(&[
+            "sh",
+            "-c",
+            "echo run >> \"$0\"; sleep 0.2; exit 1",
+            runs.to_str().unwrap(),
+        ]);
+        assert_eq!(group_members(1), None);
+        let count = std::fs::read_to_string(&runs).unwrap().lines().count();
+        assert!((1..=2).contains(&count), "ps was run {count} times");
     }
 
     /// A record from an earlier boot is ignored by `stop`, whatever its pid is now, and startup drops

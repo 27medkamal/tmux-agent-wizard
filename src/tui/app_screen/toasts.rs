@@ -1977,13 +1977,15 @@ mod tests {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let forwards = Arc::<Mutex<Flight>>::default();
+            let sent_at = Instant::now();
             send(command, None, Duration::from_millis(500), &forwards);
             sent += 1;
             // The forward ends only once its ssh has ended: by itself, or ended at the bound and reaped.
             while locked(&forwards).running > 0 {
                 assert!(
                     Instant::now() < deadline,
-                    "forward {sent} was not ended at its bound: pid {:?}, alive {}",
+                    "forward {sent} was still running {} ms after it was sent (its bound is 500 ms): pid {:?}, alive {}",
+                    sent_at.elapsed().as_millis(),
                     far.pid(),
                     far.alive()
                 );

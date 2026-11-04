@@ -514,6 +514,10 @@ fn attach_inner(t: &Tmux, pane: &str, taw_bin: &Path) -> anyhow::Result<AttachOu
 /// there is no pause.
 pub const PAUSE_BEFORE_PIPING_VAR: &str = "TAW_TEST_PAUSE_BEFORE_PIPE_MS";
 
+/// The pause itself. It is read in debug builds only, as `TAW_TEST_APP_CHILD_FAILS` is: a release
+/// build ignores the variable, so no set value can make a sweep hold the lock past
+/// [`SWEEP_LOCK_WAIT`].
+#[cfg(debug_assertions)]
 fn pause_before_piping() {
     if let Some(ms) = std::env::var(PAUSE_BEFORE_PIPING_VAR)
         .ok()
@@ -523,9 +527,14 @@ fn pause_before_piping() {
     }
 }
 
-/// The longest [`hold_sweeps`] waits for another run that holds the lock: longer than a run with
-/// a restart holds it ([`RESTART_WAIT`] and a look at each pane), so that a run waits its turn,
-/// and short enough that a holder that is stuck holds up a plugin load by no more than this.
+#[cfg(not(debug_assertions))]
+fn pause_before_piping() {}
+
+/// The longest [`hold_sweeps`] waits for another run that holds the lock. A run with a restart
+/// holds it for [`RESTART_WAIT`] and a look at each pane, which is usually well under this, so a
+/// run waits its turn. A big server under load can keep it longer: the waiter then goes on without
+/// the lock after this long and logs it, and the overlap the lock prevents is possible again,
+/// rarely. A holder that is stuck holds up a plugin load by no more than this.
 const SWEEP_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The lock one `taw watch attach-all` holds on its tmux server while it looks at the panes and
@@ -601,11 +610,64 @@ pub fn hold_sweeps_waiting(t: &Tmux, state_dir: &Path, wait: Duration) -> SweepL
             return none;
         }
     };
+    let fd = file.as_raw_fd();
+    let taken = wait_for_flock(
+        wait,
+        || {
+            // SAFETY: flock on a descriptor `file` owns; the lock goes with the descriptor.
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                FlockAttempt::Taken
+            } else {
+                sort_flock_error(std::io::Error::last_os_error())
+            }
+        },
+        &path,
+    );
+    if taken {
+        SweepLock { file: Some(file) }
+    } else {
+        none
+    }
+}
+
+/// What one try at the lock came to.
+#[derive(Debug)]
+enum FlockAttempt {
+    /// The lock is ours.
+    Taken,
+    /// Another run holds it: worth waiting for.
+    Held,
+    /// The filesystem refuses locks (ENOLCK, EINVAL, EOPNOTSUPP on some network or FUSE homes):
+    /// waiting would never help.
+    Refused(std::io::Error),
+}
+
+/// Sorts the error of a refused `flock`: only EWOULDBLOCK (EAGAIN) says another run holds the lock.
+fn sort_flock_error(err: std::io::Error) -> FlockAttempt {
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        FlockAttempt::Held
+    } else {
+        FlockAttempt::Refused(err)
+    }
+}
+
+/// Tries the lock with `attempt` every 50 ms for at most `wait`. A lock held by another run is
+/// waited for, and past `wait` the caller goes on without it (logged); a filesystem that refuses
+/// locks is no reason to wait, so that goes on at once (logged once). True when the lock is taken.
+fn wait_for_flock(wait: Duration, mut attempt: impl FnMut() -> FlockAttempt, path: &Path) -> bool {
     let deadline = Instant::now() + wait;
     loop {
-        // SAFETY: flock on a descriptor this function owns; the lock goes with the descriptor.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return SweepLock { file: Some(file) };
+        match attempt() {
+            FlockAttempt::Taken => return true,
+            FlockAttempt::Refused(err) => {
+                warn!(
+                    "could not lock {}: {err}; looking at the panes without the lock",
+                    path.display()
+                );
+                return false;
+            }
+            FlockAttempt::Held => {}
         }
         if Instant::now() >= deadline {
             warn!(
@@ -613,7 +675,7 @@ pub fn hold_sweeps_waiting(t: &Tmux, state_dir: &Path, wait: Duration) -> SweepL
                  looking at the panes without it",
                 path.display()
             );
-            return none;
+            return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -3691,6 +3753,65 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only "held by another" (EWOULDBLOCK, EAGAIN) is worth waiting for: a filesystem that refuses
+    /// locks says ENOLCK, EINVAL or EOPNOTSUPP, and no wait helps it.
+    #[test]
+    fn only_a_lock_held_by_another_is_waited_for() {
+        for code in [libc::EWOULDBLOCK, libc::EAGAIN] {
+            let sorted = sort_flock_error(std::io::Error::from_raw_os_error(code));
+            assert!(matches!(sorted, FlockAttempt::Held), "{code}: {sorted:?}");
+        }
+        for code in [libc::ENOLCK, libc::EINVAL, libc::EOPNOTSUPP, libc::EBADF] {
+            let sorted = sort_flock_error(std::io::Error::from_raw_os_error(code));
+            assert!(
+                matches!(sorted, FlockAttempt::Refused(_)),
+                "{code}: {sorted:?}"
+            );
+        }
+    }
+
+    /// A refused lock goes on at once, however long the wait is: one try, no sleep.
+    #[test]
+    fn a_filesystem_that_refuses_locks_is_not_waited_on() {
+        let mut tries = 0;
+        let started = Instant::now();
+        let taken = wait_for_flock(
+            Duration::from_secs(10),
+            || {
+                tries += 1;
+                sort_flock_error(std::io::Error::from_raw_os_error(libc::ENOLCK))
+            },
+            Path::new("/nonexistent/x.lock"),
+        );
+        assert!(!taken);
+        assert_eq!(tries, 1, "tried again after a refusal");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A lock held by another is tried again until it is let go.
+    #[test]
+    fn a_lock_held_by_another_is_tried_again_until_it_is_let_go() {
+        let mut tries = 0;
+        let taken = wait_for_flock(
+            Duration::from_secs(10),
+            || {
+                tries += 1;
+                if tries < 3 {
+                    FlockAttempt::Held
+                } else {
+                    FlockAttempt::Taken
+                }
+            },
+            Path::new("/nonexistent/x.lock"),
+        );
+        assert!(taken);
+        assert_eq!(tries, 3);
+    }
 
     /// herdr's completion reset marks a pane seen after a session change or another agent, and the
     /// read takes the reset once. Its mark is written alone, after the state: written with a state

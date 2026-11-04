@@ -1228,9 +1228,31 @@ fn arbitrate(
             .evaluated_rules
             .iter()
             .any(|rule| rule.matched && manifest.shows_idle_beside_the_title(&rule.id));
+    // So is Claude's prompt box at rest on its own: its working line sits just above the box, so a
+    // redraw read in two pieces can show the box without it. A frame whose only visible idle is
+    // the box (the title as well, when it read idle at work too) is held. A title that turned idle,
+    // or the summary only a finished turn draws above the box (`✻ Worked for 38s`), is still
+    // written at once.
+    let title_turned_idle = !arb.idle_title_at_work
+        && evaluation.evaluated_rules.iter().any(|rule| {
+            rule.matched && rule.region.trim() == "osc_title" && rule.state == AgentState::Idle
+        });
+    let prompt_box_says_nothing = kind == "claude"
+        && evaluation.visible_idle
+        && evaluation
+            .matched_rule
+            .as_ref()
+            .is_some_and(|rule| rule.id == CLAUDE_PROMPT_BOX)
+        && !title_turned_idle
+        && !evaluation.evaluated_rules.iter().any(|rule| {
+            rule.matched
+                && rule.id != CLAUDE_PROMPT_BOX
+                && manifest.shows_idle_beside_the_title(&rule.id)
+        })
+        && !shows_turn_summary(&o.screen);
     let plain_idle_after_working = o.prev.state == Some(AgentState::Working)
         && evaluation.state == AgentState::Idle
-        && (!evaluation.visible_idle || title_says_nothing)
+        && (!evaluation.visible_idle || title_says_nothing || prompt_box_says_nothing)
         && !evaluation.visible_blocker
         && o.prev.kind.as_deref() == Some(kind.as_str())
         && !agent_exited;
@@ -2584,10 +2606,6 @@ fn is_folded_output_line(line: &str) -> bool {
 /// output), its spinner line (`✶ Proofreading… (12s · ...)`), its summary of a finished
 /// turn (`✻ Worked for 38s`), and the hint and mode lines of its footer.
 fn is_interface_line(line: &str) -> bool {
-    // Spinner frames Claude never starts a reply with, and the two it shares with plain
-    // text (`·` and `*`), which count only in a spinner or summary shape.
-    const SPINNER_ONLY: &[char] = &['\u{2722}', '\u{2733}', '\u{2736}', '\u{273b}', '\u{273d}'];
-    const SPINNER_SHARED: &[char] = &['\u{b7}', '*'];
     const HINTS: &[&str] = &["? for shortcuts", "esc to interrupt", "shift+tab to cycle"];
     if line.starts_with('\u{23bf}') || line.starts_with(['\u{23f5}', '\u{23f8}']) {
         return true;
@@ -2620,6 +2638,44 @@ fn is_interface_line(line: &str) -> bool {
     }
     let rest = chars.as_str().trim_start();
     rest.contains('\u{2026}') || is_summary_words(rest)
+}
+
+/// Spinner frames Claude never starts a reply with, and the two it shares with plain text (`·`
+/// and `*`), which count only in a spinner or summary shape.
+const SPINNER_ONLY: &[char] = &['\u{2722}', '\u{2733}', '\u{2736}', '\u{273b}', '\u{273d}'];
+const SPINNER_SHARED: &[char] = &['\u{b7}', '*'];
+
+/// Claude's rule for its prompt box at rest, a visible idle (`live_prompt_box`, claude.toml).
+const CLAUDE_PROMPT_BOX: &str = "live_prompt_box";
+
+/// Whether Claude's screen shows the summary of a finished turn (`✻ Worked for 38s`) as the last
+/// block above its prompt box: only indented rows or blank lines may follow it, up to the box's
+/// top border. A summary higher up, an earlier turn's, has the next prompt's `❯` line after it.
+fn shows_turn_summary(screen: &str) -> bool {
+    let snapshot = Snapshot {
+        content: screen,
+        osc_title: "",
+        osc_progress: "",
+    };
+    detect::region_text("above_prompt_box", &snapshot)
+        .and_then(|above| {
+            above
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty() && !line.starts_with(char::is_whitespace))
+        })
+        .is_some_and(is_turn_summary)
+}
+
+/// `✻ Worked for 38s`: a spinner frame, a blank, then a summary's words.
+fn is_turn_summary(line: &str) -> bool {
+    let mut chars = line.chars();
+    let (Some(glyph), Some(space)) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    (SPINNER_ONLY.contains(&glyph) || SPINNER_SHARED.contains(&glyph))
+        && space.is_whitespace()
+        && is_summary_words(chars.as_str().trim())
 }
 
 /// `Worked for 38s`, `Baked for 1m 3s`: a word, ` for `, then a duration.
@@ -3142,6 +3198,100 @@ mod tests {
             }
             other => panic!("a progress end is written at once, got {other:?}"),
         }
+        assert!(!arb.hold_active());
+    }
+
+    /// A Claude working read under `✳ x`, the title it keeps inside tmux, then `screen` under the
+    /// same title: the two reads the prompt box hold is about.
+    fn prompt_box_after_work(screen: &str) -> (Observed, Observed) {
+        let mut working = observed("claude", WORKING, working_turn());
+        working.title = "\u{2733} x".to_string();
+        let mut then = observed("claude", screen, working_turn());
+        then.title = "\u{2733} x".to_string();
+        (working, then)
+    }
+
+    /// `IDLE` with the summary of a finished turn above its prompt box.
+    fn idle_with_summary() -> String {
+        IDLE.replacen('\n', "\n\n\u{273B} Worked for 38s\n\n", 1)
+    }
+
+    #[test]
+    fn claudes_prompt_box_at_rest_without_its_working_line_is_held_then_written() {
+        // The working line sits just above the box: a redraw read in two pieces shows the box at
+        // rest without it as often as the turn's end does, so it waits for the hold.
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let (working, box_only) = prompt_box_after_work(IDLE);
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        for ms in [100, 200, 300] {
+            assert_eq!(
+                decide_at(&box_only, base, ms, &mut arb),
+                Decision::Keep,
+                "at {ms} ms"
+            );
+            assert!(arb.hold_active(), "at {ms} ms");
+        }
+        match decide_at(&box_only, base, 400, &mut arb) {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("live_prompt_box"));
+            }
+            other => panic!("the hold must release after three confirmations, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
+    }
+
+    #[test]
+    fn claudes_prompt_box_under_the_summary_of_a_finished_turn_is_written_at_once() {
+        // `✻ Worked for 38s` above the box is drawn only once the turn has ended.
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let (working, ended) = prompt_box_after_work(&idle_with_summary());
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        match decide_at(&ended, base, 100, &mut arb) {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("live_prompt_box"));
+            }
+            other => panic!("a finished turn's summary is not held, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
+    }
+
+    #[test]
+    fn a_blocked_or_exited_frame_during_the_prompt_box_hold_goes_through_at_once() {
+        let base = Instant::now();
+        let (working, box_only) = prompt_box_after_work(IDLE);
+        let mut blocked = box_only.clone();
+        blocked.screen = BLOCKED.to_string();
+        let mut arb = Arbiter::settled("claude");
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        assert_eq!(decide_at(&box_only, base, 100, &mut arb), Decision::Keep);
+        assert!(arb.hold_active());
+        match decide_at(&blocked, base, 200, &mut arb) {
+            Decision::Transition { to, .. } => assert_eq!(to, AgentState::Blocked),
+            other => panic!("a blocker ends the hold at once, got {other:?}"),
+        }
+        assert!(!arb.hold_active());
+        let mut arb = Arbiter::settled("claude");
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        assert_eq!(decide_at(&box_only, base, 100, &mut arb), Decision::Keep);
+        assert!(arb.hold_active());
+        let exited = decide(
+            &bundled_only(),
+            &mut HashMap::new(),
+            &box_only,
+            true,
+            base + Duration::from_millis(200),
+            &mut arb,
+        );
+        assert!(
+            matches!(exited, Decision::Transition { .. }),
+            "an exit ends the hold at once, got {exited:?}"
+        );
         assert!(!arb.hold_active());
     }
 
@@ -6355,11 +6505,13 @@ mod tests {
         o.title = String::new();
         o.kind_hint = Some("claude".to_string());
         o.below_typed_line = true;
+        // The turn ends under its summary: a prompt box alone after work waits for the hold.
+        let finished = idle_with_summary();
         let mut reads = [
             ("", AgentState::Unknown),
             (IDLE, AgentState::Idle),
             (WORKING, AgentState::Working),
-            (IDLE, AgentState::Done),
+            (finished.as_str(), AgentState::Done),
             (
                 "  The tests pass now.\n\n  Summary of the change\n",
                 AgentState::Done,

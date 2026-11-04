@@ -1225,8 +1225,10 @@ mod tests {
     #[test]
     fn the_last_sub_agent_finishing_ends_the_turn_and_it_is_done_while_the_user_is_away() {
         // The sub-agent's row goes to `idle` at 20 000: the next read sees the prompt box
-        // at rest with nothing counting, a visible idle, written at once and `done` for an
-        // user who is away. Its toast is delivered after the done delay, five seconds on.
+        // at rest with nothing counting and no summary over it, under the title it kept all
+        // turn, so it is held like any prompt box alone after work: three more agreeing reads,
+        // then `done` for an user who is away. Its toast is delivered after the done delay,
+        // five seconds on.
         let mut rows = turn();
         rows.extend(every(A, 1150, 19_150, 1000));
         rows.push(out(20_000, F));
@@ -1236,10 +1238,10 @@ mod tests {
             sim.written,
             [
                 (1200, subagents_rule()),
-                (20_100, st(Done, Some("live_prompt_box")))
+                (20_400, st(Done, Some("live_prompt_box")))
             ]
         );
-        assert_eq!(sim.toasts, [(25_100, Class::Done)]);
+        assert_eq!(sim.toasts, [(25_400, Class::Done)]);
         assert!(!sim.record().seen);
     }
 
@@ -1255,7 +1257,7 @@ mod tests {
             sim.written,
             [
                 (1200, subagents_rule()),
-                (20_100, st(Idle, Some("live_prompt_box")))
+                (20_400, st(Idle, Some("live_prompt_box")))
             ]
         );
         assert!(sim.record().seen, "@agent_seen = 1");

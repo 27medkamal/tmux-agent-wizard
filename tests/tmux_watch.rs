@@ -4507,22 +4507,45 @@ fn a_continuously_redrawn_turn_reads_working_within_two_ticks() {
 /// twice as long as a gap; the watcher is fed output every 30 ms so a read lands in every gap.
 #[test]
 fn a_frame_without_the_working_line_under_claudes_unchanging_title_is_no_done() {
+    // The working screen down to the line above its status line: no working line, no prompt box.
+    no_done_through_gaps_in_claudes_working_frame(|fixture| {
+        fixture
+            .lines()
+            .take_while(|line| !line.contains("esc to interrupt"))
+            .collect()
+    });
+}
+
+/// The same with the prompt box kept: Claude draws its working line just above the box, so a
+/// redraw read in two pieces can show the box at rest without it. A frame whose only visible idle
+/// is that box, under the unchanged title, is held like a plain idle after work, and the working
+/// frame back within 150 ms ends the hold. Written at once, each gap was a done in mid-turn.
+#[test]
+fn a_frame_with_claudes_prompt_box_but_no_working_line_is_no_done() {
+    // The working screen without its status line: the tool lines, then the prompt box at rest.
+    no_done_through_gaps_in_claudes_working_frame(|fixture| {
+        fixture
+            .lines()
+            .filter(|line| !line.contains("esc to interrupt"))
+            .collect()
+    });
+}
+
+/// The fake Claude under one title for every state, its working frame replaced six times by
+/// `gap_of` the working fixture for 150 ms: the hooks hear the turn start and nothing else.
+fn no_done_through_gaps_in_claudes_working_frame(gap_of: fn(&str) -> Vec<&str>) {
     const WORKING: &str = "claude-2.1.227-working.txt";
     let _serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let paths = test_paths(tmp.path());
     paths.ensure().unwrap();
 
-    // The working screen down to the line above its status line: no working line, no prompt box.
     let fixture = std::fs::read_to_string(format!(
         "{}/tests/fixtures/screens/{WORKING}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let top: Vec<&str> = fixture
-        .lines()
-        .take_while(|line| !line.contains("esc to interrupt"))
-        .collect();
+    let top = gap_of(&fixture);
     assert!(
         !top.is_empty() && top.len() < fixture.lines().count(),
         "{WORKING} has no status line"
@@ -4639,7 +4662,7 @@ fn a_frame_without_the_working_line_under_claudes_unchanging_title_is_no_done() 
         heard_now(),
         ["agent.working working/idle"],
         "a frame without the working line under the unchanged title was heard as more than the \
-         turn running"
+         turn running (gap {top:?})"
     );
 
     stop.store(true, Ordering::Relaxed);

@@ -2049,6 +2049,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(settle_stop(&pin), Master::Retired);
         drop((pin, second));
+        if crate::test_root::skip_as_root("root takes a socket away from a folder of mode 0500") {
+            return;
+        }
         // Still there, and it cannot be taken away: nothing changed, so it is not retired.
         let _third = UnixListener::bind(&path).unwrap();
         let pin = Pin::new(&path, uid()).unwrap();
@@ -2078,6 +2081,9 @@ mod tests {
         assert_eq!(settle_stop(&pin), Master::Retired);
         assert!(!path.exists());
         drop((pin, socket));
+        if crate::test_root::skip_as_root("root takes a socket away from a folder of mode 0500") {
+            return;
+        }
         // Still there, and it cannot be taken away: Kept, which is neither Retired nor Down.
         let socket = UnixListener::bind(&path).unwrap();
         let pin = Pin::new(&path, uid()).unwrap();

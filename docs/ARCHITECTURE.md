@@ -18,7 +18,7 @@ prints a "returned" message into a pane.
 
 ```text
 tmux hooks (after-new-window, after-split-window, after-new-session)
-        └─► taw watch attach <pane>  ─►  tmux pipe-pane -o -t <pane> 'taw watch run <pane>'
+        └─► taw watch attach <pane>  ─►  tmux pipe-pane -t <pane> 'taw watch run <pane>'
                                               │  stdin = pane output bytes (activity signal + OSC parsing only)
                                               │  300 ms tick, read after output, then capture-pane + pane_title + pane_current_command
                                               │  then detect::evaluate (herdr manifest engine port)
@@ -173,7 +173,7 @@ when the pane closes or the pipe is removed.
    stacking watchers. The look and the `pipe-pane` are made under a lock of the tmux
    server's (`<state>/watch/<server>.lock`, `watch::hold_sweeps`), which `attach` and
    `attach-all` hold, so that two runs at once never both open a pipe on one pane and
-   the second never replaces the watcher the first started; a run waits at most ten
+   the later never replaces the watcher the other started; a run waits at most ten
    seconds for it, then goes on without it and says so in the log. `attach-all` does the
    same for every pane on the server (run at each plugin load, as `attach-all --restart`,
    for panes that existed before `taw` was loaded and for watchers whose taw has been replaced).

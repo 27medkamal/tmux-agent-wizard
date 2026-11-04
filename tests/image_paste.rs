@@ -359,29 +359,44 @@ fn a_machine_that_never_answers_is_given_up_on_at_the_bound() {
     let dir = tempfile::tempdir().unwrap();
     let path = path_with(&here, &clipboard(dir.path()));
     let ssh = stand_in.bin.to_str().unwrap().to_string();
-    let began = std::time::Instant::now();
-    let (code, reply) = here.taw_with_env(
-        &["image", "paste", "--pane", "%1", "--machine", "studio"],
-        &[
-            ("PATH", &path),
-            ("TAW_SSH_BIN", &ssh),
-            (taw::image::SEND_BOUND_VAR, "2"),
-        ],
-    );
-    assert_ne!(code, 0);
-    assert_eq!(reply["error"]["code"], "timeout", "{reply}");
-    assert_eq!(
-        reply["error"]["message"],
-        "no answer from studio within 2 seconds; the image may have arrived, so look before you paste again",
-        "{reply}"
-    );
-    assert!(
-        began.elapsed() < Duration::from_secs(25),
-        "the bound did not end it: {:?}",
-        began.elapsed()
-    );
-    let pids = stand_in.pids();
-    assert_eq!(pids.len(), 1, "the ssh was started once");
+    // The bound runs from the spawn of the ssh. Under load the stand-in's shell can take longer than the bound to
+    // start and record its pid: it is then ended, rightly, before it says that it ran, and that send proves
+    // nothing about the ssh, so another is made until one has run (20 s in all).
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut sends = 0;
+    let pids = loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the ssh never ran in {sends} sends"
+        );
+        let began = std::time::Instant::now();
+        let (code, reply) = here.taw_with_env(
+            &["image", "paste", "--pane", "%1", "--machine", "studio"],
+            &[
+                ("PATH", &path),
+                ("TAW_SSH_BIN", &ssh),
+                (taw::image::SEND_BOUND_VAR, "2"),
+            ],
+        );
+        sends += 1;
+        assert_ne!(code, 0);
+        assert_eq!(reply["error"]["code"], "timeout", "{reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "no answer from studio within 2 seconds; the image may have arrived, so look before you paste again",
+            "{reply}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(25),
+            "the bound did not end it: {:?}",
+            began.elapsed()
+        );
+        let pids = stand_in.pids();
+        if !pids.is_empty() {
+            break pids;
+        }
+    };
+    assert_eq!(pids.len(), 1, "the ssh was started once, in send {sends}");
     assert!(
         wait_for(|| !alive(pids[0] as i32), Duration::from_secs(20)),
         "the ssh was left running"
@@ -401,20 +416,38 @@ fn leaving_with_a_paste_under_way_returns_at_once_and_the_paste_ends_by_its_boun
     stand_in.fail_as("studio", Failure::Hang);
     let dir = tempfile::tempdir().unwrap();
     let env = child_env(&here, &clipboard(dir.path()), Some(&stand_in.bin), 4);
-    let mut pasting = Pasting::spawning(common::taw_bin().into(), env);
     let tmux = taw::tmux::Tmux::with_socket_name(here.socket());
     let paths = taw::paths::Paths::rooted_at(
         here.config_dir().to_path_buf(),
         here.state_dir().to_path_buf(),
     );
-    assert_eq!(
-        pasting.start(&tmux, &paths, "studio:%1"),
-        started_words("studio:%1")
-    );
-    assert!(
-        wait_for(|| !stand_in.pids().is_empty(), Duration::from_secs(20)),
-        "the paste never reached the ssh"
-    );
+    // The bound runs from the spawn of the ssh. Under load the stand-in's shell can take longer than the bound
+    // to start and record its pid: the paste then ends, rightly, before it says that it ran, and another is
+    // started, until one has reached the ssh (20 s in all).
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut starts = 0;
+    let pasting = loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the paste never reached the ssh in {starts} starts"
+        );
+        let mut pasting = Pasting::spawning(common::taw_bin().into(), env.clone());
+        assert_eq!(
+            pasting.start(&tmux, &paths, "studio:%1"),
+            started_words("studio:%1")
+        );
+        starts += 1;
+        while stand_in.pids().is_empty() && pasting.poll().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the paste never reached the ssh in {starts} starts"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !stand_in.pids().is_empty() {
+            break pasting;
+        }
+    };
     let ssh = stand_in.pids()[0] as i32;
     let child: i32 = {
         let out = std::process::Command::new("ps")
@@ -508,12 +541,30 @@ fn the_paste_process_ignores_a_reader_that_has_gone() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    // The positive half: the paste is under way (its ssh is up) before the reader goes.
-    assert!(
-        wait_for(|| !stand_in.pids().is_empty(), Duration::from_secs(20)),
-        "the paste never reached the ssh"
-    );
+    // The positive half: the paste is under way (its ssh is up) before the reader goes. The bound runs from the
+    // spawn of the ssh, and under load the stand-in's shell can take longer than the bound to start and record
+    // its pid: the paste then ends, rightly, before it says that it ran, and another is started, until one has
+    // reached the ssh (20 s in all).
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut starts = 0;
+    let mut child = loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the paste never reached the ssh in {starts} starts"
+        );
+        let mut child = cmd.spawn().unwrap();
+        starts += 1;
+        while stand_in.pids().is_empty() && child.try_wait().unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the paste never reached the ssh in {starts} starts"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !stand_in.pids().is_empty() {
+            break child;
+        }
+    };
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);

@@ -131,7 +131,7 @@ copies it from that terminal into the session, so the session's new panes have i
 tmux and lives as long as its pane, so after `scripts/install.sh` or any rebuild (cargo
 replaces `target/release/taw` with a new file) every watcher that is already running keeps
 the `taw` it started with, until the plugin loads again: reload the plugin (TPM's prefix + I,
-or source your `tmux.conf`; a tmux start does it too) and it starts each old watcher again
+or source your `tmux.conf`) and it starts each old watcher again
 from the new `taw`, unless `@agent-wizard-watch` is `off`. New panes get the new one at once.
 Between the rebuild and the reload, `taw watch status` says which is which: each pane's row has `binary`, `current` or `old` (`null` where no watcher is alive),
 and for an old one `binary_note` says why, in words. The result counts in `old` the watchers

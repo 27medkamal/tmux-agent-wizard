@@ -69,7 +69,7 @@ off.
 
 After a rebuild or an update, the watchers that are already running keep the `taw` they
 started with until the plugin loads again. Reload the plugin (TPM's prefix + I, or source
-your `tmux.conf`; a tmux start does it too) and each of them is started again from the new
+your `tmux.conf`) and each of them is started again from the new
 one, unless watching is off. Until then `taw watch status` marks them, and `taw watch
 attach-all --restart` starts them at once without a reload (see Troubleshooting).
 

@@ -751,16 +751,32 @@ mod tests {
     /// Starts `script` as the leader of a group of its own, the way a startup command is started.
     /// A test whose leader must be the sleep itself says `exec sleep 30`: dash, Debian's and Ubuntu's
     /// `sh`, stays the parent of a single command where bash execs it.
-    fn start_group(script: &str) -> std::process::Child {
+    /// The shell's stderr goes to the file `err`, which says why a setup failed (`sh: fork:
+    /// Resource temporarily unavailable` when the user's processes were at their limit).
+    fn start_group(script: &str, err: &std::path::Path) -> std::process::Child {
         use std::os::unix::process::CommandExt as _;
         std::process::Command::new("sh")
             .args(["-c", script])
             .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::fs::File::create(err).unwrap())
             .spawn()
             .unwrap()
+    }
+
+    /// The members of the group `group`, whose leader a test has started and reaped: the shell forks
+    /// its background sleeper before it exits, so the group holds it by then or never will. Panics at
+    /// once, with what the shell wrote to `err`, when the group is empty, instead of waiting for a
+    /// sleeper that cannot come (a failed fork, or the sleeper killed).
+    fn members_after_the_leader_ended(group: u32, err: &std::path::Path) -> Vec<(u32, u64)> {
+        let members = listed_members(group);
+        assert!(
+            !members.is_empty(),
+            "the setup's sleeper never started; the shell said {:?}",
+            std::fs::read_to_string(err).unwrap_or_default()
+        );
+        members
     }
 
     fn wait_until_group_ends(group: u32) {
@@ -791,27 +807,24 @@ mod tests {
     /// a command that only backgrounds something is gone by then) or before it, `stop` ends the group.
     #[test]
     fn stop_ends_the_group_of_a_startup_command_that_backgrounded_its_work_and_exited() {
-        let (_dir, paths, cfg) = ctx_parts();
+        let (dir, paths, cfg) = ctx_parts();
         let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
 
         // Recorded after the leader exited and was reaped: the start time cannot be read.
-        let mut gone = start_group("sleep 30 &");
+        let mut gone = start_group("sleep 30 &", &dir.path().join("gone.err"));
         let gone_pid = gone.id();
         let _gone_guard = Guard(gone_pid as libc::pid_t);
         gone.wait().unwrap();
         assert!(started_at(gone_pid).is_none(), "the leader is still there");
+        members_after_the_leader_ended(gone_pid, &dir.path().join("gone.err"));
         record(&ctx, "late", gone_pid);
-        assert!(
-            group_has_members(gone_pid),
-            "the sleeper is not in the group"
-        );
         assert_eq!(stop(&ctx, "late"), signalled(1));
         wait_until_group_ends(gone_pid);
 
         // Recorded while the leader ran, then the leader ended and the sleeper stayed.
-        let mut early = start_group("sleep 30 & sleep 30");
+        let mut early = start_group("sleep 30 & sleep 30", &dir.path().join("early.err"));
         let early_pid = early.id();
         let _early_guard = Guard(early_pid as libc::pid_t);
         record(&ctx, "early", early_pid);
@@ -828,13 +841,14 @@ mod tests {
         }
         assert!(
             listed_members(early_pid).len() >= 2,
-            "the background sleeper did not start: {:?}",
-            listed_members(early_pid)
+            "the background sleeper did not start: {:?}; the shell said {:?}",
+            listed_members(early_pid),
+            std::fs::read_to_string(dir.path().join("early.err")).unwrap_or_default()
         );
         // SAFETY: a signal to the one child this test started.
         unsafe { libc::kill(early_pid as libc::pid_t, libc::SIGKILL) };
         early.wait().unwrap();
-        assert!(group_has_members(early_pid));
+        members_after_the_leader_ended(early_pid, &dir.path().join("early.err"));
         assert_eq!(stop(&ctx, "early"), signalled(1));
         wait_until_group_ends(early_pid);
     }
@@ -842,13 +856,13 @@ mod tests {
     /// A record that names no process and no group, or a pid that is another process now, is left alone.
     #[test]
     fn stop_leaves_a_record_with_no_group_and_a_pid_that_is_another_process_now() {
-        let (_dir, paths, cfg) = ctx_parts();
+        let (dir, paths, cfg) = ctx_parts();
         let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
 
         // A group that ended: its pid, read and reaped, has no members.
-        let mut ended = start_group("true");
+        let mut ended = start_group("true", &dir.path().join("ended.err"));
         let ended_pid = ended.id();
         ended.wait().unwrap();
         record(&ctx, "ended", ended_pid);
@@ -856,7 +870,7 @@ mod tests {
         assert_eq!(stop(&ctx, "ended"), signalled(0));
 
         // A pid that is alive but is not the recorded process, whatever its start time.
-        let mut other = start_group("exec sleep 30");
+        let mut other = start_group("exec sleep 30", &dir.path().join("other.err"));
         let other_pid = other.id();
         let _guard = Guard(other_pid as libc::pid_t);
         let path = pid_file(&ctx, "other");
@@ -874,20 +888,19 @@ mod tests {
         other.wait().unwrap();
     }
 
-    /// Waits until the leader of the group `group` has gone while the group still has members, the
-    /// shape of a startup command that has exited and left its work running.
-    fn wait_for_leaderless_group(group: u32) {
+    /// Checks that the leader of the group `group`, which a test has reaped, has gone while the group
+    /// still has members, the shape of a startup command that has exited and left its work running.
+    /// An empty group panics at once with the shell's stderr ([`members_after_the_leader_ended`]).
+    fn wait_for_leaderless_group(group: u32, err: &std::path::Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !(started_at(group).is_none() && group_has_members(group))
-            && std::time::Instant::now() < deadline
-        {
+        while started_at(group).is_some() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(
             started_at(group).is_none(),
             "the leader of {group} is still there"
         );
-        assert!(group_has_members(group), "the group {group} has no members");
+        members_after_the_leader_ended(group, err);
     }
 
     /// A record that names a group whose leader has exited and none of whose processes started with
@@ -895,16 +908,16 @@ mod tests {
     /// whose first command ended, long after the record was written) is left alone.
     #[test]
     fn stop_leaves_a_leaderless_group_whose_processes_did_not_start_with_the_recorded_command() {
-        let (_dir, paths, cfg) = ctx_parts();
+        let (dir, paths, cfg) = ctx_parts();
         let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
 
-        let mut stranger = start_group("sleep 30 &");
+        let mut stranger = start_group("sleep 30 &", &dir.path().join("stranger.err"));
         let pid = stranger.id();
         let _guard = Guard(pid as libc::pid_t);
         stranger.wait().unwrap();
-        wait_for_leaderless_group(pid);
+        wait_for_leaderless_group(pid, &dir.path().join("stranger.err"));
 
         let boot = boot_id().unwrap();
         let path = pid_file(&ctx, "reused");
@@ -941,11 +954,11 @@ mod tests {
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
 
-        let mut daemon = start_group("sleep 30 &");
+        let mut daemon = start_group("sleep 30 &", &dir.path().join("daemon.err"));
         let pid = daemon.id();
         let _guard = Guard(pid as libc::pid_t);
         daemon.wait().unwrap();
-        wait_for_leaderless_group(pid);
+        wait_for_leaderless_group(pid, &dir.path().join("daemon.err"));
         record(&ctx, "unchecked", pid);
         let path = pid_file(&ctx, "unchecked");
         let written = std::fs::read_to_string(&path).unwrap();
@@ -1002,14 +1015,14 @@ mod tests {
     /// it with the records whose group has ended, keeping those that still run.
     #[test]
     fn a_record_from_an_earlier_boot_is_ignored_and_startup_drops_it_with_the_ended_ones() {
-        let (_dir, paths, cfg) = ctx_parts();
+        let (dir, paths, cfg) = ctx_parts();
         let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
         let boot = boot_id().unwrap();
 
         // A live leader with its own start time, recorded in another boot.
-        let mut live = start_group("exec sleep 30");
+        let mut live = start_group("exec sleep 30", &dir.path().join("live.err"));
         let live_pid = live.id();
         let _guard = Guard(live_pid as libc::pid_t);
         record(&ctx, "earlier", live_pid);
@@ -1025,7 +1038,7 @@ mod tests {
 
         // Startup drops the earlier boot's record, the ended group's and an older taw's line, and
         // keeps the live one.
-        let mut ended = start_group("true");
+        let mut ended = start_group("true", &dir.path().join("ended.err"));
         let ended_pid = ended.id();
         ended.wait().unwrap();
         let path = pid_file(&ctx, "mixed");
@@ -1239,7 +1252,7 @@ mod tests {
     /// Any other error of the lock is still an error.
     #[test]
     fn records_are_kept_dropped_and_ended_without_a_lock_where_the_file_system_keeps_none() {
-        let (_dir, paths, cfg) = ctx_parts();
+        let (dir, paths, cfg) = ctx_parts();
         let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
         let bin = std::path::PathBuf::from("/bin/true");
         let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
@@ -1251,7 +1264,7 @@ mod tests {
         }
         for errno in no_locks {
             let _fails = LockFails::with(errno);
-            let mut leader = start_group("exec sleep 30");
+            let mut leader = start_group("exec sleep 30", &dir.path().join("leader.err"));
             let pid = leader.id();
             let _guard = Guard(pid as libc::pid_t);
             record(&ctx, "nolock", pid);
@@ -1281,7 +1294,7 @@ mod tests {
         }
 
         let _fails = LockFails::with(libc::EIO);
-        let mut leader = start_group("exec sleep 30");
+        let mut leader = start_group("exec sleep 30", &dir.path().join("leader.err"));
         let pid = leader.id();
         let _guard = Guard(pid as libc::pid_t);
         record(&ctx, "io", pid);
@@ -1340,7 +1353,8 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn a_start_time_reads_the_same_under_any_locale_and_time_zone() {
-        let mut leader = start_group("exec sleep 30");
+        let dir = tempfile::tempdir().unwrap();
+        let mut leader = start_group("exec sleep 30", &dir.path().join("leader.err"));
         let pid = leader.id();
         let _guard = Guard(pid as libc::pid_t);
         let under = |tz: &str, locale: &str| {

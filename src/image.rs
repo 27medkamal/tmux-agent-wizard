@@ -1007,8 +1007,19 @@ mod tests {
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    /// The pids a stand-in tool wrote to `files`, once every file holds one.
+    fn recorded_pids(files: &[&Path]) -> Option<Vec<i32>> {
+        files
+            .iter()
+            .map(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok())
+            .collect()
+    }
+
     /// A clipboard tool that does not answer is ended, with what it started, when the bound passes, and the error
-    /// says the tool did not answer within that time.
+    /// says the tool did not answer within that time. The bound runs from the spawn, and under load the tool's
+    /// shell can take longer than the bound to start and write its pids: it is then ended, rightly, before it
+    /// says that it ran, and such a read proves nothing about its helper. Another read is made then, until one
+    /// tool has written both pids (20 s in all).
     #[test]
     fn a_clipboard_tool_that_never_answers_is_ended_at_its_bound() {
         let marks = tempfile::tempdir().unwrap();
@@ -1021,38 +1032,39 @@ mod tests {
                 helper.display()
             ),
         )]);
-        let began = Instant::now();
-        let err = read_clipboard_in(
-            Platform::Mac,
-            dir.path().as_os_str(),
-            Duration::from_secs(1),
-            true,
-        )
-        .unwrap_err();
-        assert!(
-            began.elapsed() < Duration::from_secs(15),
-            "the tool was waited for: {:?}",
-            began.elapsed()
-        );
-        assert_eq!(
-            err.to_string(),
-            tool_timed_out("osascript", Duration::from_secs(1))
-        );
+        let bound = Duration::from_secs(1);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut reads = 0;
+        let pids = loop {
+            assert!(
+                Instant::now() < deadline,
+                "the tool never wrote its pids in {reads} reads: own {:?}, helper {:?}",
+                std::fs::read_to_string(&own),
+                std::fs::read_to_string(&helper)
+            );
+            let began = Instant::now();
+            let err =
+                read_clipboard_in(Platform::Mac, dir.path().as_os_str(), bound, true).unwrap_err();
+            reads += 1;
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "the tool was waited for: {:?}",
+                began.elapsed()
+            );
+            assert_eq!(err.to_string(), tool_timed_out("osascript", bound));
+            assert_eq!(crate::cli::envelope::code_for(&err), "timeout");
+            if let Some(pids) = recorded_pids(&[&own, &helper]) {
+                break pids;
+            }
+            // Ended before it ran through its first two steps: nothing of it is left to be told apart from a
+            // later read's files, so they are cleared and the tool is read again.
+            let _ = std::fs::remove_file(&own);
+            let _ = std::fs::remove_file(&helper);
+        };
         assert_eq!(
             tool_timed_out("osascript", CLIPBOARD_BOUND),
             "the clipboard tool osascript did not answer within 10 seconds"
         );
-        assert_eq!(crate::cli::envelope::code_for(&err), "timeout");
-        let pids: Vec<i32> = [&own, &helper]
-            .iter()
-            .map(|file| {
-                std::fs::read_to_string(file)
-                    .unwrap()
-                    .trim()
-                    .parse()
-                    .unwrap()
-            })
-            .collect();
         let deadline = Instant::now() + Duration::from_secs(20);
         while pids.iter().any(|pid| alive(*pid)) {
             assert!(

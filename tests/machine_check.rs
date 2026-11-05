@@ -161,30 +161,37 @@ fn at_the_deadline_ssh_and_what_it_started_are_ended() {
     // in all).
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut checks = 0;
-    let (ssh, helpers) = loop {
+    let (ssh, helpers, before) = loop {
         assert!(
             Instant::now() < deadline,
             "the stand-in never started its helper in {checks} checks: {:?} {:?}",
             rig.stand_in.pids(),
             rig.stand_in.helper_pids()
         );
+        // The pid files of earlier checks are kept: this check's ssh pids are the ones recorded after these.
+        let before = rig.stand_in.pids().len();
         let (code, stdout) = rig.check(&["studio", "--deadline-ms", "1000"]);
         checks += 1;
         assert_eq!(stdout, "studio  not answering\n");
         assert_eq!(code, 1);
         let helpers = rig.stand_in.helper_pids();
         if !helpers.is_empty() {
-            break (rig.stand_in.pids(), helpers);
+            break (rig.stand_in.pids(), helpers, before);
         }
     };
-    assert_eq!(helpers.len(), 1, "{ssh:?} {helpers:?}");
-    assert!(!ssh.is_empty(), "{ssh:?} {helpers:?}");
     let _guard = EndOnDrop(helpers.clone());
-    // The kill is done before check answers; the wait only covers a process that init has yet to reap.
+    assert_eq!(helpers.len(), 1, "{ssh:?} {helpers:?}");
+    assert_eq!(
+        ssh.len() - before,
+        1,
+        "the check that started the helper started ssh more than once: {ssh:?} {helpers:?}"
+    );
+    // The kill is done before check answers; the wait only covers a process that init has yet to reap. Every pid
+    // recorded is looked at, those of the earlier checks too.
     for pid in ssh.iter().chain(&helpers) {
         assert!(
-            common::wait_for(|| !alive(*pid), Duration::from_secs(1)),
-            "process {pid} is still there after the check ended"
+            common::wait_for(|| !alive(*pid), Duration::from_secs(20)),
+            "process {pid} is still there 20 s after the check ended"
         );
     }
 }

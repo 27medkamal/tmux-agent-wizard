@@ -3858,6 +3858,66 @@ fn leave_done_agent(mac: &Server, session: &str) {
     }
 }
 
+/// The row of the list the cursor is on, as plain text: the list's part of the line drawn with the selection's
+/// background (the theme's own, fixed by the default), or empty.
+fn selected_row(term: &Server) -> String {
+    let styled = term
+        .tmux(&["capture-pane", "-p", "-e", "-t", &term.pane()])
+        .unwrap_or_default();
+    let Some(line) = styled.lines().find(|line| line.contains("48;2;69;71;90m")) else {
+        return String::new();
+    };
+    let mut plain = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for end in chars.by_ref() {
+                if end.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    // The preview's box starts where the list's ends: what it shows is not the row.
+    plain
+        .split("\u{2502}\u{2502}")
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Presses `key` (`j` or `k`) a row at a time, each step waited for (20 s, failing with the screen), until the cursor
+/// is on the row of `session` itself, not a row under it.
+fn move_to_session_row(term: &Server, key: &str, session: &str) {
+    let on_it = |row: &str| row.contains(session) && !row.contains("claude");
+    for _ in 0..4 {
+        let before = selected_row(term);
+        if on_it(&before) {
+            return;
+        }
+        press(term, &[key]);
+        let moved = wait_for(
+            || {
+                let now = selected_row(term);
+                !now.is_empty() && now != before
+            },
+            Duration::from_secs(20),
+        );
+        assert!(
+            moved,
+            "the cursor did not move from {before:?} on {key}:\n{}",
+            terminal_screen(term)
+        );
+    }
+    assert!(
+        on_it(&selected_row(term)),
+        "the cursor never reached {session}'s row:\n{}",
+        terminal_screen(term)
+    );
+}
+
 /// What a pane of `session` says its agent's state is.
 fn agent_state_of(mac: &Server, session: &str) -> String {
     let target = format!("={session}:");
@@ -3899,7 +3959,17 @@ fn going_in_through_the_session_you_came_from_does_not_mark_its_agent_seen() {
     // An agent finished in each while the person was on the list.
     leave_done_agent(&mac, &first);
     leave_done_agent(&mac, second);
-    press(&term, &[if first == "one" { "k" } else { "j" }, "Enter"]);
+    // The rows change with them (each session gets its agent's row under it), and a move key pressed before the list
+    // shows that moves onto a row the test did not count on: the keys wait for the list, and Enter for the cursor.
+    expect_terminal(&term, "both agents done in the list", |screen| {
+        screen
+            .lines()
+            .filter(|line| line.contains("claude") && line.contains("done"))
+            .count()
+            == 2
+    });
+    move_to_session_row(&term, if first == "one" { "k" } else { "j" }, second);
+    press(&term, &["Enter"]);
     let (_, name, landed, last) = new_client_sessions(&mac, pid);
     assert_eq!((landed.as_str(), last.as_str()), (second, first.as_str()));
     // The landing is looked at: its mark is the proof that the hooks ran.

@@ -5940,9 +5940,10 @@ mod tests {
         looks: usize,
         /// Whether a line waited at the end of some look.
         held_at_a_look: bool,
-        /// The number of the first look (counted from 1) at whose end a line waited: the looks before it waited for
-        /// the client to write, which a busy machine can make take any number of looks.
-        first_held: Option<usize>,
+        /// The number of the earliest look (counted from 1) at whose end a line waited: the looks
+        /// before it waited for the client to write, which a busy machine can make take any number of
+        /// looks.
+        held_from: Option<usize>,
         /// Whether the client ended (and the last copy was made) before the deadline.
         ended: bool,
     }
@@ -5961,7 +5962,7 @@ mod tests {
             delivered: Vec::new(),
             looks: 0,
             held_at_a_look: false,
-            first_held: None,
+            held_from: None,
             ended: false,
         };
         while Instant::now() < deadline {
@@ -5974,8 +5975,8 @@ mod tests {
             output.look(slave, WAIT_LOOK, Instant::now());
             copied.looks += 1;
             copied.held_at_a_look |= !output.held.is_empty();
-            if copied.first_held.is_none() && !output.held.is_empty() {
-                copied.first_held = Some(copied.looks);
+            if copied.held_from.is_none() && !output.held.is_empty() {
+                copied.held_from = Some(copied.looks);
             }
             read_master(master, &mut copied.delivered);
             if until(&copied.delivered) {
@@ -6138,9 +6139,9 @@ mod tests {
             copied.held_at_a_look,
             "the line was not held at all (it is tmux's until it stays)"
         );
-        // Counted from the look that read and held the line, not from the first: under load the shell can take
+        // Counted from the look that read and held the line, not from the opening one: under load the shell can take
         // several looks to start and write it.
-        let held = copied.first_held.expect("the line was not held at all");
+        let held = copied.held_from.expect("the line was not held at all");
         assert!(
             copied.looks - held <= 2,
             "the line took {} looks to arrive after look {held}, which held it",
@@ -6451,9 +6452,9 @@ mod tests {
             "the part never arrived"
         );
         assert!(copied.held_at_a_look, "the part was not held at all");
-        // Counted from the look that read and held the part, not from the first: under load the shell can take
+        // Counted from the look that read and held the part, not from the opening one: under load the shell can take
         // several looks to start and write it.
-        let held = copied.first_held.expect("the part was not held at all");
+        let held = copied.held_from.expect("the part was not held at all");
         assert!(
             copied.looks - held <= 2,
             "the part took {} looks to arrive after look {held}, which held it",

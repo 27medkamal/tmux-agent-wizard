@@ -586,7 +586,9 @@ impl Stopped {
     /// What a person is told when [`stop`] could not check a group, `None` when it checked them all.
     /// `registered` says whether the plugin is still registered, which settles what ends the groups:
     /// another `taw plugin disable` while it is, otherwise installing it again under the same id
-    /// (its kept record is then found) and disabling it. Ending the group by hand works either way.
+    /// (its kept record is then found) and disabling it. Ending the group by hand works either way,
+    /// after a look at its processes: the record is from this boot, but not proven to be this
+    /// plugin's, so the group id may belong to another program now.
     pub fn warning(&self, id: &str, registered: bool) -> Option<String> {
         if self.unchecked.is_empty() {
             return None;
@@ -596,8 +598,12 @@ impl Stopped {
             .iter()
             .map(u32::to_string)
             .collect::<Vec<_>>();
-        let (noun, kill) = if groups.len() == 1 {
-            ("group", format!("-{}", groups[0]))
+        let (noun, kill, only) = if groups.len() == 1 {
+            (
+                "group",
+                format!("-{}", groups[0]),
+                format!("$2 == {}", groups[0]),
+            )
         } else {
             (
                 "groups",
@@ -606,6 +612,11 @@ impl Stopped {
                     .map(|group| format!("-{group}"))
                     .collect::<Vec<_>>()
                     .join(" "),
+                groups
+                    .iter()
+                    .map(|group| format!("$2 == {group}"))
+                    .collect::<Vec<_>>()
+                    .join(" || "),
             )
         };
         let again = if registered {
@@ -614,7 +625,7 @@ impl Stopped {
             format!("Install or link the plugin again under the id {id} and disable it to end them")
         };
         Some(format!(
-            "warning: plugin '{id}': taw could not check whether its startup processes in process {noun} {} still run, because ps failed, so they may still be running. {again}, or end them yourself with `kill -TERM -- {kill}`.",
+            "warning: plugin '{id}': taw could not check whether its startup processes in process {noun} {} still run, because ps failed, so they may still be running. {again}, or end them yourself: a process group id can have passed to another program since, so list the {noun}'s processes with `ps -A -o pid=,pgid=,command= | awk '{only}'`, and only when they are the plugin's, run `kill -TERM -- {kill}`.",
             groups.join(", ")
         ))
     }
@@ -995,7 +1006,7 @@ mod tests {
 
     /// A `ps` that cannot list the processes (it does not start, it fails, or its listing is cut
     /// short) is not read as a group with no members: `stop` signals nothing, keeps the record and
-    /// says it could not check, and startup keeps the record as running. A `ps` whose first listing
+    /// says it could not check, and startup keeps the record as running. A `ps` whose listing at the opening try
     /// fails is tried again, and `stop` then ends the group.
     #[test]
     fn a_ps_that_cannot_list_the_processes_leaves_the_record_kept_and_unchecked() {
@@ -1054,7 +1065,7 @@ mod tests {
             "the group was ended while ps could not list it"
         );
 
-        // The first listing fails (a marker file says it was made), the next one is `ps` itself.
+        // The opening listing fails (a marker file says it was made), the next one is `ps` itself.
         let marker = dir.path().join("ps-failed-once");
         let ps_once = PsStandIn::with(&[
             "sh",
@@ -1063,14 +1074,14 @@ mod tests {
             marker.to_str().unwrap(),
         ]);
         assert_eq!(stop(&ctx, "unchecked"), signalled(1));
-        assert!(marker.exists(), "the first listing did not fail");
+        assert!(marker.exists(), "the opening listing did not fail");
         assert!(!path.exists(), "the record of the ended group was kept");
         drop(ps_once);
         wait_until_group_ends(pid);
     }
 
     /// The retry's bound is the time spent, the `ps` runs included: a `ps` that takes 200 ms to fail is
-    /// run once or twice (a second run needs the first to end before the 300 ms bound less its pause),
+    /// run once or twice (a second run needs the one before it to end before the 300 ms bound less its pause),
     /// not the four times a count of tries gave, which took over a second.
     #[test]
     fn a_ps_that_is_slow_to_fail_is_not_run_again_past_the_bound() {

@@ -55,7 +55,9 @@ stderr that names the plugin and the group, and its JSON result gains `unchecked
 (the key is left out when every group was checked). After `disable`, the plugin is still registered, so running
 `taw plugin disable <id>` again checks again. `uninstall` and `unlink` have already removed the plugin, so a later
 `disable` finds nothing: installing or linking the plugin again under the same id and disabling it ends the group, as does
-`kill -TERM -- -<group>` run by hand. The record stays on disk until one of those.
+`kill -TERM -- -<group>` run by hand, after a look at the group's processes (the warning gives the `ps` line that lists
+their pid, pgid and command), since a process group id can belong to another program by then. The record stays on disk
+until one of those.
 
 `taw plugin update` fetches a plugin installed from GitHub again at the ref it was
 installed with (a branch moves, a tag stays, a full commit pins), with no argument for

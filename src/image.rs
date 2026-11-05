@@ -1056,7 +1056,7 @@ mod tests {
             if let Some(pids) = recorded_pids(&[&own, &helper]) {
                 break pids;
             }
-            // Ended before it ran through its first two steps: nothing of it is left to be told apart from a
+            // Ended before it ran through its leading two steps: nothing of it is left to be told apart from a
             // later read's files, so they are cleared and the tool is read again.
             let _ = std::fs::remove_file(&own);
             let _ = std::fs::remove_file(&helper);

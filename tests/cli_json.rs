@@ -6632,6 +6632,136 @@ fn plugin_list_is_an_empty_envelope_before_anything_is_installed() {
     assert_eq!(env["error"]["code"], "not_found", "{env}");
 }
 
+/// Which boot this is, as a startup record names it: what taw's own record writer reads.
+fn this_boot() -> String {
+    let id = if cfg!(target_os = "macos") {
+        let out = Command::new("sysctl")
+            .args(["-n", "kern.bootsessionuuid"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert!(!id.is_empty(), "the boot id could not be read");
+    id
+}
+
+/// When a stop cannot check a startup group because `ps` fails, `taw plugin disable`, `unlink` and
+/// `uninstall` each end with a warning on stderr (the group, how to check it and how to end it) and
+/// the group in the result's `unchecked_groups` on stdout, and keep the record; with a working
+/// `ps` the same verb prints no warning and leaves the key out.
+#[test]
+fn plugin_stops_warn_on_stderr_and_list_unchecked_groups_when_ps_fails() {
+    let f = Fixture::start();
+    // A pid no system gives out: its leader is not there and nothing is in its group.
+    let group = 4_100_000u32;
+    let boot = this_boot();
+    let spawned = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let failing = f.work.path().join("failing-ps");
+    std::fs::create_dir_all(&failing).unwrap();
+    std::fs::write(failing.join("ps"), "#!/bin/sh\nexit 1\n").unwrap();
+    common::make_executable(failing.join("ps"));
+    let path = format!(
+        "{}:{}",
+        failing.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let link_with_record = |id: &str| {
+        let folder = f.work.path().join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("herdr-plugin.toml"),
+            format!("id = \"{id}\"\nversion = \"1.0.0\"\nmin_herdr_version = \"0.7.0\"\n"),
+        )
+        .unwrap();
+        f.ok(
+            &["plugin", "link", folder.to_str().unwrap()],
+            "cli:plugin:link",
+            "plugin_linked",
+        );
+        let state = f.state.path().join("plugins/state").join(id);
+        std::fs::create_dir_all(&state).unwrap();
+        let records = state.join("startup.pids");
+        std::fs::write(&records, format!("{group}\t-\t{boot}\t{spawned}\n")).unwrap();
+        records
+    };
+    // Taw's log lines share stderr; the warning is the line that starts `warning: `.
+    let warnings = |stderr: &str| -> Vec<String> {
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("warning: "))
+            .map(str::to_string)
+            .collect()
+    };
+    let unchecked_group = |args: &[&str], env: &[(&str, &str)]| {
+        let (code, stdout, stderr) = f.run_with_env(args, env);
+        assert_eq!(
+            code,
+            0,
+            "`taw {}` failed: {stdout} {stderr}",
+            args.join(" ")
+        );
+        (
+            parse_envelope(args, &stdout, &stderr)["result"].clone(),
+            stderr,
+        )
+    };
+
+    for (verb, id, again) in [
+        (
+            "disable",
+            "dis",
+            "Run `taw plugin disable dis` again to check and end them",
+        ),
+        (
+            "unlink",
+            "unl",
+            "Install or link the plugin again under the id unl and disable it to end them",
+        ),
+        (
+            "uninstall",
+            "uni",
+            "Install or link the plugin again under the id uni and disable it to end them",
+        ),
+    ] {
+        let records = link_with_record(id);
+        let (result, stderr) = unchecked_group(&["plugin", verb, id], &[("PATH", &path)]);
+        assert_eq!(
+            result["unchecked_groups"],
+            serde_json::json!([group]),
+            "{verb}: {result}"
+        );
+        assert_eq!(result["id"], id, "{verb}: {result}");
+        let expected = format!(
+            "warning: plugin '{id}': taw could not check whether its startup processes in process group {group} still run, because ps failed, so they may still be running. {again}, or end them yourself: a process group id can have passed to another program since, so list the group's processes with `ps -A -o pid=,pgid=,command= | awk '$2 == {group}'`, and only when they are the plugin's, run `kill -TERM -- -{group}`."
+        );
+        assert_eq!(warnings(&stderr), [expected], "{verb}: stderr {stderr}");
+        assert!(
+            records.exists(),
+            "{verb}: the record of an unchecked group went"
+        );
+    }
+
+    // With the real `ps` the group is found empty: no warning, no key, and the record goes.
+    let records = f.state.path().join("plugins/state/dis/startup.pids");
+    assert!(records.exists(), "the record the failing ps kept is gone");
+    let (result, stderr) = unchecked_group(&["plugin", "disable", "dis"], &[]);
+    assert!(
+        warnings(&stderr).is_empty(),
+        "a stop that checked everything warned: {stderr}"
+    );
+    assert!(result.get("unchecked_groups").is_none(), "{result}");
+    assert!(!records.exists(), "the checked record stayed");
+}
+
 #[test]
 fn plugin_update_lists_a_linked_plugin_as_linked_and_names_an_unknown_id() {
     let f = Fixture::start();

@@ -1011,7 +1011,7 @@ mod tests {
         };
         let said = |id: &str, how: &str| {
             format!(
-                "warning: plugin '{id}': taw could not check whether its startup processes in process group {group} still run, because ps failed, so they may still be running. {how}, or end them yourself with `kill -TERM -- -{group}`.\n"
+                "warning: plugin '{id}': taw could not check whether its startup processes in process group {group} still run, because ps failed, so they may still be running. {how}, or end them yourself: a process group id can have passed to another program since, so list the group's processes with `ps -A -o pid=,pgid=,command= | awk '$2 == {group}'`, and only when they are the plugin's, run `kill -TERM -- -{group}`.\n"
             )
         };
         let disable_again = "Run `taw plugin disable dis` again to check and end them";
@@ -1047,7 +1047,7 @@ mod tests {
         assert_eq!(String::from_utf8(err).unwrap(), "");
         assert_eq!(result, json!({ "id": "on", "enabled": true }));
 
-        // `unlink` and `uninstall` remove the plugin first, so the warning says to install it again.
+        // `unlink` and `uninstall` remove the plugin before the stop, so the warning says to install it again.
         let reinstall = |id: &str| {
             format!("Install or link the plugin again under the id {id} and disable it to end them")
         };

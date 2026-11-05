@@ -1221,9 +1221,10 @@ fn arbitrate(
     // `grok`), is still written at once.
     //
     // The rule is any agent's, not Claude's alone: any agent whose idle title rule matched at a
-    // working read has a title-only end held, up to 300 ms later than before. Codex with a title
-    // that has no spinner (its `osc_title_idle` under `screen_working_fallback`), Amp (`- amp -`
-    // under its screen rules) and Hermes, if its `✓` stays through a turn, are such agents.
+    // working read has a title-only end held, about 300 ms later than before (700 ms at most,
+    // the hold's cap). Codex with a title that has no spinner (its `osc_title_idle` under
+    // `screen_working_fallback`), Amp (`- amp -` under its screen rules) and Hermes, if its `✓`
+    // stays through a turn, are such agents.
     // Codex's composer (`taw_composer_idle`) is a visible idle beside its title, so a Codex turn
     // that ends with the composer back is still written at once.
     let title_says_nothing = evaluation.visible_idle
@@ -3278,16 +3279,19 @@ mod tests {
         let mut arb = Arbiter::settled("claude");
         assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
         assert_eq!(decide_at(&box_only, base, 100, &mut arb), Decision::Keep);
-        assert!(arb.hold_active());
+        assert!(arb.hold_active(), "the box alone is held");
         match decide_at(&blocked, base, 200, &mut arb) {
-            Decision::Transition { to, .. } => assert_eq!(to, AgentState::Blocked),
+            Decision::Transition { from, to, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Blocked);
+            }
             other => panic!("a blocker ends the hold at once, got {other:?}"),
         }
         assert!(!arb.hold_active());
         let mut arb = Arbiter::settled("claude");
         assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
         assert_eq!(decide_at(&box_only, base, 100, &mut arb), Decision::Keep);
-        assert!(arb.hold_active());
+        assert!(arb.hold_active(), "the box alone is held");
         let exited = decide(
             &bundled_only(),
             &mut HashMap::new(),
@@ -3296,10 +3300,14 @@ mod tests {
             base + Duration::from_millis(200),
             &mut arb,
         );
-        assert!(
-            matches!(exited, Decision::Transition { .. }),
-            "an exit ends the hold at once, got {exited:?}"
-        );
+        match exited {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("live_prompt_box"));
+            }
+            other => panic!("an exit ends the hold at once, got {other:?}"),
+        }
         assert!(!arb.hold_active());
     }
 

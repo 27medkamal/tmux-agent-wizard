@@ -171,18 +171,21 @@ fn parse_elapsed(text: &str) -> Option<u64> {
 /// after it (50 and 100 ms: the third pause, 150 ms, never fits in the bound, so a group gets three
 /// runs at most): `ps` can fail to start (fork gives `EAGAIN` while the user's processes are at their
 /// limit) or fail for a moment on a busy machine. The bound is one budget per call, a [`PsBudget`]
-/// that every group of the call draws on. A bound for each group would cost this much for every
-/// kept record, and a record is kept for every startup command of every tmux start in a boot while
-/// `ps` cannot list. So a group that could not be listed ends the retrying for the whole call: a `ps`
-/// that failed for this long is failing for the next group too, so every later group of the call is
-/// left unchecked without running `ps` at all, and a call costs this much plus one `ps` run. A `ps` that is not installed (the program was not found) is run once and never again.
+/// that every group of the call that needed a retry draws on; a group listed at its opening try
+/// spends none of it, so a passing failure on a later group still gets its retry. A bound for each
+/// group would cost this much for every kept record, and a record is kept for every startup command
+/// of every tmux start in a boot while `ps` cannot list. So a group that could not be listed ends
+/// the retrying for the whole call: a `ps` that failed for this long is failing for the next group
+/// too, so every later group of the call is left unchecked without running `ps` at all, and a call
+/// costs this much plus one `ps` run. A `ps` that is not installed (the program was not found) is
+/// run once in a call.
 const PS_BOUND: std::time::Duration = std::time::Duration::from_millis(300);
 const PS_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// What one call of [`stop`] or [`forget_gone`] has left to spend on retrying `ps` ([`PS_BOUND`]).
 #[derive(Default)]
 struct PsBudget {
-    /// The time the groups listed so far took, the runs and pauses together.
+    /// The time the groups that needed a retry took so far, their runs and pauses together.
     spent: std::time::Duration,
     /// A group could not be listed: `ps` is not tried for the later groups of the call.
     gave_up: bool,
@@ -219,7 +222,9 @@ fn group_members(group: u32, budget: &mut PsBudget) -> Option<Vec<(u32, u64)>> {
         }
         std::thread::sleep(pause);
     };
-    budget.spent += began.elapsed();
+    if tried > 0 {
+        budget.spent += began.elapsed();
+    }
     budget.gave_up = members.is_none();
     members
 }
@@ -1142,6 +1147,49 @@ mod tests {
             "startup over 8 unchecked groups ran ps {listings} times to list them"
         );
         drop(dir);
+    }
+
+    /// Only a group that needed a retry draws on the budget: groups listed at their opening try spend
+    /// none of it, so after three of them, each slow to list, a passing failure on the fourth is
+    /// retried and the group listed (it has ended, so its record goes), not left unchecked.
+    #[test]
+    fn listings_that_worked_leave_the_budget_to_a_later_group_that_needs_a_retry() {
+        let (dir, paths, cfg) = ctx_parts();
+        let tmux = crate::tmux::Tmux::with_socket_name("taw-running-test-unused");
+        let bin = std::path::PathBuf::from("/bin/true");
+        let ctx = plugin_ctx(&tmux, &cfg, &paths, &bin);
+        let path = pid_file(&ctx, "four");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spawned = spawned_now();
+        let boot = boot_id().unwrap();
+        // Pids no system gives out: every group has ended, which only a listing can tell.
+        let lines: String = (0..4u32)
+            .map(|n| format!("{}\t-\t{boot}\t{spawned}\n", 4_100_000 + n))
+            .collect();
+        std::fs::write(&path, &lines).unwrap();
+        // Every listing (`ps -A`) is noted in the file `$0`: the three opening ones take 120 ms each
+        // and work, the fourth fails, and the ones after it work. Other runs are `ps` itself.
+        let runs = dir.path().join("listings");
+        let _ps = PsStandIn::with(&[
+            "sh",
+            "-c",
+            "[ \"$1\" = -A ] || exec ps \"$@\"; echo run >> \"$0\"; n=0; \
+             while read -r l; do n=$((n + 1)); done < \"$0\"; [ $n -eq 4 ] && exit 1; \
+             [ $n -lt 4 ] && sleep 0.12; exec ps \"$@\"",
+            runs.to_str().unwrap(),
+        ]);
+
+        assert_eq!(
+            stop(&ctx, "four"),
+            Stopped::default(),
+            "a group was left unchecked"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&runs).unwrap().lines().count(),
+            5,
+            "the fourth group's listing was not retried once"
+        );
+        assert!(!path.exists(), "the records of the ended groups were kept");
     }
 
     /// A `ps` that is not installed is run once for a whole call, however many groups it holds.

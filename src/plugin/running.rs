@@ -1099,8 +1099,10 @@ mod tests {
     }
 
     /// The retry's bound is one budget for a whole call: a stop over several records of groups that
-    /// cannot be listed (their leaders are gone and `ps` fails) ends within the bound and a margin,
-    /// not the bound for each group, and a later group is not even tried once the budget is spent.
+    /// cannot be listed (their leaders are gone and `ps` fails) runs `ps` for one group's retries,
+    /// three runs at most, not for each group's, and a later group is not even tried once the budget
+    /// is spent. Counted through the seam, not timed: at a busy machine's load one `sh` start alone
+    /// can take longer than the whole budget.
     #[test]
     fn a_stop_over_several_unchecked_groups_spends_one_ps_budget() {
         let (dir, paths, cfg) = ctx_parts();
@@ -1117,26 +1119,27 @@ mod tests {
             .collect();
         std::fs::write(&path, &lines).unwrap();
         let _ps = PsStandIn::with(&["sh", "-c", "exit 1"]);
+        // Outside Linux the look at each record's leader is a `ps` run too ([`started_at`]), one per
+        // record, whatever the budget.
+        let leader_looks = if cfg!(target_os = "linux") { 0 } else { 8 };
 
-        let began = std::time::Instant::now();
         let stopped = stop(&ctx, "many");
-        let took = began.elapsed();
         assert_eq!(stopped.signalled, 0);
         assert_eq!(stopped.unchecked.len(), 8, "{stopped:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
-        let margin = std::time::Duration::from_millis(300);
+        let listings = PS_RUNS.get() - leader_looks;
         assert!(
-            took < PS_BOUND + margin,
-            "8 unchecked groups took {took:?}, over the {PS_BOUND:?} budget plus {margin:?}"
+            (1..=3).contains(&listings),
+            "a stop over 8 unchecked groups ran ps {listings} times to list them"
         );
 
-        let began = std::time::Instant::now();
+        let before = PS_RUNS.get();
         forget_gone(&ctx, "many");
-        let took = began.elapsed();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
+        let listings = PS_RUNS.get() - before - leader_looks;
         assert!(
-            took < PS_BOUND + margin,
-            "startup over 8 unchecked groups took {took:?}, over the {PS_BOUND:?} budget plus {margin:?}"
+            (1..=3).contains(&listings),
+            "startup over 8 unchecked groups ran ps {listings} times to list them"
         );
         drop(dir);
     }

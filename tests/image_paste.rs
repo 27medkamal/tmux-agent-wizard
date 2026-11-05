@@ -415,61 +415,95 @@ fn leaving_with_a_paste_under_way_returns_at_once_and_the_paste_ends_by_its_boun
     let stand_in = StandIn::new(&[&studio]);
     stand_in.fail_as("studio", Failure::Hang);
     let dir = tempfile::tempdir().unwrap();
-    let env = child_env(&here, &clipboard(dir.path()), Some(&stand_in.bin), 4);
+    let env = child_env(
+        &here,
+        &clipboard(dir.path()),
+        Some(&stand_in.bin),
+        BOUND.as_secs() as u32,
+    );
     let tmux = taw::tmux::Tmux::with_socket_name(here.socket());
     let paths = taw::paths::Paths::rooted_at(
         here.config_dir().to_path_buf(),
         here.state_dir().to_path_buf(),
     );
-    // The bound runs from the spawn of the ssh. Under load the stand-in's shell can take longer than the bound
-    // to start and record its pid: the paste then ends, rightly, before it says that it ran, and another is
-    // started, until one has reached the ssh (20 s in all).
+    // The bound runs from the spawn of the ssh. Under load the stand-in's shell can take as long as the bound to
+    // start and record its pid: the paste can then end, rightly, before it says that it ran, or once it has but
+    // before the looks below and the leaving are done. The bound cannot have ended a paste sooner than `BOUND`
+    // after it was started (the ssh is spawned after that), so a paste found ended later than that is started
+    // again, until one is still under way when the screen has gone (20 s in all); one found ended sooner fails.
+    const BOUND: Duration = Duration::from_secs(4);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut starts = 0;
-    let pasting = loop {
+    let (child, ssh) = loop {
         assert!(
             std::time::Instant::now() < deadline,
-            "the paste never reached the ssh in {starts} starts"
+            "the paste was never under way at the leaving in {starts} starts"
         );
+        // The pid files of earlier starts are kept: this start's ssh is the next one recorded.
+        let before = stand_in.pids().len();
+        let started = std::time::Instant::now();
         let mut pasting = Pasting::spawning(common::taw_bin().into(), env.clone());
         assert_eq!(
             pasting.start(&tmux, &paths, "studio:%1"),
             started_words("studio:%1")
         );
         starts += 1;
-        while stand_in.pids().is_empty() && pasting.poll().is_none() {
+        let ended = loop {
+            if pasting.poll().is_some() {
+                break true;
+            }
+            if stand_in.pids().len() > before {
+                break false;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
                 "the paste never reached the ssh in {starts} starts"
             );
             std::thread::sleep(Duration::from_millis(20));
+        };
+        // Taken once the pid is seen, so a paste that ended between the two looks is not taken as under way.
+        if ended || pasting.poll().is_some() {
+            continue;
         }
-        if !stand_in.pids().is_empty() {
-            break pasting;
-        }
-    };
-    let ssh = stand_in.pids()[0] as i32;
-    let child: i32 = {
+        let may_have_ended = || started.elapsed() >= BOUND;
+        let ssh = stand_in.pids()[before] as i32;
         let out = std::process::Command::new("ps")
             .args(["-o", "ppid=", "-p", &ssh.to_string()])
             .output()
             .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
-    };
-    assert!(alive(child));
-    // SAFETY: getsid only reads the session of a process.
-    let (own, theirs) = unsafe { (libc::getsid(0), libc::getsid(child)) };
-    assert_eq!(theirs, child, "the paste leads a session of its own");
-    assert_ne!(theirs, own);
+        let Ok(child) = String::from_utf8_lossy(&out.stdout).trim().parse::<i32>() else {
+            assert!(may_have_ended(), "the ssh ended before the bound");
+            continue;
+        };
+        if !alive(child) {
+            assert!(may_have_ended(), "the paste ended before the bound");
+            continue;
+        }
+        // SAFETY: getsid only reads the session of a process.
+        let (own, theirs) = unsafe { (libc::getsid(0), libc::getsid(child)) };
+        if theirs == -1 && may_have_ended() {
+            continue;
+        }
+        assert_eq!(theirs, child, "the paste leads a session of its own");
+        assert_ne!(theirs, own);
+        if pasting.poll().is_some() {
+            assert!(may_have_ended(), "the paste ended before the bound");
+            continue;
+        }
 
-    let began = std::time::Instant::now();
-    drop(pasting);
-    assert!(
-        began.elapsed() < Duration::from_secs(1),
-        "leaving waited: {:?}",
-        began.elapsed()
-    );
-    assert!(alive(child), "the paste ended with the screen");
+        let began = std::time::Instant::now();
+        drop(pasting);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "leaving waited: {:?}",
+            began.elapsed()
+        );
+        if !alive(child) {
+            assert!(may_have_ended(), "the paste ended with the screen");
+            continue;
+        }
+        break (child, ssh);
+    };
     assert!(
         wait_for(|| !alive(child) && !alive(ssh), Duration::from_secs(30)),
         "the paste outlived its bound"
@@ -544,7 +578,7 @@ fn the_paste_process_ignores_a_reader_that_has_gone() {
     // The positive half: the paste is under way (its ssh is up) before the reader goes. The bound runs from the
     // spawn of the ssh, and under load the stand-in's shell can take longer than the bound to start and record
     // its pid: the paste then ends, rightly, before it says that it ran, and another is started, until one has
-    // reached the ssh (20 s in all).
+    // reached the ssh and is still under way once it has (20 s in all).
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut starts = 0;
     let mut child = loop {
@@ -552,16 +586,19 @@ fn the_paste_process_ignores_a_reader_that_has_gone() {
             std::time::Instant::now() < deadline,
             "the paste never reached the ssh in {starts} starts"
         );
+        // The pid files of earlier starts are kept: this start's ssh is the next one recorded.
+        let before = stand_in.pids().len();
         let mut child = cmd.spawn().unwrap();
         starts += 1;
-        while stand_in.pids().is_empty() && child.try_wait().unwrap().is_none() {
+        while stand_in.pids().len() == before && child.try_wait().unwrap().is_none() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the paste never reached the ssh in {starts} starts"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        if !stand_in.pids().is_empty() {
+        // Looked at again once the pid is seen, so a paste that ended between the two looks is started again.
+        if stand_in.pids().len() > before && child.try_wait().unwrap().is_none() {
             break child;
         }
     };

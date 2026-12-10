@@ -1068,6 +1068,7 @@ pub fn run_with_reader(
         server: None,
         report_seen: None,
         report_on_the_pane: false,
+        agy_looked: None,
         // Primed from what is on disk *now*, so the first evaluation does not report a
         // reload of the config this call was just handed.
         reload: reload::Tracker::new(
@@ -1293,6 +1294,11 @@ fn marks(update: &state::Update) -> (Option<bool>, Option<bool>) {
 // ---------------------------------------------------------------------------
 
 /// Borrowed context plus the little mutable state one watcher accumulates.
+/// How often the watcher looks for the conversation of an Antigravity CLI that records none
+/// ([`Watcher::find_agy_session`]): a look reads the job in front of the pane and the files agy
+/// holds open (`lsof`, about 30 ms), too much for every read of a busy pane.
+const AGY_LOOK_EVERY: Duration = Duration::from_secs(10);
+
 struct Watcher<'a> {
     t: &'a Tmux,
     /// Owned, not borrowed: a watcher lives for days and re-reads `config.toml` when it
@@ -1370,6 +1376,10 @@ struct Watcher<'a> {
     /// (again, after a look that gave up), another agent, the agent gone, the mark's
     /// end, or anyone else.
     report_on_the_pane: bool,
+    /// When the watcher last looked for the conversation of the pane's Antigravity CLI, while the
+    /// pane records an agy and holds no session ([`Watcher::find_agy_session`]): `None` before the
+    /// first look, and once the pane holds one or another agent is in it.
+    agy_looked: Option<Instant>,
     /// The profile and the agent the read that announced [`Watcher::container_announced`] found, and
     /// the pane as it was last listed while that container was in it: what `sandbox.stopped` is told
     /// when the container ends with its pane, which leaves no pane to read or list.
@@ -2414,6 +2424,110 @@ impl Watcher<'_> {
         self.sandbox_events(before.as_deref(), after.as_deref(), observation);
         self.announce_container(after, observation);
         self.take_report(update, observation)?;
+        self.find_agy_session(update, observation)?;
+        Ok(())
+    }
+
+    /// Finds the conversation of an Antigravity CLI in the pane when nothing has reported it
+    /// (`crate::agy_session`): agy's hook reports it only before a model call, so an agy started, or
+    /// continued (`agy -c`), and not prompted since, and one that runs without the integration, held
+    /// no session, and a save kept nothing to resume it from. Looked for at most every
+    /// [`AGY_LOOK_EVERY`], while the pane records an agy with no session, outside any sandbox or
+    /// container, and the job in front of the pane runs it: the process's arguments, else the files
+    /// it holds open, name the conversation. What is found is written with the flags the process was
+    /// started with that set how its session runs, in one tmux command that checks the pane still
+    /// records an agy and holds no session (`store::write_found_session`), and the session is then
+    /// saved. Nothing of the arguments or the files reaches the log.
+    fn find_agy_session(
+        &mut self,
+        update: &state::Update,
+        observation: &Observation,
+    ) -> anyhow::Result<()> {
+        use crate::agy_session::KIND;
+        let o = &observation.observed;
+        let recorded = if update.clear {
+            None
+        } else {
+            update.kind.as_deref().or(o.prev.kind.as_deref())
+        };
+        let looking = recorded == Some(KIND)
+            && o.prev.session_id.is_none()
+            && o.prev.session_path.is_none()
+            && observation.sandbox.is_none()
+            && observation.container_mark.is_none()
+            && o.container.is_none();
+        if !looking {
+            self.agy_looked = None;
+            return Ok(());
+        }
+        let now = Instant::now();
+        if self
+            .agy_looked
+            .is_some_and(|at| now.saturating_duration_since(at) < AGY_LOOK_EVERY)
+        {
+            return Ok(());
+        }
+        self.agy_looked = Some(now);
+        let Some(pane_pid) = self
+            .t
+            .display(self.pane, "#{pane_pid}")
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
+        else {
+            return Ok(());
+        };
+        let Some(job) = foreground_job(pane_pid) else {
+            return Ok(());
+        };
+        let Some(process) = crate::detect::job::agent_process(&job, KIND) else {
+            return Ok(());
+        };
+        let Some(found) = crate::agy_session::find(process.pid, process.argv.as_deref()) else {
+            debug!(
+                "pane {}: its agy holds no one conversation yet; looking again in {AGY_LOOK_EVERY:?}",
+                self.pane
+            );
+            return Ok(());
+        };
+        // Arguments that could not be read say nothing of the flags, and leave the pane's.
+        let flags = process
+            .argv
+            .as_deref()
+            .map(|argv| crate::claude_flags::kept_for(KIND, Some(argv)));
+        let session = store::Session {
+            id: Some(&found.id),
+            path: found.path.as_deref(),
+        };
+        let written = refused_if_too_long(store::write_found_session(
+            self.t,
+            self.pane,
+            KIND,
+            &session,
+            flags.as_deref(),
+        ))?;
+        match written {
+            Some(true) => {
+                info!(
+                    "pane {}: took the conversation its agy runs, found in its {}",
+                    self.pane,
+                    match found.from {
+                        crate::agy_session::From::Arguments => "arguments",
+                        crate::agy_session::From::OpenFiles => "open files",
+                    }
+                );
+                self.agy_looked = None;
+                // A save made before it would resume nothing.
+                self.autosave();
+            }
+            Some(false) => debug!(
+                "pane {}: it changed as its agy's conversation was found; the next look tries again",
+                self.pane
+            ),
+            None => debug!(
+                "pane {}: the conversation its agy runs is too long to write in one tmux command",
+                self.pane
+            ),
+        }
         Ok(())
     }
 

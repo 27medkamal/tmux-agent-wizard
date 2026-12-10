@@ -79,8 +79,14 @@ pub fn identify_process_outside_containers(job: &Job) -> Option<(String, u32)> {
 /// when the job is not Claude, and when what names it is a container runtime, whose arguments are the
 /// runtime's and not the agent's.
 pub fn claude_process(job: &Job) -> Option<&Process> {
+    agent_process(job, "claude")
+}
+
+/// [`claude_process`] for the agent `kind`: the process of `job` that [`identify`] names the agent by,
+/// when it names `kind` and is no container runtime, whose arguments are then the agent's own.
+pub fn agent_process<'a>(job: &'a Job, kind: &str) -> Option<&'a Process> {
     let (agent, process) = identified(job)?;
-    (agent == "claude" && container::runtime(&process.name).is_none()).then_some(process)
+    (agent == kind && container::runtime(&process.name).is_none()).then_some(process)
 }
 
 /// [`identify`], with the process that named the agent.

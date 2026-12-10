@@ -105,14 +105,27 @@ value is dropped, reading stops at `--`, and when the arguments could not be rea
 that only gives the line `ps` prints) nothing is kept, so a line is never guessed at. After a restore
 the running Claude has `--resume <id>` in its own arguments, which is never kept, so a second crash
 brings back the same line. A pane saved without these flags, or one whose Claude was not seen, gets
-the line without them. Only Claude is given this, and a sandboxed pane comes back through its sandbox
-profile. A Claude pane outside a sandbox comes back at the effort the session's last turn ran at,
+the line without them. Only Claude and Antigravity CLI are given this (agy's flags are below), and a
+sandboxed pane comes back through its sandbox profile. A Claude pane outside a sandbox comes back at the effort the session's last turn ran at,
 including one set inside the session with `/effort`, which is on no command line: taw reads it from
 the session's own file (the last 2 MiB of the transcript its Claude reported, the two effort fields
 of the turn records, nothing else kept, nothing logged). With no file or no field, the line is as
 before. The dry run shows the flags in its line.
 The flags are in the snapshot as `agent_claude_flags` (older snapshots have none) and on the pane as
 `@agent_claude_flags`.
+
+**An Antigravity CLI pane comes back with its conversation and its flags.** agy tells its hook of
+its conversation only when a prompt starts, so a pane saved before that, or one whose agy has no hook
+installed, had nothing to resume. The watcher finds the conversation itself: each running agy holds
+one lock file open, `presence/<conversation>.lock` under `~/.gemini/antigravity-cli`, and the
+watcher of a pane whose agy has no conversation recorded looks at the files the agy process has open
+(`/proc/<pid>/fd` on Linux, `lsof` on macOS) at most every 10 seconds until it finds one, and writes
+it with the transcript's path when that file is there. An agy started with `--conversation <id>`
+(or `-r`, `--resume`), by hand or by `taw agent start --kind agy -- --conversation <id>`, is read off
+its arguments first. An agy that has had no prompt yet has no conversation, and is saved as a plain
+agy. The flags kept are agy's own: `--model`, `--effort`, `--mode` and `--agent` with their values,
+and `--dangerously-skip-permissions` and `--sandbox`, read and kept as Claude's are, so the line is
+`agy --model <model> --mode plan --conversation <id>`.
 
 An agent can also report, itself, the command that resumes its session: `taw pane report-agent
 ... -- <command...>`, from its own code or its own hook (see "Report an agent of your own"). A

@@ -1470,7 +1470,8 @@ fn start(
     // A sandboxed agent's session goes only beside the profile's mark, as a restore keeps the one it
     // resumes (`store::keep_beside_the_mark`), and with the mark it goes: written plain, it could land
     // after the mark had ended, and a restore would type it outside the sandbox.
-    if let Some(id) = crate::session::restore::persisted_session_from_launch_args(kind, agent_args)
+    if let Some(id) =
+        crate::session::restore::persisted_session_from_launch_args(&identified_kind, agent_args)
     {
         if sandbox.is_some() {
             let kept = serde_json::to_string(&crate::session::snapshot::KeptResume {

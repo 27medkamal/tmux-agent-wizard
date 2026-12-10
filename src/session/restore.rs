@@ -879,14 +879,23 @@ fn command_of(kind: &str, session_id: &str, flags: &[String]) -> Option<String> 
 /// word of the line is, and with the flags the pane's Claude was started with
 /// ([`crate::claude_flags`]) after the command: `CLAUDE_CONFIG_DIR=<profile> claude --effort max
 /// --resume <id>`. The flags are read through [`crate::claude_flags::refiltered`] again, so that a
-/// snapshot that holds more than the listed flags types no more than them. With no profile and no
-/// flags, and for any agent but Claude (which keeps neither), it is [`resume_command`]'s line.
+/// snapshot that holds more than the listed flags types no more than them. An Antigravity CLI pane
+/// keeps its flags the same way, read through agy's own list (`agy --model claude-opus-5-5-high
+/// --conversation <id>`), and has no profile. With no profile and no flags, and for any other agent
+/// (which keeps neither), it is [`resume_command`]'s line.
 pub fn resume_line(
     kind: &str,
     session_id: &str,
     profile: Option<&str>,
     flags: &[String],
 ) -> Option<String> {
+    if kind == crate::agy_session::KIND {
+        return command_of(
+            kind,
+            session_id,
+            &crate::claude_flags::refiltered_for(kind, flags),
+        );
+    }
     if kind != "claude" {
         return resume_command(kind, session_id);
     }
@@ -899,12 +908,15 @@ pub fn resume_line(
 
 /// The flags a restore types after `claude` for a saved pane: the ones it saved, as [`resume_line`]
 /// reads them, with the effort of the session's last turn in place of the saved one
-/// ([`claude_flags_of`]), and none for any other agent.
+/// ([`claude_flags_of`]); after `agy`, the ones it saved, through agy's list; and none for any other
+/// agent.
 fn flags_of(kind: &str, saved: &PaneSnap, read: Read) -> Vec<String> {
-    if kind == "claude" {
-        claude_flags_of(saved, read)
-    } else {
-        Vec::new()
+    match kind {
+        "claude" => claude_flags_of(saved, read),
+        crate::agy_session::KIND => {
+            crate::claude_flags::refiltered_for(kind, &saved.agent_claude_flags)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1043,10 +1055,12 @@ fn shell_word(word: &str) -> String {
 ///
 /// Follows herdr's `agent_resume.rs` `persisted_session_from_launch_args`, generalised
 /// from herdr's `Agent` enum to a plain kind string, since that is how every other kind
-/// check in this crate works. Only Codex's launch syntax is recognised today — its
-/// argument shape is exactly `["resume", <id>]`, with the id not starting with `-` (which
-/// would be a flag, such as `--last`, not a session id) — but a future kind with a similar
-/// explicit-resume syntax can extend the match. [`valid_session_id`] is checked too: this
+/// check in this crate works. Codex's launch syntax is recognised — its argument shape is
+/// exactly `["resume", <id>]`, with the id not starting with `-` (which would be a flag,
+/// such as `--last`, not a session id) — and so is Antigravity CLI's, whose arguments name
+/// the conversation anywhere among them (`agy --model m --conversation <id>`, `-r <id>`,
+/// `--resume=<id>`: [`crate::agy_session::session_in_args`]); its hook reports the
+/// conversation only once a prompt is sent. [`valid_session_id`] is checked too: this
 /// value is about to be written straight to a pane option with no other gate in front of
 /// it, unlike a hook's own report, which always goes through `report.rs`'s
 /// `check_session_id` first.
@@ -1054,6 +1068,9 @@ pub fn persisted_session_from_launch_args<'a>(
     kind: &str,
     agent_args: &'a [String],
 ) -> Option<&'a str> {
+    if kind == crate::agy_session::KIND {
+        return crate::agy_session::session_in_args(agent_args);
+    }
     let [command, session_id] = agent_args else {
         return None;
     };
@@ -5210,6 +5227,83 @@ mod tests {
         let planned = plan_outside_at(&codex, home(), Read::Yes).unwrap().unwrap();
         assert_eq!(planned.command, "codex resume abc");
         assert!(planned.claude_flags.is_empty());
+    }
+
+    /// An Antigravity CLI pane comes back into its conversation with the flags its agy was started
+    /// with, read through agy's own list, and keeps them for the next save; a Claude flag saved with
+    /// it by hand is typed by neither.
+    #[test]
+    fn an_agy_pane_is_planned_with_its_own_flags_and_its_conversation() {
+        const ID: &str = "5b14c069-6c88-472d-aefc-85fac5fc0f60";
+        let pane = PaneSnap {
+            agent_claude_flags: flags(&[
+                "--model",
+                "claude-opus-5-5-high",
+                "--permission-mode",
+                "auto",
+                "--mode",
+                "plan",
+            ]),
+            ..saved_agent("agy", Some(ID), None)
+        };
+        let planned = plan_outside_at(&pane, home(), Read::Yes).unwrap().unwrap();
+        assert_eq!(
+            planned.command,
+            format!("agy --model claude-opus-5-5-high --mode plan --conversation {ID}")
+        );
+        assert_eq!(
+            planned.claude_flags,
+            flags(&["--model", "claude-opus-5-5-high", "--mode", "plan"])
+        );
+        assert_eq!(planned.session_id.as_deref(), Some(ID));
+        // With no flags saved, the line is the table's.
+        let bare = plan_outside_at(&saved_agent("agy", Some(ID), None), home(), Read::Yes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bare.command, format!("agy --conversation {ID}"));
+        assert!(bare.claude_flags.is_empty());
+        // A value that a shell would read is typed as one word.
+        assert_eq!(
+            resume_line("agy", ID, None, &flags(&["--model", "a b"])).unwrap(),
+            format!("agy --model 'a b' --conversation {ID}")
+        );
+    }
+
+    #[test]
+    fn agys_launch_arguments_carry_its_conversation_wherever_they_name_it() {
+        const ID: &str = "5b14c069-6c88-472d-aefc-85fac5fc0f60";
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for given in [
+            args(&["--conversation", ID]),
+            args(&["--model", "claude-opus-5-5-high", "-r", ID]),
+            args(&[&format!("--resume={ID}")]),
+        ] {
+            assert_eq!(
+                persisted_session_from_launch_args("agy", &given),
+                Some(ID),
+                "{given:?}"
+            );
+        }
+        for given in [
+            args(&["-c"]),
+            args(&["--model", "claude-opus-5-5-high"]),
+            args(&["--conversation", "a;b"]),
+        ] {
+            assert_eq!(
+                persisted_session_from_launch_args("agy", &given),
+                None,
+                "{given:?}"
+            );
+        }
+        // Codex's shape is still Codex's alone.
+        assert_eq!(
+            persisted_session_from_launch_args("agy", &args(&["resume", ID])),
+            None
+        );
+        assert_eq!(
+            persisted_session_from_launch_args("codex", &args(&["--conversation", ID])),
+            None
+        );
     }
 
     #[test]

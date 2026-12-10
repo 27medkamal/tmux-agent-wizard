@@ -1,6 +1,7 @@
 //! tmux-agent-wizard (`taw`): herdr-style agent awareness for tmux.
 
 pub mod agent_resume;
+pub mod agy_session;
 pub(crate) mod atomic_file;
 pub mod attention;
 pub mod claude_flags;

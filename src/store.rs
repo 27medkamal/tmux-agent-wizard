@@ -1457,6 +1457,56 @@ fn sandboxed_session_args(
     ])
 }
 
+/// What the watcher writes when it has found the session of the pane's agent itself, with no report
+/// (`crate::agy_session`: the conversation an Antigravity CLI holds open): the id, the path when it
+/// has one, and the flags the agent's process was started with that set how its session runs
+/// (`flags`, as [`Commands::add_claude_flags`] takes them), in the one tmux command that first checks
+/// the pane still records the agent `kind` and still holds no session. A report the agent's hook
+/// made since the read is the agent's own word and wins, and a pane another agent has taken is not
+/// this one's to carry. Says whether it was written.
+///
+/// No report stamp ([`REPORT_STAMP_OPTION`]) and no [`Order`]: this is the watcher's write, as
+/// [`write_sandboxed_session`]'s is, and no reporter with a sequence.
+pub fn write_found_session(
+    t: &Tmux,
+    pane: &str,
+    kind: &str,
+    session: &Session<'_>,
+    flags: Option<&[String]>,
+) -> anyhow::Result<bool> {
+    let args = found_session_args(pane, kind, session, flags)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let printed = t
+        .run(&args)
+        .with_context(|| format!("writing the session found for pane '{pane}'"))?;
+    Ok(printed.trim() != CHANGED)
+}
+
+/// The tmux invocation of [`write_found_session`], or [`TooLong`] when it would not fit in one command.
+fn found_session_args(
+    pane: &str,
+    kind: &str,
+    session: &Session<'_>,
+    flags: Option<&[String]>,
+) -> Result<Vec<String>, TooLong> {
+    let still = format!(
+        "#{{&&:#{{==:#{{@agent_kind}},{}}},#{{&&:#{{==:#{{@agent_session_id}},}},#{{==:#{{@agent_session_path}},}}}}}}",
+        format_literal(kind)
+    );
+    let mut commands = Commands::default();
+    commands.add_session(pane, session);
+    commands.add_claude_flags(pane, flags);
+    fitting(vec![
+        "if-shell".to_string(),
+        "-F".to_string(),
+        "-t".to_string(),
+        pane.to_string(),
+        still,
+        commands.line(),
+        format!("display-message -p {CHANGED}"),
+    ])
+}
+
 /// Gives the pane's state back to its watcher, as `taw pane release-agent` does: takes `@agent_source`
 /// off the pane while it is still `hook:<reporter>`, and while the pane holds what the release read of
 /// the order of reports ([`Order`]), with the source's number among the writes, in one tmux invocation;
@@ -2373,6 +2423,54 @@ mod tests {
 
         let long_mark = "#".repeat(TMUX_COMMAND_ROOM);
         assert!(sandboxed_session_args("%1", "claude", &long_mark, "", &session, None).is_err());
+    }
+
+    /// The found session is written only under the check that the pane still records the agent and
+    /// still holds no session, the flags with it, and the check is the condition of the one command.
+    #[test]
+    fn a_found_session_is_written_only_to_a_pane_of_its_kind_that_holds_none() {
+        let flags = ["--model".to_string(), "claude-opus-5-5-high".to_string()];
+        let session = Session {
+            id: Some("5b14c069-6c88-472d-aefc-85fac5fc0f60"),
+            path: Some("/d/brain/5b14c069-6c88-472d-aefc-85fac5fc0f60/t.jsonl"),
+        };
+        let args = found_session_args("%7", "agy", &session, Some(&flags)).unwrap();
+        assert_eq!(&args[..4], ["if-shell", "-F", "-t", "%7"]);
+        assert_eq!(
+            args[4],
+            "#{&&:#{==:#{@agent_kind},agy},#{&&:#{==:#{@agent_session_id},},#{==:#{@agent_session_path},}}}"
+        );
+        let then = &args[5];
+        assert!(
+            then.contains("@agent_session_id 5b14c069-6c88-472d-aefc-85fac5fc0f60"),
+            "{then}"
+        );
+        assert!(then.contains("@agent_session_path"), "{then}");
+        assert!(then.contains(crate::claude_flags::OPTION), "{then}");
+        assert!(then.contains("claude-opus-5-5-high"), "{then}");
+        assert_eq!(args[6], format!("display-message -p {CHANGED}"));
+        // No flags read leaves the pane's as they are; a kind is a literal in the condition.
+        let args = found_session_args(
+            "%7",
+            "a,b}",
+            &Session {
+                id: Some("x"),
+                path: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            args[4].starts_with("#{&&:#{==:#{@agent_kind},a#,b#}}"),
+            "{}",
+            args[4]
+        );
+        assert!(
+            !args[5].contains(crate::claude_flags::OPTION),
+            "{}",
+            args[5]
+        );
+        assert!(!args[5].contains("@agent_session_path"), "{}", args[5]);
     }
 
     #[test]

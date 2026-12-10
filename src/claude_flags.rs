@@ -10,6 +10,13 @@
 //! with its value where it has one. Everything else is dropped unread and nothing is logged: not the
 //! flags that choose a session (`--resume`, `-r`, `--continue`, `-c`, `--session-id`,
 //! `--fork-session`), not print mode, not a prompt, not any other flag.
+//!
+//! Antigravity CLI (`agy`) panes keep theirs the same way, in the same option and snapshot field
+//! ([`kept_for`], [`AGY_WITH_VALUE`], [`AGY_ALONE`]): `agy --model claude-opus-5-5-high` comes back as
+//! `agy --model claude-opus-5-5-high --conversation <id>`. They are read from the agy process when its
+//! hook reports the conversation, or when the watcher finds the conversation itself
+//! (`crate::agy_session`). Not the flags that choose a conversation (`--conversation`, `-r`,
+//! `--resume`, `--continue`, `-c`), print mode or a prompt.
 
 /// The pane option that holds the kept flags, as a JSON list of words ([`encode`]). It is part of an
 /// agent's record: it goes when the agent leaves the pane or another takes it.
@@ -21,6 +28,37 @@ pub const WITH_VALUE: [&str; 4] = ["--effort", "--model", "--permission-mode", "
 
 /// The flags that take none.
 pub const ALONE: [&str; 1] = ["--dangerously-skip-permissions"];
+
+/// The flags of `agy` (Antigravity CLI 1.5.27's `agy --help`) that take a value and set how its
+/// session runs.
+pub const AGY_WITH_VALUE: [&str; 4] = ["--model", "--effort", "--mode", "--agent"];
+
+/// The flags of `agy` that take none and set how its session runs.
+pub const AGY_ALONE: [&str; 2] = ["--dangerously-skip-permissions", "--sandbox"];
+
+/// The flags kept for an agent of `kind`, as (those that take a value, those that take none): Claude's
+/// and agy's, and none for any other kind.
+fn tables(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match kind {
+        "claude" => (&WITH_VALUE, &ALONE),
+        "agy" => (&AGY_WITH_VALUE, &AGY_ALONE),
+        _ => (&[], &[]),
+    }
+}
+
+/// [`kept`] for the agent `kind`: Claude's flags for `claude`, agy's for `agy`, and nothing for any
+/// other kind.
+pub fn kept_for(kind: &str, argv: Option<&[String]>) -> Vec<String> {
+    let (with_value, alone) = tables(kind);
+    kept_with(argv, with_value, alone)
+}
+
+/// [`refiltered`] for the agent `kind` ([`kept_for`]).
+pub fn refiltered_for(kind: &str, words: &[String]) -> Vec<String> {
+    let mut argv = vec![String::new()];
+    argv.extend(words.iter().cloned());
+    kept_for(kind, Some(&argv))
+}
 
 /// The most words kept, and the most bytes in a value: a value past either is no model name or mode,
 /// and is dropped with its flag. The option is written in one tmux command with the report.
@@ -34,6 +72,11 @@ const MAX_VALUE_BYTES: usize = 128;
 /// `None`, which is arguments that could not be read exactly (only the line `ps` prints, with its
 /// boundaries gone), keeps nothing: a line is never guessed at.
 pub fn kept(argv: Option<&[String]>) -> Vec<String> {
+    kept_with(argv, &WITH_VALUE, &ALONE)
+}
+
+/// [`kept`] with the flags `with_value` (that take a value) and `alone` (that take none).
+fn kept_with(argv: Option<&[String]>, with_value: &[&str], alone: &[&str]) -> Vec<String> {
     let Some(argv) = argv else {
         return Vec::new();
     };
@@ -43,7 +86,7 @@ pub fn kept(argv: Option<&[String]>) -> Vec<String> {
         if arg == "--" {
             break;
         }
-        if ALONE.contains(&arg.as_str()) {
+        if alone.contains(&arg.as_str()) {
             if words.len() < MAX_WORDS {
                 words.push(arg.clone());
             }
@@ -53,7 +96,7 @@ pub fn kept(argv: Option<&[String]>) -> Vec<String> {
             Some((flag, value)) => (flag, Some(value.to_string())),
             None => (arg.as_str(), None),
         };
-        let Some(flag) = WITH_VALUE.iter().find(|name| **name == flag) else {
+        let Some(flag) = with_value.iter().find(|name| **name == flag) else {
             continue;
         };
         // The next argument is the value as the program reads it, whatever it looks like, so it is
@@ -80,12 +123,24 @@ pub fn encode(words: &[String]) -> String {
     serde_json::to_string(words).unwrap_or_default()
 }
 
-/// The kept flags an option holds, read back through [`kept`] again so that a list that was edited by
-/// hand or written by something else never types more than the listed flags. An unreadable or empty
-/// value is no flags.
+/// The kept flags an option holds, read back through the lists again so that a list that was edited by
+/// hand or written by something else never holds more than listed flags. The option is the record's,
+/// whatever its kind, so this keeps what either Claude's or agy's lists keep; a restore reads the
+/// saved words through its own kind's ([`refiltered_for`]) before it types them. An unreadable or
+/// empty value is no flags.
 pub fn decode(text: &str) -> Vec<String> {
+    const ANY_WITH_VALUE: [&str; 5] = [
+        "--effort",
+        "--model",
+        "--permission-mode",
+        "--agent",
+        "--mode",
+    ];
+    const ANY_ALONE: [&str; 2] = ["--dangerously-skip-permissions", "--sandbox"];
     let words: Vec<String> = serde_json::from_str(text).unwrap_or_default();
-    refiltered(&words)
+    let mut argv = vec![String::new()];
+    argv.extend(words);
+    kept_with(Some(&argv), &ANY_WITH_VALUE, &ANY_ALONE)
 }
 
 /// `words` (a saved list) as [`kept`] would keep them.
@@ -469,6 +524,66 @@ mod tests {
         assert_eq!(
             refiltered(&argv(&["--effort", "max"])),
             argv(&["--effort", "max"])
+        );
+    }
+
+    #[test]
+    fn an_agy_keeps_its_own_flags_and_never_the_ones_that_choose_a_conversation() {
+        let agy = argv(&[
+            "agy",
+            "--model",
+            "claude-opus-5-5-high",
+            "--conversation",
+            "5b14c069-6c88-472d-aefc-85fac5fc0f60",
+            "-c",
+            "--mode=plan",
+            "--sandbox",
+            "--settings",
+            r#"{"trustedWorkspaces":["/x"]}"#,
+            "--effort",
+            "max",
+            "--permission-mode",
+            "auto",
+            "-p",
+            "a prompt",
+        ]);
+        assert_eq!(
+            kept_for("agy", Some(&agy)),
+            argv(&[
+                "--model",
+                "claude-opus-5-5-high",
+                "--mode",
+                "plan",
+                "--sandbox",
+                "--effort",
+                "max",
+            ])
+        );
+        // Claude's list is Claude's: `--mode` and `--sandbox` are no Claude flags, and
+        // `--permission-mode` is no agy flag.
+        assert_eq!(
+            kept_for("claude", Some(&agy)),
+            argv(&[
+                "--model",
+                "claude-opus-5-5-high",
+                "--effort",
+                "max",
+                "--permission-mode",
+                "auto"
+            ])
+        );
+        assert_eq!(kept_for("codex", Some(&agy)), Vec::<String>::new());
+        assert_eq!(kept_for("agy", None), Vec::<String>::new());
+        // The option keeps what either list keeps; a restore reads it through its kind's.
+        let saved = argv(&["--mode", "plan", "--permission-mode", "auto", "--sandbox"]);
+        assert_eq!(decode(&encode(&saved)), saved);
+        assert_eq!(
+            refiltered_for("agy", &saved),
+            argv(&["--mode", "plan", "--sandbox"])
+        );
+        assert_eq!(
+            refiltered_for("claude", &saved),
+            argv(&["--permission-mode", "auto"])
         );
     }
 

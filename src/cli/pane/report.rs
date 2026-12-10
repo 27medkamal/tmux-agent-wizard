@@ -330,8 +330,8 @@ pub(crate) fn report_agent_session(
     let resume = checked_resume(source, agent, resume)?;
     let session = checked_session(session_id, session_path)?;
     forget_a_dead_pid(&ctx.tmux, &pane_id);
-    let flags = (agent == "claude")
-        .then(|| claude_flags_in_front(&ctx.tmux, &pane_id))
+    let flags = matches!(agent, "claude" | "agy")
+        .then(|| flags_in_front(&ctx.tmux, &pane_id, agent))
         .flatten();
     let always = unsequenced_selection(source, agent, session_start_source, seq);
     let taken = in_order(&ctx.tmux, &pane_id, source, seq, always, |order| {
@@ -491,24 +491,30 @@ fn holding(
     })
 }
 
-/// The flags the pane's Claude was started with that set how its session runs
-/// ([`crate::claude_flags`]), read from the exact arguments of the Claude process in the job in front of
-/// the pane: `Some` of the list (empty to clear what the pane holds) when the process was found and its
-/// arguments were read, `None` when they were not (the job could not be read, Claude is not in it, or its
-/// arguments could not be read), which leaves what the pane holds.
+/// The flags the pane's agent `kind` (Claude, or agy) was started with that set how its session runs
+/// ([`crate::claude_flags::kept_for`]), read from the exact arguments of the agent's process in the job
+/// in front of the pane: `Some` of the list (empty to clear what the pane holds) when the process was
+/// found and its arguments were read, `None` when they were not (the job could not be read, the agent
+/// is not in it, or its arguments could not be read), which leaves what the pane holds.
 /// Only the listed flags leave this function; nothing of the arguments is logged.
-fn claude_flags_in_front(t: &crate::tmux::Tmux, pane_id: &str) -> Option<Vec<String>> {
+fn flags_in_front(t: &crate::tmux::Tmux, pane_id: &str, kind: &str) -> Option<Vec<String>> {
     let pane_pid = t.display(pane_id, "#{pane_pid}").ok()?;
     let job = crate::watch::foreground_job(pane_pid.trim().parse().ok()?)?;
-    flags_of_job(&job)
+    flags_of_job_for(&job, kind)
 }
 
-/// [`claude_flags_in_front`] for a job that was read.
+/// [`flags_in_front`] of Claude for a job that was read.
+#[cfg(test)]
 fn flags_of_job(job: &crate::detect::job::Job) -> Option<Vec<String>> {
-    let process = crate::detect::job::claude_process(job)?;
+    flags_of_job_for(job, "claude")
+}
+
+/// [`flags_in_front`] for a job that was read.
+fn flags_of_job_for(job: &crate::detect::job::Job, kind: &str) -> Option<Vec<String>> {
+    let process = crate::detect::job::agent_process(job, kind)?;
     // Arguments that could not be read say nothing of the flags, so they must not clear the pane's.
     let argv = process.argv.as_deref()?;
-    Some(crate::claude_flags::kept(Some(argv)))
+    Some(crate::claude_flags::kept_for(kind, Some(argv)))
 }
 
 /// The agent the process in front of `pane_id` is, by the name tmux gives its command or by the
@@ -984,6 +990,39 @@ mod tests {
             )],
         );
         assert_eq!(flags_of_job(&docker), None);
+    }
+
+    /// An agy's session report keeps agy's own flags, from the agy process in front of the pane.
+    #[test]
+    fn an_agy_report_keeps_the_flags_of_the_agy_process() {
+        let agy = job(
+            20,
+            vec![process(
+                20,
+                "agy",
+                Some(&[
+                    "agy",
+                    "--model",
+                    "claude-opus-5-5-high",
+                    "--conversation",
+                    "5b14c069-6c88-472d-aefc-85fac5fc0f60",
+                    "--mode=plan",
+                ]),
+                None,
+            )],
+        );
+        assert_eq!(
+            flags_of_job_for(&agy, "agy"),
+            Some(
+                ["--model", "claude-opus-5-5-high", "--mode", "plan"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        // Claude's report finds no Claude in an agy's job, and agy's none in a Claude's.
+        assert_eq!(flags_of_job(&agy), None);
+        let claude = job(10, vec![process(10, "claude", Some(&["claude"]), None)]);
+        assert_eq!(flags_of_job_for(&claude, "agy"), None);
     }
 
     #[test]

@@ -59,7 +59,7 @@ use crate::watch::typed_line::{self, TypedLine};
 /// How long the pane has to stay as it is, with its shell in front of it, before the shell is
 /// believed to be at its prompt: what a shell that has just started is given
 /// ([`prompt::SETTLE`]).
-const BACK_FOR: Duration = prompt::SETTLE;
+pub(crate) const BACK_FOR: Duration = prompt::SETTLE;
 
 /// What one look at the pane found.
 #[derive(Debug, Default)]
@@ -147,6 +147,33 @@ impl Launch {
 
     /// Takes one look in, at `now`.
     pub(crate) fn judge(&mut self, now: Instant, look: &Look) -> Verdict {
+        let verdict = self.judged(now, look);
+        if verdict == Verdict::Started {
+            // What the shell showed before the agent came is nothing [`Launch::gone`] counts.
+            self.quiet = None;
+        }
+        verdict
+    }
+
+    /// Takes one look in at `now` once the agent was there ([`Verdict::Started`]): whether it has gone
+    /// again, its shell back at its prompt as a start that did not happen is told ([`Launch::judge`]):
+    /// idle, with a prompt drawn (the cursor past the left edge) and the screen held still for
+    /// [`BACK_FOR`]. Anything else in front, or a shell that cannot be told, starts that count again,
+    /// and so does a shell whose cursor is at the left edge: an agent that is a shell function runs its
+    /// programs one after another, with the shell in front for a moment between two of them, and draws
+    /// no prompt there.
+    pub(crate) fn gone(&mut self, now: Instant, look: &Look) -> bool {
+        match look.shell_idle {
+            Some(true) => self.shell_is_in_front(now, look.shown.as_ref()) == Verdict::DidNotStart,
+            _ => {
+                self.quiet = None;
+                false
+            }
+        }
+    }
+
+    /// [`Launch::judge`], before what it does with its verdict.
+    fn judged(&mut self, now: Instant, look: &Look) -> Verdict {
         if self.sandboxed {
             if look.container.as_deref() == Some(self.kind.as_str()) {
                 return Verdict::Started;
@@ -484,6 +511,17 @@ pub(crate) fn not_started_message(kind: &str, asked_for: &str) -> String {
     )
 }
 
+/// What `agent start` says of an agent whose process was seen in front of the pane and whose shell
+/// is back at its prompt before the verb returned: it exited as soon as it started, which an agent
+/// told of an argument it does not take does.
+pub(crate) fn exited_at_once_message(kind: &str, asked_for: &str) -> String {
+    format!(
+        "{kind} started in pane {asked_for} and exited at once: its shell is back at its prompt \
+         and nothing is running in it. It may not take one of the arguments it was given. \
+         `taw pane read {asked_for}` shows what it said."
+    )
+}
+
 /// What `agent start --sandbox` says when its wait runs out with no agent in a container in front.
 pub(crate) fn no_agent_seen_message(asked_for: &str) -> String {
     format!(
@@ -603,6 +641,85 @@ mod tests {
             .judge(Instant::now(), &look),
             Verdict::Started
         );
+    }
+
+    /// The agent in front of the pane: what [`Launch::judge`] takes for it.
+    fn the_agent() -> Look {
+        Look {
+            command: KIND.to_string(),
+            shell_idle: Some(false),
+            ..Look::default()
+        }
+    }
+
+    #[test]
+    fn an_agent_whose_shell_is_back_at_its_prompt_and_stays_there_has_gone() {
+        // It was there, said it does not take an argument, and exited: its shell drew its prompt
+        // again, and the screen holds still for as long as a start that did not happen is given.
+        let base = Instant::now();
+        let mut launching = launch();
+        assert_eq!(launching.judge(base, &the_agent()), Verdict::Started);
+        let back = shell(
+            8,
+            "sh-3.2$ claude --x\nerror: unknown option '--x'\nsh-3.2$ ",
+        );
+        assert!(!launching.gone(at(base, 100), &back), "at once");
+        assert!(
+            !launching.gone(at(base, 100) + BACK_FOR - Duration::from_millis(1), &back),
+            "before it held still for long enough"
+        );
+        assert!(launching.gone(at(base, 100) + BACK_FOR, &back));
+    }
+
+    #[test]
+    fn an_agent_that_is_still_there_or_runs_its_programs_one_after_another_has_not_gone() {
+        let base = Instant::now();
+        let mut launching = launch();
+        assert_eq!(launching.judge(base, &the_agent()), Verdict::Started);
+        // In front all along.
+        for ms in [100, 400, 700, 1000] {
+            assert!(!launching.gone(at(base, ms), &the_agent()), "{ms} ms");
+        }
+        // A shell function's programs, the shell in front between two of them: the cursor is where
+        // the command line left it, at the left edge, and no prompt is drawn.
+        let between = shell(0, "sh-3.2$ claude\n");
+        for ms in (1000..3000).step_by(100) {
+            let look = if ms % 200 == 0 {
+                &between
+            } else {
+                &the_agent()
+            };
+            assert!(!launching.gone(at(base, ms), look), "{ms} ms");
+        }
+        // The shell back for a moment, then something in front again, then back: the count starts
+        // again each time.
+        let back = shell(8, "sh-3.2$ claude\nsh-3.2$ ");
+        assert!(!launching.gone(at(base, 3000), &back));
+        assert!(!launching.gone(at(base, 3200), &the_agent()));
+        assert!(!launching.gone(at(base, 3300) + BACK_FOR / 2, &back));
+        assert!(!launching.gone(at(base, 3300) + BACK_FOR, &back));
+        // A shell that cannot be told says nothing either way, and starts the count again.
+        let mut untold = shell(8, "sh-3.2$ claude\nsh-3.2$ ");
+        untold.shell_idle = None;
+        assert!(!launching.gone(at(base, 4000), &untold));
+        assert!(!launching.gone(at(base, 4000) + BACK_FOR, &back));
+        assert!(launching.gone(at(base, 4000) + BACK_FOR * 2, &back));
+    }
+
+    #[test]
+    fn what_the_shell_showed_before_the_agent_came_is_not_counted_for_its_going() {
+        // The shell held still with the command line on the screen before the agent came: that is no
+        // part of the agent's going, which starts its count from the first look after it was there.
+        let base = Instant::now();
+        let mut launching = launch();
+        let typed = shell(14, "sh-3.2$ claude");
+        assert_eq!(launching.judge(base, &typed), Verdict::Waiting);
+        assert_eq!(
+            launching.judge(at(base, 100), &the_agent()),
+            Verdict::Started
+        );
+        assert!(!launching.gone(base + BACK_FOR * 2, &typed));
+        assert!(launching.gone(base + BACK_FOR * 3, &typed));
     }
 
     #[test]
@@ -1018,11 +1135,19 @@ mod tests {
     /// a user reads: an em-dash, an en-dash, an arrow or a curly quote.
     #[test]
     fn what_agent_start_says_when_the_agent_did_not_start_holds_no_dash_arrow_or_curly_quote() {
-        let message = not_started_message("claude", "%3");
-        for banned in [
-            '\u{2014}', '\u{2013}', '\u{2192}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
+        for message in [
+            not_started_message("claude", "%3"),
+            exited_at_once_message("claude", "%3"),
         ] {
-            assert!(!message.contains(banned), "{message}");
+            for banned in [
+                '\u{2014}', '\u{2013}', '\u{2192}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
+            ] {
+                assert!(!message.contains(banned), "{message}");
+            }
+            assert!(
+                message.starts_with("claude ") && message.contains("%3"),
+                "{message}"
+            );
         }
     }
 

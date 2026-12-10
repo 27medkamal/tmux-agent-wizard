@@ -1255,14 +1255,7 @@ fn start(
             let taw = crate::sandbox::typed::taw_for(&ctx.tmux, Some(&session), &ctx.taw_bin);
             crate::sandbox::typed::line(&taw, &identified_kind, sandboxed.profile, agent_args)
         }
-        None => {
-            let mut command = kind.to_string();
-            for arg in agent_args {
-                command.push(' ');
-                command.push_str(arg);
-            }
-            command
-        }
+        None => typed_command(kind, agent_args),
     };
 
     // What the pane had of the last agent is taken off, and its hint and pid are kept to be put
@@ -1417,6 +1410,9 @@ fn start(
             return Err(err);
         }
     };
+    // When the agent was first seen there: an agent that exits at once has gone within
+    // [`EXITS_AT_ONCE_WITHIN`] of it.
+    let seen = std::time::Instant::now();
     if verdict == launch::Verdict::DidNotStart {
         found.put_back(&ctx.tmux, &pane_id);
         if sandbox.is_some() {
@@ -1491,7 +1487,80 @@ fn start(
     );
 
     let pane_info = common::pane_info(&ctx.tmux, &pane_id)?;
+    // An agent that exits as soon as it starts (an argument it does not take, a flag its version does
+    // not know) was named by the process in front for a moment, and its shell is back at its prompt
+    // soon after: the verb says so, as it does for a shell that came back before the agent was seen,
+    // and takes off what it recorded for an agent that is not there.
+    if sandbox.is_none()
+        && exited_at_once(
+            &ctx.tmux,
+            &pane_id,
+            &mut launching,
+            seen,
+            remaining_budget(timeout, began.elapsed()),
+        )
+    {
+        if let Err(err) = store::forget_agent_and(&ctx.tmux, &pane_id, &forgotten()) {
+            log::debug!("taking off the record of an agent that exited at once: {err:#}");
+        }
+        found.put_back(&ctx.tmux, &pane_id);
+        return Err(CliError::agent_not_started(launch::exited_at_once_message(
+            kind, pane,
+        )));
+    }
     Ok(json!({ "agent": context::agent_json(&pane_info) }))
+}
+
+/// The line `agent start` types for the agent `kind` with `agent_args`: the kind's command and each
+/// argument as one word of the line, quoted when it holds anything a shell would read
+/// ([`crate::sandbox::typed::word`], the rule every line taw types follows). The arguments came to
+/// taw as words already, split by the caller's own shell: typed as they were, `-i "Read the file
+/// and run it"` reached the agent as six arguments, and a `;`, a `$(...)` or a `*` in one was run
+/// or expanded by the pane's shell.
+fn typed_command(kind: &str, agent_args: &[String]) -> String {
+    std::iter::once(kind)
+        .chain(agent_args.iter().map(String::as_str))
+        .map(crate::sandbox::typed::word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How long after the agent is first seen in front of its pane `agent start` looks for its shell to
+/// come back before it answers: an agent that exits as soon as it starts, at an argument it does not
+/// take, has gone well within it (Claude Code in some 65 ms, Antigravity CLI in 130 ms, Codex in 150
+/// ms), and its shell is then believed back at its prompt once the screen has held still for
+/// [`launch::BACK_FOR`] more.
+const EXITS_AT_ONCE_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether the agent first seen in front of `pane_id` at `seen` exited at once: its shell back at its
+/// prompt as `launching` tells it ([`launch::Launch::gone`]), looking until [`EXITS_AT_ONCE_WITHIN`]
+/// has passed since `seen`, and on while the shell is in front then, for as long as it takes to be
+/// believed back at its prompt and a look more (a shell function's programs leave the shell in front
+/// for a moment between two of them). Never past `budget_ms`, and `false` when the pane cannot be
+/// looked at, as for any agent the verb cannot tell has gone.
+fn exited_at_once(
+    t: &Tmux,
+    pane_id: &str,
+    launching: &mut launch::Launch,
+    seen: std::time::Instant,
+    budget_ms: u64,
+) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    let window = seen + EXITS_AT_ONCE_WITHIN;
+    let cap = window + launch::BACK_FOR + 2 * AGENT_PID_POLL;
+    loop {
+        let Ok(look) = launch::look_at(t, pane_id) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if launching.gone(now, &look) {
+            return true;
+        }
+        if now >= end || now >= cap || (now >= window && look.shell_idle != Some(true)) {
+            return false;
+        }
+        std::thread::sleep(AGENT_PID_POLL);
+    }
 }
 
 /// A start through a sandbox profile (`agent start --sandbox`), and the profile the caller named, if

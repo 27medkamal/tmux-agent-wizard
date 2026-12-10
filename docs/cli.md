@@ -122,6 +122,12 @@ empty prompt (`PS1=''`) in a blank pane; and a question the shell asks itself wi
 update prompt). The check runs `ps -o pgid=,tpgid=,comm=` and `pgrep -g <group>` (the members of the terminal's foreground group, a process's own ancestors included; macOS needs `-a` for that), which macOS and
 Linux (procps) have; a `ps` with no `tpgid` column cannot tell, and then nothing is typed.
 
+The command typed is the agent's kind and the arguments after `--`, each one word of a POSIX shell,
+quoted when it holds anything a shell reads: `taw agent start rev --kind agy --pane %3 -- -i 'Read
+the notes and run them'` types `agy -i 'Read the notes and run them'`, so the agent gets the prompt
+as one argument, and a space, `;`, `$`, `*` or quote in an argument is the agent's to read, never
+the shell's.
+
 The verb returns once the agent is really there, and not when its command is typed. The pane's
 own shell must be no longer in front of the terminal, and either the process in front is named
 for the agent (a program called `claude`), or the agent's own integration has reported it
@@ -170,7 +176,11 @@ not taken for the agent, and a verb that ends in `timeout` leaves the pid of wha
 watcher. A shell that is back at its prompt before the
 agent is there (the command was not found, or the agent exited at once) fails the verb at once
 with the error code `agent_not_started`, and the pane's `@agent_kind_hint` and recorded pid go
-back to what they were; the budget running out is the error code `timeout`. A shell whose prompt
+back to what they were; the budget running out is the error code `timeout`. So does a shell that is
+back within half a second of the agent being there, told the same way: an agent that exits at once
+at an argument it does not take is named in front of the pane for a moment, and the verb looks for
+its shell coming back before it answers, takes off what it recorded for the agent, and says the
+agent exited at once. A shell whose prompt
 starts at the left edge of the screen is taken for one that is still working, and ends in
 `timeout`; a question the shell asks of its own after the command was typed (a `read`) cannot be
 told from its prompt, and is taken for it. A name that another pane's live agent already has

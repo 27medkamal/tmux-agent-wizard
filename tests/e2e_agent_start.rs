@@ -685,15 +685,18 @@ fn a_program_in_front_of_the_shell_after_part_of_a_long_command_is_said_to_leave
     }
 }
 
-/// The command is typed, and the line it is typed on written, as words of a tmux command, and tmux takes a
-/// `;` at the end of one for the end of the command and drops it. A command that ends in `;` was typed
-/// without it, and its line stored without it: with the one fixed and not the other, the row the command is
-/// on does not start as the stored line does, the watcher misses the line twice, takes it for gone and reads
-/// the frame the last agent left above it. Both are written as tmux reads them back whole.
+/// The agent's arguments are typed as words of a POSIX shell, each quoted when it has to be, so the agent
+/// gets them as they were given: a space does not split one in two, a `$` is not expanded and a `'`
+/// does not open a quote. A `;` does not end the command there either, and a word that ends in one is
+/// typed, and its line stored, whole: tmux takes a `;` at the end of a word of a tmux command for the
+/// end of the command and drops it, and with the line stored without it the row the command is on does
+/// not start as the stored line does, the watcher misses the line twice, takes it for gone and reads
+/// the frame the last agent left above it.
 #[test]
-fn a_command_that_ends_in_a_semicolon_is_typed_and_its_line_stored_whole() {
+fn the_agents_arguments_are_typed_quoted_and_its_line_stored_whole() {
     let tmp = tempfile::tempdir().unwrap();
-    let bin = common::named_agent(tmp.path(), "claude", None);
+    let argv = tmp.path().join("argv.txt");
+    let bin = common::named_agent(tmp.path(), "claude", Some(&argv));
     let server = Server::start_with(ServerOptions {
         path_prefix: Some(bin),
         ..ServerOptions::default()
@@ -707,21 +710,29 @@ fn a_command_that_ends_in_a_semicolon_is_typed_and_its_line_stored_whole() {
     );
 
     let (code, envelope) = server.taw(&[
-        "agent", "start", "rev", "--kind", "claude", "--pane", &pane, "--", "--x;",
+        "agent", "start", "rev", "--kind", "claude", "--pane", &pane, "--", "--x;", "a b", "$HOME",
+        "it's",
     ]);
 
     assert_eq!(code, 0, "{envelope}");
     let screen = server.capture(&pane);
+    let given = std::fs::read_to_string(&argv).unwrap_or_default();
     server.wake("taw-fake-claude-never");
+    let typed = r"claude '--x;' 'a b' '$HOME' 'it'\''s'";
     assert!(
         screen
             .lines()
-            .any(|row| row.trim_end().ends_with("$ claude --x;")),
-        "the command was not typed whole:\n{screen}"
+            .any(|row| row.trim_end().ends_with(&format!("$ {typed}"))),
+        "the command was not typed quoted:\n{screen}"
+    );
+    assert_eq!(
+        given, "--x;\na b\n$HOME\nit's\n",
+        "the agent did not get its arguments as they were given"
     );
     let line = server.pane_opt(&pane, "@agent_typed_line");
     assert!(
-        line.contains(" 11 claude --x; ") && line.ends_with("$ claude --x;"),
+        line.contains(&format!(" {} {typed} ", typed.len()))
+            && line.ends_with(&format!("$ {typed}")),
         "the line was not stored as the verb wrote it: {line:?}"
     );
 }
@@ -1681,6 +1692,69 @@ fn what_the_last_agent_reported_is_not_this_agent_saying_it_started() {
     ] {
         assert_eq!(server.pane_opt(&pane, option), "", "{option}");
     }
+}
+
+/// An agent that is there and exits at once, at an argument it does not take, as Antigravity CLI did
+/// at a prompt split into words: tmux names it in front of the pane for a moment, then the shell is
+/// back at its prompt. The verb said the agent had started, and the pane held an agent that was not
+/// there. It says the agent exited at once, and leaves the pane as it found it, with the hint and the
+/// pid it had put back. The stand-in is a copy of tmux called `claude` that holds the terminal for
+/// 0.45 s (a `run-shell` of a `sleep`), longer than the 250 ms between two looks of the verb's wait,
+/// so that the wait sees it.
+#[test]
+fn an_agent_that_exits_at_once_did_not_start_and_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    let copy = tmux_named(tmp.path(), "claude");
+    write_script(
+        &bin.join("claude"),
+        &format!(
+            "echo \"error: unknown option '$1'\" >&2\n\
+             exec '{}' -L \"$TAW_TMUX_SOCKET_NAME\" run-shell 'sleep 0.45'\n",
+            copy.display()
+        ),
+    );
+    let server = Server::start_with(ServerOptions {
+        path_prefix: Some(bin),
+        ..ServerOptions::default()
+    });
+    server.write_config(CONFIG);
+    let pane = server.pane();
+    assert!(
+        wait_for(|| server.capture(&pane).contains('$'), SETTLE),
+        "the shell never drew a prompt:\n{}",
+        server.capture(&pane)
+    );
+    server.set_pane_opt(&pane, "@agent_kind_hint", "codex");
+    server.set_pane_opt(&pane, "@agent_pid", "999999");
+
+    let (code, envelope) = server.taw(&[
+        "agent", "start", "rev", "--kind", "claude", "--pane", &pane, "--", "--bogus",
+    ]);
+
+    assert_eq!(code, 1, "{envelope}");
+    let (error_code, message) = error_of(&envelope);
+    assert_eq!(error_code, "agent_not_started", "{envelope}");
+    assert!(
+        message.contains("exited at once") && message.contains(&pane),
+        "the message must say the agent exited at once, and in which pane: {message}"
+    );
+    assert!(
+        server.capture(&pane).contains("unknown option '--bogus'"),
+        "the agent never ran:\n{}",
+        server.capture(&pane)
+    );
+    for option in [
+        "@agent_kind",
+        "@agent_name",
+        "@agent_state",
+        "@agent_typed_line",
+        "@agent_acquiring",
+    ] {
+        assert_eq!(server.pane_opt(&pane, option), "", "{option}");
+    }
+    assert_eq!(server.pane_opt(&pane, "@agent_kind_hint"), "codex");
+    assert_eq!(server.pane_opt(&pane, "@agent_pid"), "999999");
 }
 
 /// What the pane's last occupant left of its pid and its hint is what tells the watcher that the

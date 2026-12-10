@@ -1,0 +1,30 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.27
+     ▀▀▀▀▀▀       someone@example.com (Google AI Ultra)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (XHigh)
+   ▄▀▀    ▀▀▄     ~/Developer/github/tmux-agent-wizard/target/agy-probe/ws
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> Write a haiku about tmux, then list three files in this folder with a tool.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+-- INSERT --                                                            auto · Gemini 4 Neon · xhigh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

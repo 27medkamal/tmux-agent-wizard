@@ -996,3 +996,97 @@ fn claude_background_task_lists_read_working_in_each_shape() {
         idle
     );
 }
+
+// ---------------------------------------------------------------------------
+// Antigravity CLI 1.5.27 (`agy`): its manifest and taw's supplement.
+
+fn agy() -> taw::detect::LoadedManifest {
+    parse_manifest(
+        include_str!("../src/detect/manifests/agy.toml"),
+        ManifestSource::Bundled,
+    )
+    .unwrap()
+}
+
+fn agy_with_supplement() -> taw::detect::LoadedManifest {
+    let mut manifest = agy();
+    manifest
+        .append_supplement(include_str!("../src/detect/supplements/agy.toml"))
+        .unwrap();
+    manifest
+}
+
+fn agy_read(manifest: &taw::detect::LoadedManifest, fixture: &str) -> (AgentState, Option<String>) {
+    let s = screen(fixture);
+    let e = evaluate(
+        manifest,
+        &Snapshot {
+            content: &s,
+            osc_title: "",
+            osc_progress: "",
+        },
+    );
+    (e.state, e.matched_rule.map(|rule| rule.id))
+}
+
+/// agy's workspace trust question is a dialog at every width: blocked, so `agent start` comes back
+/// with it and `agent prompt` refuses to type into it.
+#[test]
+fn agy_trust_question_is_blocked_at_every_width() {
+    for fixture in [
+        "agy-1.5.27-trust.txt",
+        "agy-1.5.27-trust-60-columns.txt",
+        "agy-1.5.27-trust-40-columns.txt",
+    ] {
+        assert_eq!(
+            agy_read(&agy_with_supplement(), fixture),
+            (AgentState::Blocked, Some("taw_trust_prompt".to_string())),
+            "{fixture}"
+        );
+    }
+}
+
+/// agy at its prompt is idle by a rule of its own, a draft in the box too and in either vim mode,
+/// so that `agent start` can tell it from a start that has not drawn; a turn is still working.
+#[test]
+fn agy_prompt_box_is_idle_and_its_turn_working() {
+    for fixture in [
+        "agy-1.5.27-idle.txt",
+        "agy-1.5.27-idle-draft-vim-insert.txt",
+        "agy-1.5.27-idle-draft-vim-normal.txt",
+    ] {
+        assert_eq!(
+            agy_read(&agy_with_supplement(), fixture),
+            (AgentState::Idle, Some("taw_prompt_box_idle".to_string())),
+            "{fixture}"
+        );
+        // herdr's rules know no idle: the frame was the fallback's, as a half-drawn start is.
+        assert_eq!(agy_read(&agy(), fixture).1, None, "{fixture}");
+    }
+    let (state, rule) = agy_read(&agy_with_supplement(), "agy-1.5.27-working.txt");
+    assert_eq!(state, AgentState::Working, "{rule:?}");
+    assert_ne!(rule.as_deref(), Some("taw_prompt_box_idle"));
+}
+
+/// A reply that quotes the trust question's choices inside its own text, with agy's prompt box
+/// under it, is no dialog.
+#[test]
+fn agy_reply_quoting_the_trust_choices_is_not_blocked() {
+    let rule = "─".repeat(60);
+    let content = format!(
+        "> what does the trust dialog say?\n  It asks: Yes, I trust this folder / No, exit\n\n{rule}\n> \n{rule}\n? for shortcuts                 auto · Gemini 4 Neon · xhigh\n"
+    );
+    let e = evaluate(
+        &agy_with_supplement(),
+        &Snapshot {
+            content: &content,
+            osc_title: "",
+            osc_progress: "",
+        },
+    );
+    assert_eq!(e.state, AgentState::Idle);
+    assert_eq!(
+        e.matched_rule.map(|rule| rule.id).as_deref(),
+        Some("taw_prompt_box_idle")
+    );
+}

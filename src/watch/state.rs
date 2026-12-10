@@ -6609,7 +6609,8 @@ mod tests {
         // Which kinds have an idle rule that reads the screen, counted from the bundled manifests: a
         // refresh that moves a kind fails here and gets a look. The rest read idle only off their
         // title or progress (amp, hermes, codex's own rules), or have no idle rule at all. taw's
-        // supplement gives Codex a rule on its composer, which reads the screen.
+        // supplements give Codex a rule on its composer and agy one on its prompt box, which read
+        // the screen.
         let screen = [
             "claude", "cline", "devin", "grok", "kiro", "letta", "maki", "muse", "qwen",
         ];
@@ -6629,7 +6630,7 @@ mod tests {
             assert_eq!(fact(&vendored), screen.contains(&id), "{id}, its own rules");
             assert_eq!(
                 fact(&loaded),
-                screen.contains(&id) || id == "codex",
+                screen.contains(&id) || id == "codex" || id == "agy",
                 "{id}, with taw's supplement"
             );
         }

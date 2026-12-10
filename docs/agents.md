@@ -291,9 +291,9 @@ release-agent`.
 
 ## The detection supplements
 
-`src/detect/supplements/claude.toml` holds eight rules and `codex.toml` one. They are
-appended after herdr's own so that at equal priority upstream still wins, carry a
-`taw_` prefix and never touch the vendored manifests. Claude's eight:
+`src/detect/supplements/claude.toml` holds eight rules, `agy.toml` two and `codex.toml`
+one. They are appended after herdr's own so that at equal priority upstream still wins,
+carry a `taw_` prefix and never touch the vendored manifests. Claude's eight:
 
 | Rule | State | Matches |
 |---|---|---|
@@ -305,6 +305,13 @@ appended after herdr's own so that at equal priority upstream still wins, carry 
 | `taw_stop_hooks_working` | working | a turn running its Stop hooks after the reply: still working, not done |
 | `taw_subagent_running` | working | a sub-agent row under the prompt box that shows its time, and its tokens once it has counted any, because Claude's main agent goes quiet while its sub-agents keep working |
 | `taw_turn_spinner_above_prompt_box` | working | the spinner line just above the prompt box, with its time or the thinking or tool text a pane of 35 to 47 columns shows in its place, when sub-agent rows under the box or a long draft in it push it out of the bottom lines; only a spinner in the first column right above a real prompt box counts, so a reply that quotes one stays idle and a dialog in place of the box keeps its own rule |
+
+Antigravity CLI's two:
+
+| Rule | State | Matches |
+|---|---|---|
+| `taw_trust_prompt` | blocked | the workspace trust question, by its two choices (`Yes, I trust this folder`, `No, exit`) on rows of their own at the bottom of the screen: herdr's rule wants the question on one row, and in a narrow pane it wraps onto two |
+| `taw_prompt_box_idle` | idle | agy at its prompt: the box between two rules, with the footer under it (`? for shortcuts`, the mode alone, or vim's `-- INSERT --`); herdr's manifest has no idle rule, so a start that had drawn half its screen read the same as agy at rest |
 
 Codex's one, `taw_composer_idle`, reads a Codex at its composer as idle. The Codex
 manifest taw bundles (herdr's `2026.10.11.1`, from its master; v0.9.3's own reads a Codex

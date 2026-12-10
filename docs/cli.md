@@ -180,7 +180,13 @@ back to what they were; the budget running out is the error code `timeout`. So d
 back within half a second of the agent being there, told the same way: an agent that exits at once
 at an argument it does not take is named in front of the pane for a moment, and the verb looks for
 its shell coming back before it answers, takes off what it recorded for the agent, and says the
-agent exited at once. A shell whose prompt
+agent exited at once. Antigravity CLI (`--kind agy`) takes seconds to draw after its process starts,
+and a prompt typed before then is lost, or answers its question about trusting the folder: for it
+the verb waits on until agy has drawn its prompt (`idle`), a dialog (`blocked`, the trust question
+among them) or a turn (`working`), and answers that state, the watcher's when one runs on the pane
+(given the 3 seconds a new agent reads `unknown`, and 2 more), else the one read off the screen
+with agy's rules. That wait comes out of `--timeout` too, and ends in `timeout` when agy draws
+none of them. A shell whose prompt
 starts at the left edge of the screen is taken for one that is still working, and ends in
 `timeout`; a question the shell asks of its own after the command was typed (a `read`) cannot be
 told from its prompt, and is taken for it. A name that another pane's live agent already has

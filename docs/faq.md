@@ -33,7 +33,7 @@ and, through `taw app`, your other machines, and tells you when one needs you.
 ## How does it know an agent is blocked?
 
 A small watcher per pane reads what the pane shows and matches it against herdr's detection rules
-for 22 agents, plus nine rules of taw's own (eight for Claude Code, one for Codex). Hooks are
+for 22 agents, plus eleven rules of taw's own (eight for Claude Code, two for Antigravity CLI, one for Codex). Hooks are
 optional: `taw integration install <agent>` adds one that reports the agent's session id, and for
 some agents its own state. `taw agent explain <pane>` names the rule that produced a pane's state.
 [Agents](agents.md)

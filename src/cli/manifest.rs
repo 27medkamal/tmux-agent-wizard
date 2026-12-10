@@ -342,6 +342,12 @@ mod tests {
             .expect("codex in the list");
         assert_eq!(codex["supplement_rules"], 1);
 
+        let agy = manifests
+            .iter()
+            .find(|m| m["id"] == "agy")
+            .expect("agy in the list");
+        assert_eq!(agy["supplement_rules"], 2);
+
         let gemini = manifests
             .iter()
             .find(|m| m["id"] == "gemini")

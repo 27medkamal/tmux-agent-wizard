@@ -1,0 +1,68 @@
+# taw's own detection rules for Antigravity CLI (`agy`), appended by the loader after manifest
+# precedence. Not a manifest: no `id`/`version` header, only `[[rules]]`, see
+# `LoadedManifest::append_supplement` in src/detect/engine.rs. herdr's vendored manifest
+# (src/detect/manifests/agy.toml) is never edited to carry these.
+#
+# Evidence: Antigravity CLI 1.5.27, live pane reads in a scratch tmux server (120, 60 and 40
+# columns), December 2026.
+
+# `taw_trust_prompt`: the workspace trust question agy asks in a folder it has not been told to
+# trust, before it draws its prompt:
+#
+#   Accessing workspace:
+#
+#   /Users/alice/Developer/github/tmux-agent-wizard/target/agy-
+#   probe/ws
+#
+#   Do you trust the contents of this project?
+#
+#   Antigravity CLI requires permission to read, edit, and
+#   execute files here.
+#
+#   > Yes, I trust this folder
+#     No, exit
+#
+#     ↑/↓ Navigate · enter Confirm
+#                                 auto · Gemini 4 Neon · xhigh
+#
+# The manifest's `trust_prompt` wants the question, the choice and the hint in the last eight
+# non-empty rows, each on one row. In a narrow pane the path, the question and the paragraph under
+# it wrap onto more rows (a 42-column question is two rows at 40 columns, and no longer a substring
+# of any one), and the dialog read as no dialog: `taw agent start` came back, and `taw agent prompt`
+# typed its text into the choice. The choice is the one part that does not wrap, and agy draws its
+# two rows as rows of their own at the bottom of the screen, under nothing but the hint and the
+# status row, so this rule reads them there, whole: a conversation that quotes the dialog has its
+# words inside sentences and its own prompt box below them.
+[[rules]]
+id = "taw_trust_prompt"
+state = "blocked"
+priority = 285
+region = "bottom_non_empty_lines(6)"
+visible_blocker = true
+line_regex = [
+  '^\s*(?:[>›❯]\s*)?Yes, I trust this folder\s*$',
+  '^\s*(?:[>›❯]\s*)?No, exit\s*$',
+]
+
+# `taw_prompt_box_idle`: agy at its prompt, the box between two rules with the footer under it:
+#
+#   ────────────────────────────────────────────────────────
+#   > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+#   ────────────────────────────────────────────────────────
+#   ? for shortcuts                 auto · Gemini 4 Neon · xhigh
+#
+# The box may hold a draft over several rows, and the footer reads `? for shortcuts`, nothing but
+# the mode on the right (a draft in vim NORMAL mode), or `-- INSERT --` (vim INSERT mode). A
+# background task panel may sit under the footer. The manifest has no idle rule, so agy at rest
+# read idle only as the fallback for a frame no rule knows, the same reading as a start that has
+# drawn half its screen: `taw agent start` could not tell the one from the other.
+#
+# Low priority: a turn's `esc to cancel` footer and spinner (100, 110) and every dialog (270 and
+# up) win over it. It is no visible idle, so the end of a turn that shows it is held as any plain
+# idle is: the box is on screen through the whole of a turn too.
+[[rules]]
+id = "taw_prompt_box_idle"
+state = "idle"
+priority = 40
+region = "bottom_non_empty_lines(30)"
+regex = ['(?m)^─{3,}[ \t]*\n>[^\n]*\n(?:[ \t]*\n|[^─\n][^\n]*\n)*─{3,}[ \t]*(?:\n[ \t]*)*\n[^\n]*\S[^\n]*(?:(?:\n[ \t]*)*\n[^\n]*\S[^\n]*){0,10}(?:\n[ \t]*)*\z']

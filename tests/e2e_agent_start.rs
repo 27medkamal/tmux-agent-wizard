@@ -1757,6 +1757,87 @@ fn an_agent_that_exits_at_once_did_not_start_and_leaves_nothing_behind() {
     assert_eq!(server.pane_opt(&pane, "@agent_pid"), "999999");
 }
 
+/// A stand-in for Antigravity CLI, on a pane shell's `$PATH` as `agy` (the returned directory), that
+/// tmux names `agy` in front of the pane from the moment it starts, as it does the real one: the
+/// script puts the terminal in raw mode and leaves a reader behind, then becomes a copy of tmux called
+/// `agy` that waits on a channel nobody signals. The reader runs in the job's own group (a script has
+/// no job control), so it has the terminal: after `delay` (agy takes seconds to draw) it draws
+/// `screen`, asks for bracketed paste as agy's editor does, and writes every byte the pane is sent to
+/// `log`.
+fn agy_stand_in(dir: &Path, screen: &str, delay: &str, log: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    let copy_dir = dir.join("copy");
+    std::fs::create_dir_all(&copy_dir).unwrap();
+    let copy = tmux_named(&copy_dir, "agy");
+    let drawn = dir.join("screen.txt");
+    let rows: String = screen.lines().map(|row| format!("{row}\r\n")).collect();
+    std::fs::write(&drawn, rows).unwrap();
+    write_script(
+        &bin.join("agy"),
+        &format!(
+            "stty raw -echo\n\
+             (\n\
+             \x20 sleep {delay}\n\
+             \x20 cat '{}'\n\
+             \x20 printf '\\033[?2004h'\n\
+             \x20 exec cat > '{}'\n\
+             ) < /dev/tty > /dev/tty &\n\
+             exec '{}' -L \"$TAW_TMUX_SOCKET_NAME\" wait-for taw-fake-agy-never\n",
+            drawn.display(),
+            log.display(),
+            copy.display()
+        ),
+    );
+    bin
+}
+
+/// agy in a folder it has not been told to trust asks whether to trust it before it draws its prompt.
+/// `agent start` says it is `blocked` there, and `agent prompt` refuses to type into it, which would
+/// answer the question: agy at that question read `unknown` (herdr's rule wants the question on one
+/// row), so the verb said nothing of it, and the prompt went into the dialog.
+#[test]
+fn an_agy_at_its_trust_question_is_started_blocked_and_typed_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("sent.bin");
+    let bin = agy_stand_in(
+        tmp.path(),
+        include_str!("fixtures/screens/agy-1.5.27-trust-60-columns.txt").trim_end(),
+        "0.5",
+        &log,
+    );
+    let server = Server::start_with(ServerOptions {
+        path_prefix: Some(bin),
+        ..ServerOptions::default()
+    });
+    server.write_config(CONFIG);
+    let pane = server.pane();
+    assert!(
+        wait_for(|| server.capture(&pane).contains('$'), SETTLE),
+        "the shell never drew a prompt:\n{}",
+        server.capture(&pane)
+    );
+    attach_watcher(&server, &pane);
+
+    let (code, envelope) = server.taw(&["agent", "start", "rev", "--kind", "agy", "--pane", &pane]);
+
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(
+        envelope["result"]["agent"]["agent_status"],
+        "blocked",
+        "{envelope}\n{}",
+        server.capture(&pane)
+    );
+    assert_eq!(server.pane_opt(&pane, "@agent_rule"), "taw_trust_prompt");
+
+    let (code, envelope) = server.taw(&["agent", "prompt", &pane, "Read the notes"]);
+
+    let sent = std::fs::read(&log).unwrap_or_default();
+    server.wake("taw-fake-agy-never");
+    assert_eq!(code, 1, "{envelope}");
+    assert_eq!(error_of(&envelope).0, "agent_blocked", "{envelope}");
+    assert!(sent.is_empty(), "the dialog was sent {sent:?}");
+}
+
 /// What the pane's last occupant left of its pid and its hint is what tells the watcher that the
 /// agent is gone, so a start that fails puts both back with the hint, as it found them.
 #[test]

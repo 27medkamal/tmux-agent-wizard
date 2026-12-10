@@ -37,10 +37,12 @@ check "22 bundled manifests" "22" "$(taw manifest list | grep -o '"active_versio
 taw manifest show claude | grep -q '"id":"claude"' && ok "manifest show claude" || bad "manifest show claude"
 [ -n "$(taw skill | grep -i 'SKILL\|agent' | head -1)" ] && ok "skill prints markdown" || bad "skill prints markdown"
 [ "$(taw config default | head -1 | cut -c1-1)" = "#" ] && ok "config default is raw toml" || bad "config default is raw toml"
-# claude carries 8 taw-supplement rules on top of herdr's own and codex carries 1; every
+# claude carries 8 taw-supplement rules on top of herdr's own, agy 2 and codex 1; every
 # other bundled agent carries none (src/cli/manifest.rs's supplement_rules count).
 claude_entry=$(taw manifest list | grep -oE '"id":"claude"[^}]*}')
 check "manifest list: claude supplement_rules=8" "8" "$(jget "$claude_entry" supplement_rules)"
+agy_entry=$(taw manifest list | grep -oE '"id":"agy"[^}]*}')
+check "manifest list: agy supplement_rules=2" "2" "$(jget "$agy_entry" supplement_rules)"
 codex_entry=$(taw manifest list | grep -oE '"id":"codex"[^}]*}')
 check "manifest list: codex supplement_rules=1" "1" "$(jget "$codex_entry" supplement_rules)"
 taw manifest show claude | grep -q '"source":"taw"' && ok "manifest show claude: a rule sourced from taw" || bad "manifest show claude: a rule sourced from taw"

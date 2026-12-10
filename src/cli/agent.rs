@@ -1486,20 +1486,43 @@ fn start(
         std::time::Duration::from_millis(remaining_budget(timeout, spent)),
     );
 
-    let pane_info = common::pane_info(&ctx.tmux, &pane_id)?;
+    let mut pane_info = common::pane_info(&ctx.tmux, &pane_id)?;
+    if sandbox.is_some() {
+        return Ok(json!({ "agent": context::agent_json(&pane_info) }));
+    }
+    let ready = if waits_for_ready(&identified_kind) {
+        let budget = remaining_budget(timeout, began.elapsed());
+        let ready = await_ready(ctx, &pane_id, &identified_kind, &mut launching, budget).map_err(
+            |err| match err.downcast_ref::<CliError>() {
+                Some(cli) if cli.code == "timeout" => CliError::timeout(format!(
+                    "agent '{identified_kind}' started in pane '{pane}' but drew neither its \
+                     prompt nor a dialog within {budget}ms; read it with `taw agent read {name}`"
+                )),
+                _ => err,
+            },
+        )?;
+        pane_info = common::pane_info(&ctx.tmux, &pane_id)?;
+        ready
+    } else {
+        Ready::Unread
+    };
     // An agent that exits as soon as it starts (an argument it does not take, a flag its version does
     // not know) was named by the process in front for a moment, and its shell is back at its prompt
     // soon after: the verb says so, as it does for a shell that came back before the agent was seen,
-    // and takes off what it recorded for an agent that is not there.
-    if sandbox.is_none()
-        && exited_at_once(
+    // and takes off what it recorded for an agent that is not there. One that drew its prompt or a
+    // dialog was past that.
+    let back = match ready {
+        Ready::ShellBack => true,
+        Ready::State(_) => false,
+        Ready::Unread => exited_at_once(
             &ctx.tmux,
             &pane_id,
             &mut launching,
             seen,
             remaining_budget(timeout, began.elapsed()),
-        )
-    {
+        ),
+    };
+    if back {
         if let Err(err) = store::forget_agent_and(&ctx.tmux, &pane_id, &forgotten()) {
             log::debug!("taking off the record of an agent that exited at once: {err:#}");
         }
@@ -1507,6 +1530,13 @@ fn start(
         return Err(CliError::agent_not_started(launch::exited_at_once_message(
             kind, pane,
         )));
+    }
+    // The watcher writes the state once its start-up grace is over; a start that saw the agent
+    // ready on its screen first answers with what it saw, which is what the watcher will write.
+    if let Ready::State(ready) = ready
+        && matches!(pane_info.agent.state, None | Some(AgentState::Unknown))
+    {
+        pane_info.agent.state = Some(ready);
     }
     Ok(json!({ "agent": context::agent_json(&pane_info) }))
 }
@@ -1561,6 +1591,105 @@ fn exited_at_once(
         }
         std::thread::sleep(AGENT_PID_POLL);
     }
+}
+
+/// What the wait for an agent to be ready ([`await_ready`]) came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ready {
+    /// Not waited for: the kind does not wait ([`waits_for_ready`]).
+    Unread,
+    /// The agent drew something its rules know, in this state.
+    State(AgentState),
+    /// The pane's shell came back to its prompt with nothing running in it: the agent exited.
+    ShellBack,
+}
+
+/// Whether `agent start` of `kind` waits, once the agent's process is in front, for the agent to draw
+/// something it can be talked to through: its prompt (`idle`), a dialog (`blocked`, such as agy's
+/// workspace trust question), or a turn (`working`). Antigravity CLI takes seconds to draw after its
+/// process starts, and a prompt typed in that time, or at its trust question, is lost or answers it.
+fn waits_for_ready(kind: &str) -> bool {
+    kind == "agy"
+}
+
+/// How long after the screen shows the agent ready a start still waits for the watcher to write the
+/// state, when a watcher runs on the pane: its start-up grace and a read after it.
+const WATCHER_CATCH_UP: std::time::Duration =
+    std::time::Duration::from_millis(crate::watch::state::STARTUP_GRACE.as_millis() as u64 + 2_000);
+
+/// Waits up to `budget_ms` for the agent of `kind` in `pane_id` to be ready ([`waits_for_ready`]),
+/// and answers the state it is ready in. Ready is the pane's record saying a state that is not
+/// `unknown`, or, before the watcher has written one, its screen matching one of the kind's rules
+/// ([`screen_state`]): at once when no watcher runs on the pane, and after [`WATCHER_CATCH_UP`] when
+/// one does, which then has had the time to write it. The pane's shell back at its prompt, as
+/// `launching` tells it ([`launch::Launch::gone`]), is the agent gone ([`Ready::ShellBack`]),
+/// however the screen it left reads. `timeout` when none of these comes.
+fn await_ready(
+    ctx: &Ctx,
+    pane_id: &str,
+    kind: &str,
+    launching: &mut launch::Launch,
+    budget_ms: u64,
+) -> anyhow::Result<Ready> {
+    let mut screen_ready_since: Option<std::time::Instant> = None;
+    let what = format!("agent '{kind}' in pane '{pane_id}' to draw its prompt or a dialog");
+    common::poll_until(Some(budget_ms), &what, || {
+        let look = launch::look_at(&ctx.tmux, pane_id)?;
+        if launching.gone(std::time::Instant::now(), &look) {
+            return Ok(Some(Ready::ShellBack));
+        }
+        if look.shell_idle == Some(true) {
+            // Maybe on its way back to its prompt: what the agent left on the screen is no state of
+            // one that is there.
+            screen_ready_since = None;
+            return Ok(None);
+        }
+        if let Some(state) = look.agent.state.filter(|s| *s != AgentState::Unknown) {
+            return Ok(Some(Ready::State(state)));
+        }
+        let Some(state) = screen_state(ctx, pane_id, kind) else {
+            screen_ready_since = None;
+            return Ok(None);
+        };
+        let watched = look
+            .agent
+            .watch_pid
+            .is_some_and(crate::watch::process_alive);
+        let since = *screen_ready_since.get_or_insert_with(std::time::Instant::now);
+        Ok((!watched || since.elapsed() >= WATCHER_CATCH_UP).then_some(Ready::State(state)))
+    })
+}
+
+/// The state the screen of `pane_id` shows for an agent of `kind`, read as the watcher reads it (the
+/// rows below the line `agent start` typed the command on, the kind's manifest and taw's supplement),
+/// when one of the kind's rules matches it: `None` for a screen no rule knows (a start that has not
+/// drawn, or drawn half), and for one that cannot be read.
+fn screen_state(ctx: &Ctx, pane_id: &str, kind: &str) -> Option<AgentState> {
+    let (where_the_line_is, screen) =
+        common::display_and_capture(&ctx.tmux, pane_id, &typed_line_format()).ok()?;
+    let content = below_the_typed_line(&where_the_line_is, screen);
+    let title = ctx
+        .tmux
+        .display(pane_id, "#{pane_title}")
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    let manifest = ManifestStore::new(
+        ctx.paths.override_dir.clone(),
+        ctx.paths.remote_manifest_dir.clone(),
+    )
+    .with_supplements(ctx.cfg.detection.supplements)
+    .load(kind)
+    .ok()?;
+    let evaluation = detect::evaluate(
+        &manifest,
+        &Snapshot {
+            content: &content,
+            osc_title: &title,
+            osc_progress: "",
+        },
+    );
+    evaluation.matched_rule.as_ref()?;
+    Some(evaluation.state).filter(|s| *s != AgentState::Unknown)
 }
 
 /// A start through a sandbox profile (`agent start --sandbox`), and the profile the caller named, if

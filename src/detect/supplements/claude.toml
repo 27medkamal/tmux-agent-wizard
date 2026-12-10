@@ -117,6 +117,22 @@ region = "bottom_non_empty_lines(12)"
 visible_working = true
 line_regex = ['^\s*-- [A-Z]+ --\s+[⏸⏵].*esc to interrupt(?:\s|·|$)']
 
+# `taw_background_shell_working`: a Claude whose turn ended with background work still running is
+# still working: it takes the turn up again by itself when a shell ends or a monitor fires, with no
+# prompt from anyone. Claude says so twice, on the summary of the turn and in its footer:
+#
+#   ✻ Churned for 9s · done 2:24 pm · 2 shells, 1 monitor still running
+#   ...
+#   -- INSERT -- ⏵⏵ auto mode on · 2 shells, 1 monitor · ← 2 agents
+#
+# Claude Code 2.1.258 counted shells alone (`· 1 shell still running`, a footer ending in
+# `· 1 shell`). 2.1.340 lists every kind of background task it has (its task types are shell,
+# subagent, monitor, workflow and MCP task) in one list joined by `, `, and its footer can end in
+# `· ← N agents`, the key that lists the agents. Neither shape was read, so a turn that ended
+# waiting on a shell and a monitor read `done`, and `taw agent wait --state done` returned in the
+# middle of the work, then `working` again at the monitor's next event. The `← N agents` part
+# counts nothing by itself (it is there with no sub-agent running), so only a count of tasks before
+# it is read.
 [[rules]]
 id = "taw_background_shell_working"
 state = "working"
@@ -124,8 +140,8 @@ priority = 965
 region = "bottom_non_empty_lines(12)"
 visible_working = true
 any = [
-  { line_regex = ['· [1-9]\d* shells? still running\s*$'] },
-  { line_regex = ['^\s*(?:-- [A-Z]+ --\s+)?⏵⏵ .*· [1-9]\d* (?:shell|agent|task)s?\s*$'] },
+  { line_regex = ['· [1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)* still running\s*$'] },
+  { line_regex = ['^\s*(?:-- [A-Z]+ --\s+)?⏵⏵ .*· [1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)*(?:\s+·\s+←[^·\n]*)?\s*$'] },
 ]
 # The legacy blocker's own gates as well, as `taw_subagent_running` carries them below: a
 # plan approval, an edit approval without the Esc footer, the review page of a
@@ -150,6 +166,29 @@ priority = 965
 region = "last_non_empty_above_prompt_box"
 visible_working = true
 line_regex = ['^\s*\x{2733}\s+Waiting for [1-9]\d* background agents? to finish\s*$']
+
+# `taw_api_retry_working`: a turn waiting to send its request to the API again is still running,
+# and the spinner's line says so for as long as the wait lasts (minutes, on a network that is down):
+#
+#   ✻ Waiting for API response · will retry in 2m 40s · check your network
+#
+#   ────────────────────────────────────────
+#   ❯
+#   ────────────────────────────────────────
+#     -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents
+#
+# Claude Code 2.1.340 draws it with no ellipsis and no bracket, which no spinner rule reads, so the
+# frame read as the prompt box alone, `done`, in the middle of the turn, and `working` again once
+# the request went. Its other forms put `· next try in`, `· retrying, waiting up to` or
+# `· attempt N` after the same words. Only the line right above the prompt box counts, and only with
+# a spinner glyph in front: Claude starts no line of a reply with one.
+[[rules]]
+id = "taw_api_retry_working"
+state = "working"
+priority = 965
+region = "last_non_empty_above_prompt_box"
+visible_working = true
+line_regex = ['^\s*[*·✢✳✶✻✽●]\s+Waiting for API response(?:\s+·\s.*)?\s*$']
 
 [[rules]]
 id = "taw_stop_hooks_working"

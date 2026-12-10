@@ -200,7 +200,7 @@ Claude Code, Codex, Gemini CLI, OpenCode, Copilot CLI, Cursor, Amp, Cline, Droid
 Kimi, Kiro, Qwen, Pi, Hermes, Grok, Devin, Antigravity, Maki, Muse, Qoder and Letta, read
 with [herdr](https://herdr.dev)'s own detection engine and the same 22 manifests, ported with
 herdr's tests and updated from herdr.dev. "Done" means finished and you have not looked yet, so
-a row you already read never nags. On top sit seven rules of taw's own, six for Claude Code and
+a row you already read never nags. On top sit nine rules of taw's own, eight for Claude Code and
 one for Codex, so a Claude that is still working does not read as done. An agent started
 through npm or a wrapper script, or running inside Docker, Podman, nerdctl, Apple's `container`
 or `sbx`, is recognised too, with nothing set. herdr is its own terminal workspace, and a good

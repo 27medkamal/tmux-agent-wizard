@@ -470,6 +470,38 @@ fn claude_prompt_box_with_every_sub_agent_idle_is_idle_with_supplement() {
     assert!(e.visible_idle);
 }
 
+/// The same screens with a background shell counted in the footer before the agents key
+/// (`· 1 shell · ← for agents`, as Claude draws it while one runs) read working whatever the
+/// sub-agents do: Claude takes the turn up again when the shell ends. The key after the count hid
+/// it from the footer rule, which read a count only at the end of the footer.
+#[test]
+fn claude_sub_agent_screens_with_a_running_shell_in_the_footer_are_working() {
+    for fixture in [
+        "claude-subagents-idle.txt",
+        "claude-subagents-running.txt",
+        "claude-subagents-starting.txt",
+    ] {
+        let s = screen(fixture);
+        let footer = "⏵⏵ auto mode on · ← for agents";
+        assert!(s.contains(footer), "{fixture}");
+        let content = s.replace(footer, "⏵⏵ auto mode on · 1 shell · ← for agents");
+        let e = evaluate(
+            &claude_with_supplement(),
+            &Snapshot {
+                content: &content,
+                osc_title: FAKE_IDLE_OSC_TITLE,
+                osc_progress: "",
+            },
+        );
+        assert_eq!(e.state, AgentState::Working, "{fixture}");
+        assert_eq!(
+            claude_rule_id(&e),
+            Some("taw_background_shell_working"),
+            "{fixture}"
+        );
+    }
+}
+
 #[test]
 fn claude_dialog_under_a_running_sub_agent_list_still_reads_blocked() {
     // A dialog that does not take the prompt away is drawn under the box and its list, as
@@ -762,4 +794,205 @@ fn claude_2_1_316_finished_turn_with_many_rows_under_the_box_is_idle() {
     assert_eq!(e.state, AgentState::Idle);
     assert_eq!(claude_rule_id(&e), Some("live_prompt_box"));
     assert!(e.visible_idle);
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code 2.1.340: a turn that ends with background work still running.
+
+/// A turn that ends with shells and a monitor still running is working: Claude takes it up again
+/// when one of them reports, by itself. 2.1.340 lists every kind of task it has in one list
+/// (`2 shells, 1 monitor`), and its footer ends in the agents key; neither was read, and the pane
+/// went `done` in the middle of the work.
+#[test]
+fn claude_2_1_340_turn_with_shells_and_a_monitor_running_is_working() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.340-background-shells-and-monitor.txt",
+    );
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(claude_rule_id(&e), Some("taw_background_shell_working"));
+    assert!(e.visible_working);
+    // herdr's rules alone read the prompt box at rest.
+    let upstream = evaluate_screen(
+        &claude(),
+        "claude-2.1.340-background-shells-and-monitor.txt",
+    );
+    assert_eq!(upstream.state, AgentState::Idle);
+}
+
+/// Once the summary has scrolled away, the footer alone says a shell is still running.
+#[test]
+fn claude_2_1_340_footer_counting_a_shell_before_the_agents_key_is_working() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.340-background-shell-footer.txt",
+    );
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(claude_rule_id(&e), Some("taw_background_shell_working"));
+}
+
+/// The agents key (`← 2 agents`) is drawn with no sub-agent running, so a finished turn whose
+/// footer has it and no count of tasks is done, read from its prompt box.
+#[test]
+fn claude_2_1_340_finished_turn_with_the_agents_key_alone_is_idle() {
+    let e = evaluate_screen(
+        &claude_with_supplement(),
+        "claude-2.1.340-finished-agents-key.txt",
+    );
+    assert_eq!(e.state, AgentState::Idle, "{:?}", claude_rule_id(&e));
+    assert_eq!(claude_rule_id(&e), Some("live_prompt_box"));
+}
+
+/// A turn waiting to send its request to the API again is working, in each form Claude draws the
+/// wait in, for as long as it lasts: it read as the prompt box alone, `done`, in the middle of the
+/// turn. The same words anywhere but the spinner's line, and a finished turn's summary, are no wait.
+#[test]
+fn claude_2_1_340_turn_waiting_to_retry_the_api_is_working() {
+    let e = evaluate_screen(&claude_with_supplement(), "claude-2.1.340-api-retry.txt");
+    assert_eq!(e.state, AgentState::Working, "{:?}", claude_rule_id(&e));
+    assert_eq!(claude_rule_id(&e), Some("taw_api_retry_working"));
+
+    let screen = screen("claude-2.1.340-api-retry.txt");
+    let line = "✻ Waiting for API response · will retry in 2m 40s · check your network";
+    assert!(screen.contains(line));
+    for (shape, working) in [
+        (
+            "✻ Waiting for API response · will retry in 9s · check your network",
+            true,
+        ),
+        ("✢ Waiting for API response · next try in 1m 5s", true),
+        (
+            "· Waiting for API response · retrying, waiting up to 30s",
+            true,
+        ),
+        (
+            "✳ Waiting for API response · retrying once, waiting up to 2m",
+            true,
+        ),
+        ("✽ Waiting for API response · attempt 3", true),
+        ("✶ Waiting for API response", true),
+        (
+            "⏺ Claude said: Waiting for API response · will retry in 9s",
+            false,
+        ),
+        ("  Waiting for API response · will retry in 9s", false),
+        ("✻ Worked for 38s · done 2:41 pm", false),
+    ] {
+        let e = evaluate(
+            &claude_with_supplement(),
+            &Snapshot {
+                content: &screen.replace(line, shape),
+                osc_title: FAKE_IDLE_OSC_TITLE,
+                osc_progress: "",
+            },
+        );
+        assert_eq!(
+            e.state == AgentState::Working,
+            working,
+            "{shape:?}: {:?} {:?}",
+            e.state,
+            claude_rule_id(&e)
+        );
+    }
+}
+
+/// The spinner lines read off panes whose `taw agent wait --state done` had returned in the middle
+/// of the turn (Claude Code 2.1.332): each, above the 2.1.340 prompt box and its footer with the
+/// agents key, is a turn still running, in both footers a turn can have.
+#[test]
+fn claude_2_1_332_spinner_lines_from_the_early_done_reports_are_working() {
+    let rule = "─".repeat(120);
+    for spinner in [
+        "· Nesting… (2m 57s)",
+        "✳ Nesting… (10m 18s)",
+        "✻ Nesting… (running PostToolUse hooks…)",
+        "✽ Whatchamacalliting… (5m 18s)",
+        "✢ Polishing… (3m 2s · ↓ 18.2k tokens · thought for 1s)",
+    ] {
+        for footer in [
+            "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents",
+            "-- INSERT -- ⏵⏵ auto mode on · 1 shell · ← 2 agents",
+        ] {
+            let content = format!(
+                "⏺ Bash(cargo test --lib policy)\n  ⎿  Running…\n\n{spinner}\n\n{rule}\n❯ \n{rule}\n  ctx 179K · Opus 5.5 · effort max\n  {footer}\n"
+            );
+            let e = evaluate(
+                &claude_with_supplement(),
+                &Snapshot {
+                    content: &content,
+                    osc_title: FAKE_IDLE_OSC_TITLE,
+                    osc_progress: "",
+                },
+            );
+            assert_eq!(
+                e.state,
+                AgentState::Working,
+                "{spinner} / {footer}: {:?}",
+                claude_rule_id(&e)
+            );
+        }
+    }
+}
+
+/// Every shape of the list of background tasks Claude draws, on the summary line and in the footer,
+/// and what is no such list.
+#[test]
+fn claude_background_task_lists_read_working_in_each_shape() {
+    let rule = "─".repeat(60);
+    let screen = |summary: &str, footer: &str| {
+        format!("⏺ Started.\n\n{summary}\n\n{rule}\n❯ \n{rule}\n  {footer}\n")
+    };
+    let read = |summary: &str, footer: &str| {
+        let content = screen(summary, footer);
+        let e = evaluate(
+            &claude_with_supplement(),
+            &Snapshot {
+                content: &content,
+                osc_title: FAKE_IDLE_OSC_TITLE,
+                osc_progress: "",
+            },
+        );
+        (e.state, claude_rule_id(&e).map(str::to_string))
+    };
+    let working = (
+        AgentState::Working,
+        Some("taw_background_shell_working".to_string()),
+    );
+    for summary in [
+        "✻ Cogitated for 18s · done 5:55 pm · 1 shell still running",
+        "✻ Churned for 9s · done 2:24 pm · 2 shells, 1 monitor still running",
+        "✻ Worked for 1m 2s · 1 monitor still running",
+        "✻ Baked for 3s · 1 shell, 2 monitors, 1 workflow still running",
+        "✻ Baked for 3s · 1 shell and 1 agent still running",
+    ] {
+        assert_eq!(
+            read(summary, "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents"),
+            working,
+            "{summary}"
+        );
+    }
+    for footer in [
+        "-- INSERT -- ⏵⏵ auto mode on · 1 shell",
+        "⏵⏵ auto mode on · 2 shells, 1 monitor · ← 2 agents",
+        "⏵⏵ accept edits on · 1 monitor · ← for agents",
+        "-- NORMAL -- ⏵⏵ auto mode on · 3 tasks",
+    ] {
+        assert_eq!(read("✻ Worked for 38s", footer), working, "{footer}");
+    }
+    // No count of tasks: the agents key, the mode's hint, or a reply that says "still running".
+    let idle = (AgentState::Idle, Some("live_prompt_box".to_string()));
+    for footer in [
+        "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents",
+        "⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+        "⏵⏵ auto mode on · ← 1 shell",
+    ] {
+        assert_eq!(read("✻ Worked for 38s", footer), idle, "{footer}");
+    }
+    assert_eq!(
+        read(
+            "⏺ The server is still running · 2 people still running it",
+            "⏵⏵ auto mode on"
+        ),
+        idle
+    );
 }

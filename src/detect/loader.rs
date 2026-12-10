@@ -544,7 +544,7 @@ contains = ["local-ready"]
         .iter()
         .filter(|rule| rule.source == crate::detect::RuleSource::Taw)
         .count();
-        assert_eq!(taw_rule_count, 7);
+        assert_eq!(taw_rule_count, 8);
 
         let summary = fixture
             .store
@@ -552,7 +552,7 @@ contains = ["local-ready"]
             .into_iter()
             .find(|summary| summary.id == "claude")
             .unwrap();
-        assert_eq!(summary.supplement_rules, 7);
+        assert_eq!(summary.supplement_rules, 8);
     }
 
     #[test]

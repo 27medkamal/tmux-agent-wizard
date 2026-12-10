@@ -291,16 +291,17 @@ release-agent`.
 
 ## The detection supplements
 
-`src/detect/supplements/claude.toml` holds seven rules and `codex.toml` one. They are
+`src/detect/supplements/claude.toml` holds eight rules and `codex.toml` one. They are
 appended after herdr's own so that at equal priority upstream still wins, carry a
-`taw_` prefix and never touch the vendored manifests. Claude's seven:
+`taw_` prefix and never touch the vendored manifests. Claude's eight:
 
 | Rule | State | Matches |
 |---|---|---|
 | `taw_live_turn_working_dot` | working | the spinner line when Claude is showing `●` rather than one of the seven glyphs herdr's rule knows |
 | `taw_live_turn_working_vim_footer` | working | herdr's footer rule, tolerant of vim mode's `-- INSERT --` prefix |
-| `taw_background_shell_working` | working | `· N shells still running` on the completion line, or a footer counting shells, agents or tasks |
+| `taw_background_shell_working` | working | a completion line that ends with what is still running (`· 1 shell still running`, `· 2 shells, 1 monitor still running`), or a footer that counts shells, monitors, agents or tasks, before the `← N agents` key or without it |
 | `taw_background_agents_working_asterisk` | working | `✳ Waiting for N background agents to finish`: herdr's own wait rule, in the one spinner frame it misses |
+| `taw_api_retry_working` | working | `✻ Waiting for API response · will retry in 2m 40s` (or `· next try in`, `· retrying`, `· attempt N`) right above the prompt box: a turn waiting to send its request again, which read as the prompt box alone, `done`, for as long as the wait lasted |
 | `taw_stop_hooks_working` | working | a turn running its Stop hooks after the reply: still working, not done |
 | `taw_subagent_running` | working | a sub-agent row under the prompt box that shows its time, and its tokens once it has counted any, because Claude's main agent goes quiet while its sub-agents keep working |
 | `taw_turn_spinner_above_prompt_box` | working | the spinner line just above the prompt box, with its time or the thinking or tool text a pane of 35 to 47 columns shows in its place, when sub-agent rows under the box or a long draft in it push it out of the bottom lines; only a spinner in the first column right above a real prompt box counts, so a reply that quotes one stays idle and a dialog in place of the box keeps its own rule |
@@ -315,10 +316,15 @@ when the title that agent left is dropped. A Codex that only its launch hint
 names has nothing else to read there.
 
 **The dev-server caveat.** `taw_background_shell_working` is doing exactly what it
-says: while Claude is holding a background shell open, the pane is `working`. Start a
+says: while Claude is holding a background shell or a monitor open, the pane is `working`. Start a
 dev server that way and it stays `working` until you stop the server, so that pane
 never goes `done` and never notifies. That is the correct reading of the screen, but
-it is worth knowing before you conclude the agent is stuck.
+it is worth knowing before you conclude the agent is stuck. Claude Code 2.1.340 and later
+ends such a turn with its summary (`✻ Churned for 9s · done 2:24 pm · 2 shells, 1 monitor
+still running`), and the footer keeps counting them (`⏵⏵ auto mode on · 2 shells, 1 monitor
+· ← 2 agents`): the pane stays `working` through both, so `taw agent wait --state done`
+waits for the last of them. The `← N agents` key alone, which Claude shows whether or not
+an agent runs, is no work.
 
 **The sub-agent list.** `taw_subagent_running` reads the list Claude draws under its
 prompt box, so a pane whose main agent is idle stays `working` until the last sub-agent
@@ -326,5 +332,5 @@ has stopped. Claude keeps a finished sub-agent's row on that list for about 30 s
 completed one that has a name shows idle at once), and for as long as you have its
 transcript open, so `done` can come late.
 
-`[detection] supplements = false` turns all seven rules off and restores herdr's
+`[detection] supplements = false` turns all of these rules off and restores herdr's
 verbatim behaviour.

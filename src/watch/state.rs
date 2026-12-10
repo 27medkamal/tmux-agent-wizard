@@ -3220,6 +3220,65 @@ mod tests {
         (working, then)
     }
 
+    /// A Claude Code 2.1.340 turn that ends with shells and a monitor still running is no turn's end:
+    /// Claude takes it up again when one of them reports. Read after a working read, the summary
+    /// (`✻ Churned for 9s · done 2:24 pm · 2 shells, 1 monitor still running`) and the footer that
+    /// counts them before the agents key keep the pane working for as many reads as it shows them,
+    /// with no hold and no `done`, which `taw agent wait --state done` returned at in the middle
+    /// of the work. Once the footer counts nothing and a finished turn's summary is the last thing
+    /// above the box, the turn has ended.
+    #[test]
+    fn a_claude_turn_that_ended_with_background_work_running_stays_working() {
+        const RUNNING: &str = include_str!(
+            "../../tests/fixtures/screens/claude-2.1.340-background-shells-and-monitor.txt"
+        );
+        const FOOTER_ONLY: &str =
+            include_str!("../../tests/fixtures/screens/claude-2.1.340-background-shell-footer.txt");
+        const FINISHED: &str =
+            include_str!("../../tests/fixtures/screens/claude-2.1.340-finished-agents-key.txt");
+        let base = Instant::now();
+        let mut arb = Arbiter::settled("claude");
+        let (working, running) = prompt_box_after_work(RUNNING);
+        assert_eq!(decide_at(&working, base, 0, &mut arb), Decision::Keep);
+        let mut footer_only = running.clone();
+        footer_only.screen = FOOTER_ONLY.to_string();
+        for (ms, read) in [
+            (100, &running),
+            (200, &running),
+            (300, &running),
+            (400, &running),
+            (2_000, &running),
+            (5_000, &footer_only),
+            (9_000, &footer_only),
+        ] {
+            match decide_at(read, base, ms, &mut arb) {
+                Decision::Keep => {}
+                Decision::RuleChanged { rule } => {
+                    assert_eq!(rule.as_deref(), Some("taw_background_shell_working"));
+                }
+                other => panic!("at {ms} ms the turn is still working, got {other:?}"),
+            }
+            assert!(!arb.hold_active(), "at {ms} ms");
+        }
+        let mut finished = running.clone();
+        finished.screen = FINISHED.to_string();
+        finished.prev = prev_with_rule(
+            Some("claude"),
+            Some(AgentState::Working),
+            Some("taw_background_shell_working"),
+        );
+        match decide_at(&finished, base, 10_000, &mut arb) {
+            Decision::Transition { from, to, rule, .. } => {
+                assert_eq!(from, Some(AgentState::Working));
+                assert_eq!(to, AgentState::Done);
+                assert_eq!(rule.as_deref(), Some("live_prompt_box"));
+            }
+            other => panic!(
+                "a finished turn's summary over a footer that counts nothing is its end, got {other:?}"
+            ),
+        }
+    }
+
     /// `IDLE` with the summary of a finished turn above its prompt box.
     fn idle_with_summary() -> String {
         IDLE.replacen('\n', "\n\n\u{273B} Worked for 38s\n\n", 1)

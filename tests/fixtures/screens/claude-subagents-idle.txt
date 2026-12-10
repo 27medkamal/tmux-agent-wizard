@@ -3,7 +3,7 @@
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯ 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  -- INSERT -- ⏵⏵ auto mode on · 1 shell · ← for agents
+  -- INSERT -- ⏵⏵ auto mode on · ← for agents
 
   ⏺ main
   ◯ reviewer   Review the parser change and report anything that loo...                       idle

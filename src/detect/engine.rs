@@ -2950,8 +2950,11 @@ regex = ['\S']
         assert_eq!(rule.region, "after_last_horizontal_rule", "{context}");
     }
 
-    /// The footer of a Claude in vim mode with a background shell and an agent list to open.
-    const AGENTS_FOOTER: &str = "-- INSERT -- ⏵⏵ auto mode on · 1 shell · ← for agents";
+    /// The footer of a Claude in vim mode with an agent list to open. A count of background tasks
+    /// before the key (`· 1 shell · ← for agents`) reads working by itself
+    /// (`taw_background_shell_working`), whatever the agent list says, so the list's own tests
+    /// have none.
+    const AGENTS_FOOTER: &str = "-- INSERT -- ⏵⏵ auto mode on · ← for agents";
 
     /// The dialogs that Claude draws with no "Esc to cancel" footer, which the permission
     /// rules read by, and that only the legacy blocker (300) reads: a plan approval, an
@@ -3228,15 +3231,30 @@ regex = ['\S']
 
     #[test]
     fn claude_background_shell_in_the_footer_is_not_a_sub_agent() {
-        // herdr reads a background shell at an idle prompt as idle, and the rule for
-        // agents has no agent to find: the footer's `1 shell` and its `for agents` hint
-        // are not a row.
-        for footer in [AGENTS_FOOTER, "⏵⏵ auto mode on · 1 shell · ← for agents"] {
+        // The rule for agents has no agent to find: the footer's `1 shell` and its `for
+        // agents` hint are not a row. The shell is still running, and Claude takes its turn up
+        // again when it ends, so taw's background rule reads it working, as Claude Code 2.1.258
+        // read with the count at the end of the footer; herdr's rules alone read it idle.
+        for footer in [
+            "-- INSERT -- ⏵⏵ auto mode on · 1 shell · ← for agents",
+            "⏵⏵ auto mode on · 1 shell · ← for agents",
+        ] {
             let result = claude_read(&claude_agent_list(footer, &[]));
-            assert_eq!(result.state, AgentState::Idle, "{footer}");
-            assert_eq!(matched(&result), Some("live_prompt_box"), "{footer}");
+            assert_eq!(result.state, AgentState::Working, "{footer}");
+            assert_eq!(
+                matched(&result),
+                Some("taw_background_shell_working"),
+                "{footer}"
+            );
             assert!(!subagent_rule_matched(&result), "{footer}");
+            let upstream = osc_explain("claude", &claude_agent_list(footer, &[]), "", "");
+            assert_eq!(upstream.state, AgentState::Idle, "{footer}");
         }
+        // The key alone counts nothing.
+        let result = claude_read(&claude_agent_list(AGENTS_FOOTER, &[]));
+        assert_eq!(result.state, AgentState::Idle);
+        assert_eq!(matched(&result), Some("live_prompt_box"));
+        assert!(!subagent_rule_matched(&result));
     }
 
     #[test]

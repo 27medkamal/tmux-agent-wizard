@@ -1867,6 +1867,9 @@ fn opencode_status_before_install_during_and_after_uninstall() {
 // cross-cutting
 // =====================================================================================
 
+/// Every agent's status with none installed: each folder an integration looks in is a temporary one,
+/// the home most of them default to included, so that an integration installed on the machine the
+/// test runs on (an agy hook in `~/.gemini/config/hooks`, say) is not taken for one.
 #[test]
 fn status_all_covers_every_known_agent_when_none_are_installed() {
     let _g = lock();
@@ -1874,10 +1877,27 @@ fn status_all_covers_every_known_agent_when_none_are_installed() {
     let codex_home = tempfile::tempdir().unwrap();
     let copilot_home = tempfile::tempdir().unwrap();
     let xdg_home = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     let _e1 = EnvGuard::set("CLAUDE_CONFIG_DIR", claude_home.path());
     let _e2 = EnvGuard::set("CODEX_HOME", codex_home.path());
     let _e3 = EnvGuard::set("COPILOT_HOME", copilot_home.path());
     let _e4 = EnvGuard::set("XDG_CONFIG_HOME", xdg_home.path());
+    let _e5 = EnvGuard::set("HOME", home.path());
+    let _overrides: Vec<EnvGuard> = [
+        "ANTIGRAVITY_CLI_CONFIG_DIR",
+        "CURSOR_CONFIG_DIR",
+        "GROK_HOME",
+        "HERMES_HOME",
+        "KIMI_CODE_HOME",
+        "PI_CODING_AGENT_DIR",
+        "PI_CONFIG_DIR",
+        "QODER_CONFIG_DIR",
+        "QWEN_HOME",
+        "XDG_STATE_HOME",
+    ]
+    .into_iter()
+    .map(|name| EnvGuard::set(name, &home.path().join(name)))
+    .collect();
 
     let statuses = status_all();
     assert_eq!(statuses.len(), AGENTS.len());

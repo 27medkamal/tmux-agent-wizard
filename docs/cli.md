@@ -232,6 +232,14 @@ code for it. `--force` types anyway, and presses Enter, as the verb does for eve
 one taw last recorded for the pane, read in the look that every refusal before typing makes, so the
 guard asks tmux for nothing more. `agent send-keys` is not guarded. On a machine whose taw is older than this one, `agent prompt --force` is refused as an unknown argument (on stderr, status 2), and `agent prompt` without it types at a blocked agent as it always did, since only the far taw makes the check.
 
+`taw agent prompt` hands Antigravity CLI its prompt as one bracketed paste, not typed key by key:
+with its vim editor mode on, agy's prompt box starts in NORMAL mode, where typed letters are
+commands (`Read` lost its `R`, `e` and `a`), and in INSERT mode its Enter adds a line rather than
+submitting. Once the box shows the text (or a second has passed), a vim mode the footer names
+(`-- INSERT --`) is left with Escape, and Enter submits from NORMAL mode; a prompt still in the box
+1.5 s later has its Enter sent once more. Escape is sent only when the footer names a vim mode: at a
+turn it is agy's cancel. Every other agent is typed its text and an Enter, as herdr does.
+
 `taw watch status` lists every pane with whether it is piped and whether its watcher is
 alive, and marks each live watcher whose `taw` is not the one installed (`binary`, with
 `binary_note` for an old one, the count of those `--restart` would start in `old` and the

@@ -1791,6 +1791,78 @@ fn agy_stand_in(dir: &Path, screen: &str, delay: &str, log: &Path) -> PathBuf {
     bin
 }
 
+/// agy at its prompt in vim mode, the editor in INSERT mode, as Antigravity CLI 1.5.27 draws it (its
+/// rules cut to fit the test's pane).
+const AGY_AT_ITS_PROMPT_IN_INSERT_MODE: &str = "      ▄▀▀▄        Antigravity CLI 1.5.27
+     ▀▀▀▀▀▀       someone@example.com (Google AI Ultra)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (XHigh)
+
+RULE
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+RULE
+-- INSERT --                                auto · Gemini 4 Neon · xhigh
+";
+
+/// `agent start --kind agy` returns once agy has drawn its prompt, and says it is `idle`: its process
+/// is in front of the pane from the start, and the verb returned then, with the agent `unknown`, so
+/// that a prompt typed straight after it went to an agy that had drawn nothing. And `agent prompt`
+/// hands agy its prompt whole and submits it from vim's INSERT mode: the text as one bracketed paste,
+/// which agy's editor takes as text in either mode (typed, its first letters were vim commands), then
+/// Escape, to NORMAL mode, whose Enter submits (INSERT mode's adds a line).
+#[test]
+fn an_agy_start_waits_for_its_prompt_and_a_prompt_is_pasted_and_submitted_from_normal_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("sent.bin");
+    let screen = AGY_AT_ITS_PROMPT_IN_INSERT_MODE.replace(
+        "RULE",
+        "────────────────────────────────────────────────────────────",
+    );
+    let bin = agy_stand_in(tmp.path(), &screen, "1.5", &log);
+    let server = Server::start_with(ServerOptions {
+        path_prefix: Some(bin),
+        ..ServerOptions::default()
+    });
+    server.write_config(CONFIG);
+    let pane = server.pane();
+    assert!(
+        wait_for(|| server.capture(&pane).contains('$'), SETTLE),
+        "the shell never drew a prompt:\n{}",
+        server.capture(&pane)
+    );
+
+    let began = Instant::now();
+    let (code, envelope) = server.taw(&["agent", "start", "rev", "--kind", "agy", "--pane", &pane]);
+    let took = began.elapsed();
+
+    assert_eq!(code, 0, "{envelope}");
+    assert_eq!(
+        server.display(&pane, "#{pane_current_command}"),
+        "agy",
+        "the stand-in must read to tmux as agy from its start, or this proves nothing"
+    );
+    assert_eq!(
+        envelope["result"]["agent"]["agent_status"], "idle",
+        "the verb did not wait for agy's prompt: {envelope}"
+    );
+    assert!(
+        took >= Duration::from_millis(1500),
+        "agy draws its prompt 1.5 s after it starts, and the verb returned after {took:?}"
+    );
+
+    let (code, envelope) = server.taw(&["agent", "prompt", &pane, "Read the notes, then run them"]);
+
+    assert_eq!(code, 0, "{envelope}");
+    let wanted = "\x1b[200~Read the notes, then run them\x1b[201~\x1b\r";
+    let sent = || String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
+    let arrived = wait_for(|| sent() == wanted, SETTLE);
+    server.wake("taw-fake-agy-never");
+    assert!(
+        arrived,
+        "agy was not sent its prompt as one paste and Escape and Enter after it: {:?}",
+        sent()
+    );
+}
+
 /// agy in a folder it has not been told to trust asks whether to trust it before it draws its prompt.
 /// `agent start` says it is `blocked` there, and `agent prompt` refuses to type into it, which would
 /// answer the question: agy at that question read `unknown` (herdr's rule wants the question on one

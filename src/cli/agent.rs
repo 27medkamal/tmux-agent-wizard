@@ -724,18 +724,39 @@ fn prompt(
     let mut waiting = Waiting::new(target, pane, &first);
     // Sent only while the command in front of the pane is still the one the check saw, and the pane
     // takes input: an agent that exits in between leaves its shell, and the text would land at its
-    // prompt; a pane put in copy mode in between gives it to the mode.
-    let sent =
-        match common::send_text_if_in_front(&ctx.tmux, &waiting.pane_id, text, &first.command)? {
-            common::Sent::Typed => {
-                match common::send_enter_if_in_front(&ctx.tmux, &waiting.pane_id, &first.command)? {
-                    // The text went, and its Enter did not.
-                    common::Sent::NoInput { why, .. } => common::Sent::NoInput { why, typed: true },
-                    sent => sent,
+    // prompt; a pane put in copy mode in between gives it to the mode. An agent whose editor would
+    // read typed keys as commands (agy's vim mode) has the text pasted and its submit checked on the
+    // screen instead (`prompt_delivery`).
+    let kind = first.record.kind.as_deref().unwrap_or_default();
+    let sent = match super::prompt_delivery::delivery_of(kind) {
+        super::prompt_delivery::Delivery::Pasted => super::prompt_delivery::paste_and_submit(
+            &mut super::prompt_delivery::LivePane {
+                t: &ctx.tmux,
+                pane: &waiting.pane_id,
+                seen: &first.command,
+            },
+            text,
+        )?,
+        super::prompt_delivery::Delivery::Typed => {
+            match common::send_text_if_in_front(&ctx.tmux, &waiting.pane_id, text, &first.command)?
+            {
+                common::Sent::Typed => {
+                    match common::send_enter_if_in_front(
+                        &ctx.tmux,
+                        &waiting.pane_id,
+                        &first.command,
+                    )? {
+                        // The text went, and its Enter did not.
+                        common::Sent::NoInput { why, .. } => {
+                            common::Sent::NoInput { why, typed: true }
+                        }
+                        sent => sent,
+                    }
                 }
+                sent => sent,
             }
-            sent => sent,
-        };
+        }
+    };
     match sent {
         common::Sent::Typed => {}
         common::Sent::HeldBack { .. } => {

@@ -32,6 +32,7 @@ pub mod notification;
 pub mod open;
 pub mod pane;
 pub mod plugin;
+pub(crate) mod prompt_delivery;
 pub mod sandbox;
 pub mod server;
 pub mod session;

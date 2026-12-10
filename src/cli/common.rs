@@ -603,9 +603,69 @@ pub fn send_text_if_in_front(t: &Tmux, pane: &str, text: &str, seen: &str) -> an
 /// [`send_enter`] while the command in front of `pane` is still `seen` and the pane takes input
 /// ([`guarded`]).
 pub fn send_enter_if_in_front(t: &Tmux, pane: &str, seen: &str) -> anyhow::Result<Sent> {
-    let then = format!("send-keys -t {} Enter", crate::tmux::command_word(pane));
+    send_key_if_in_front(t, pane, seen, "Enter")
+}
+
+/// The tmux key `key` sent to `pane` while the command in front of it is still `seen` and the pane
+/// takes input ([`guarded`]). `key` is one of taw's own key names (`Enter`, `Escape`), written into
+/// the command as it is.
+pub fn send_key_if_in_front(t: &Tmux, pane: &str, seen: &str, key: &str) -> anyhow::Result<Sent> {
+    debug_assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    let then = format!("send-keys -t {} {key}", crate::tmux::command_word(pane));
     guarded(t, pane, Some(seen), &then)
-        .map_err(|e| CliError::tmux(format!("sending Enter to pane '{pane}': {e:#}")))
+        .map_err(|e| CliError::tmux(format!("sending {key} to pane '{pane}': {e:#}")))
+}
+
+/// `text` pasted into `pane` as one bracketed paste, while the command in front of it is still `seen`
+/// and the pane takes input ([`guarded`]): the text goes into a tmux buffer of its own a piece at a
+/// time ([`PIECE`], `set-buffer`, which types nothing), and one guarded `paste-buffer -p -r -d` hands
+/// it to the program and deletes the buffer.
+///
+/// `-p` wraps the text in the bracketed-paste markers when the program has asked for them, so a TUI
+/// takes it as text whatever its editor mode: typed key by key into an Antigravity CLI whose vim mode
+/// is in NORMAL, `Read …` was read as the commands `R`, `e`, `a`, and the first letters were lost.
+/// `-r` keeps a line feed a line feed, where tmux would make it a carriage return, which submits.
+/// A paste that is held back deletes its buffer, and nothing reaches the pane.
+pub fn paste_text_if_in_front(
+    t: &Tmux,
+    pane: &str,
+    text: &str,
+    seen: &str,
+) -> anyhow::Result<Sent> {
+    let buffer = paste_buffer_name();
+    for (index, piece) in pieces_of(text).enumerate() {
+        let mut args = vec!["set-buffer"];
+        if index > 0 {
+            args.push("-a");
+        }
+        let piece = crate::store::word(piece);
+        args.extend(["-b", buffer.as_str(), "--", piece.as_str()]);
+        if let Err(e) = t.run_ok(&args) {
+            let _ = t.run_ok(&["delete-buffer", "-b", &buffer]);
+            return Err(CliError::tmux(format!(
+                "staging the prompt for pane '{pane}': {e:#}"
+            )));
+        }
+    }
+    let then = format!(
+        "paste-buffer -p -r -d -b {} -t {}",
+        crate::tmux::command_word(&buffer),
+        crate::tmux::command_word(pane)
+    );
+    let sent = guarded(t, pane, Some(seen), &then)
+        .map_err(|e| CliError::tmux(format!("pasting the prompt into pane '{pane}': {e:#}")));
+    if !matches!(sent, Ok(Sent::Typed)) {
+        let _ = t.run_ok(&["delete-buffer", "-b", &buffer]);
+    }
+    sent
+}
+
+/// A tmux buffer name no other paste of this or another taw shares: the process and the moment.
+fn paste_buffer_name() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("taw-prompt-{}-{nanos}", std::process::id())
 }
 
 /// `text` in pieces of at most [`PIECE`] bytes, each ending where a character does.

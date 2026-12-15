@@ -1889,6 +1889,7 @@ fn status_all_covers_every_known_agent_when_none_are_installed() {
         "GROK_HOME",
         "HERMES_HOME",
         "KIMI_CODE_HOME",
+        "OPENCODE_CONFIG_DIR",
         "PI_CODING_AGENT_DIR",
         "PI_CONFIG_DIR",
         "QODER_CONFIG_DIR",

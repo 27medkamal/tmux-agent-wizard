@@ -5372,7 +5372,8 @@ mod tests {
         let _guard = KillOnDrop(attached.unwrap_or(0));
         assert!(went.is_ok(), "go_in gave {went:?}");
         assert_eq!(*log.borrow(), ["screen_away"], "what lending did");
-        assert!(took < Duration::from_secs(3), "going in took {took:?}");
+        // Well before the client's 30 s, with room for a loaded machine (3 s was seen at load 22).
+        assert!(took < Duration::from_secs(10), "going in took {took:?}");
         if let Some(attached) = attached {
             wait_until_not_running(attached, "the client was not ended");
         }

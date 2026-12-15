@@ -385,19 +385,20 @@ fn an_escape_sequence_in_what_version_prints_does_not_reach_the_terminal() {
 #[test]
 fn the_version_call_gets_what_is_left_of_the_deadline_and_not_a_fresh_one() {
     let rig = Rig::new();
-    // No `machine` verb there, after a second; and a `--version` that never answers.
-    rig.pi_runs("case \"$1\" in\n--version) exec sleep 600;;\n*) sleep 1; exit 2;;\nesac\n");
+    // No `machine` verb there, after two seconds; and a `--version` that never answers. The deadline leaves
+    // the first call four seconds to spare, for the slow starts of a loaded machine.
+    rig.pi_runs("case \"$1\" in\n--version) exec sleep 600;;\n*) sleep 2; exit 2;;\nesac\n");
     let started = Instant::now();
-    let (code, stdout) = rig.check(&["pi", "--deadline-ms", "2500"]);
+    let (code, stdout) = rig.check(&["pi", "--deadline-ms", "6000"]);
     let took = started.elapsed();
     assert_eq!(code, 1);
     assert!(
         stdout.starts_with("pi  runs a taw that has no machines"),
         "{stdout:?}"
     );
-    assert!(took >= Duration::from_millis(2400), "ended early: {took:?}");
-    // One deadline in all (2.5 s and the start up), not 1 s and a whole second deadline of 2.5 s.
-    assert!(took < Duration::from_millis(3300), "took {took:?}");
+    assert!(took >= Duration::from_millis(5900), "ended early: {took:?}");
+    // One deadline in all (6 s and the start up), not 2 s and a whole second deadline of 6 s.
+    assert!(took < Duration::from_millis(7500), "took {took:?}");
 }
 
 #[test]

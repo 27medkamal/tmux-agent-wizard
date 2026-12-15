@@ -202,8 +202,8 @@ is cut at 4096 bytes and holds no NUL byte; the JSON is whole.
     `taw hooks log` prints the end of the file (`--lines N`, 20 by default), and the file is
     moved aside to `hooks.log.1` when it passes 256 KiB.
 
-- **When you change the file.** Watchers read `config.toml` again when it changes
-    (`taw config reload` forces it). The popup and the `taw` commands read it each time they
+- **When you change the file.** Watchers read `config.toml` and `config.local.toml` again
+    when either changes (`taw config reload` forces it). The popup and the `taw` commands read it each time they
     start.
 
 A hook that does what it hooks, a `tab.created` hook that creates a tab, runs itself again,

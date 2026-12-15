@@ -1,6 +1,9 @@
 // Derived from herdr (https://github.com/herdrdev/herdr), Apache-2.0, modified for taw; see THIRD_PARTY_LICENSES.md.
 //! `config.toml` model, defaults, and `taw config check` diagnostics.
 //!
+//! The config is `config.toml` with `config.local.toml` read over it, when there is one
+//! ([`files`]): every reader here reads both.
+//!
 //! Mirrors herdr's config surface where the semantics carry over to tmux.
 //! Keys herdr has that tmux cannot honour (or that tmux itself owns) are still
 //! accepted without warning — see the header of `config_default.toml` — but have
@@ -17,6 +20,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::paths::Paths;
 
+pub mod files;
 mod rules;
 pub use rules::{TokenRule, TokenStyle};
 
@@ -1286,22 +1290,104 @@ fn config_from(table: toml::Table) -> Result<Config, Vec<String>> {
     Err(problems)
 }
 
-/// Load `config.toml`, falling back to [`Config::default`] when the file does
-/// not exist.
+/// The tables of the config files read, each with its path, in the order they are read, merged into
+/// one: each over the ones before it ([`files::merge`]).
+fn merged_of(read: &[(PathBuf, toml::Table)]) -> toml::Table {
+    let mut merged = toml::Table::new();
+    for (_, table) in read {
+        files::merge(&mut merged, table.clone());
+    }
+    merged
+}
+
+/// `merged` ([`merged_of`] over `read`) as a [`Config`], and when it is not one, each line of why
+/// ([`config_from`]'s) with the files it is about: the last of the files whose own table gives that
+/// line, which is the file the value taw read is in, or every file read when none gives it alone.
+fn config_of(
+    read: &[(PathBuf, toml::Table)],
+    merged: toml::Table,
+) -> Result<Config, Vec<(Vec<PathBuf>, String)>> {
+    let lines = match config_from(merged) {
+        Ok(config) => return Ok(config),
+        Err(lines) => lines,
+    };
+    let every: Vec<PathBuf> = read.iter().map(|(path, _)| path.clone()).collect();
+    if read.len() < 2 {
+        return Err(lines
+            .into_iter()
+            .map(|line| (every.clone(), line))
+            .collect());
+    }
+    let own: Vec<Vec<String>> = read
+        .iter()
+        .map(|(_, table)| config_from(table.clone()).err().unwrap_or_default())
+        .collect();
+    Err(lines
+        .into_iter()
+        .map(|line| {
+            let from = read
+                .iter()
+                .zip(&own)
+                .rev()
+                .find(|(_, own)| own.contains(&line))
+                .map_or_else(|| every.clone(), |((path, _), _)| vec![path.clone()]);
+            (from, line)
+        })
+        .collect())
+}
+
+/// Paths as `config check` names them: whole, and joined by `and`.
+fn shown(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// [`config_of`]'s lines as one error: `deserializing <file>: <why>`, the file named once for all the
+/// lines when they are about one, as with a single file, and each before its own lines when not.
+fn not_deserialized(why: Vec<(Vec<PathBuf>, String)>) -> anyhow::Error {
+    let mut groups: Vec<(Vec<PathBuf>, Vec<String>)> = Vec::new();
+    for (from, line) in why {
+        match groups.iter_mut().find(|(files, _)| *files == from) {
+            Some((_, lines)) => lines.push(line),
+            None => groups.push((from, vec![line])),
+        }
+    }
+    if let [(from, lines)] = groups.as_slice() {
+        return anyhow::anyhow!("{}", lines.join("; "))
+            .context(format!("deserializing {}", shown(from)));
+    }
+    let said: Vec<String> = groups
+        .iter()
+        .map(|(from, lines)| format!("{}: {}", shown(from), lines.join("; ")))
+        .collect();
+    anyhow::anyhow!("{}", said.join("; ")).context("deserializing the config")
+}
+
+/// Load the config: `config.toml`, with `config.local.toml` read over it ([`files`]), falling back to
+/// [`Config::default`] for a file that does not exist (a link whose file is gone included), and to it
+/// whole when neither does. A file that cannot be read or parsed fails the load, whichever it is: the
+/// config is loaded whole or not at all.
 pub fn load(paths: &Paths) -> anyhow::Result<Config> {
-    let path = &paths.config_file;
-    if !path.exists() {
+    let mut read = Vec::new();
+    for path in files::in_order(paths) {
+        if !path.exists() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let raw = normalize_utf8_bom(&raw);
+        let table: toml::Table =
+            toml::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
+        read.push((path, table));
+    }
+    if read.is_empty() {
         return Ok(Config::default());
     }
-    let raw =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let raw = normalize_utf8_bom(&raw);
-    let table: toml::Table =
-        toml::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-    let config = config_from(table).map_err(|why| {
-        anyhow::anyhow!("{}", why.join("; ")).context(format!("deserializing {}", path.display()))
-    })?;
-    Ok(config)
+    let merged = merged_of(&read);
+    config_of(&read, merged).map_err(not_deserialized)
 }
 
 /// Why `taw sandbox` cannot tell from `config.toml` which profile you chose.
@@ -1318,41 +1404,66 @@ pub enum SandboxDoubt {
     Gone { file: String },
 }
 
-/// The config `taw sandbox` picks a profile by, read whole: `config.toml`, or the defaults when
-/// there is none. Refused when taw cannot tell which profile you chose: the file does not load, or
-/// its `[sandbox]` table has a line taw drops (a key it does not know, a line for an agent it does
-/// not know or calls by another name). Run on the defaults then, a strict profile of yours could
-/// quietly give way to taw's own.
+/// The config `taw sandbox` picks a profile by, read whole: `config.toml` with `config.local.toml`
+/// over it, or the defaults when neither is there. Refused when taw cannot tell which profile you
+/// chose: a file does not load, or the `[sandbox]` table they make has a line taw drops (a key it does
+/// not know, a line for an agent it does not know or calls by another name). Run on the defaults
+/// then, or on `config.toml` without the local file, a strict profile of yours could quietly give way
+/// to taw's own.
 pub fn load_for_sandbox(paths: &Paths) -> Result<Config, SandboxDoubt> {
-    let path = &paths.config_file;
-    let file = crate::machine::config::config_file_word(paths);
-    let not_loaded = |why: String| SandboxDoubt::NotLoaded {
-        file: file.clone(),
-        why: one_line(&why),
-    };
-    // Only a file that is not there at all is no config; a link whose file is gone is one taw
-    // cannot read.
-    match std::fs::symlink_metadata(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(err) => return Err(not_loaded(err.to_string())),
-        Ok(_) => {}
+    let mut read = Vec::new();
+    for path in files::in_order(paths) {
+        let file = files::word(&path);
+        // Only a file that is not there at all is no config; a link whose file is gone is one taw
+        // cannot read.
+        let raw = match files::read_strict(&path) {
+            Ok(None) => continue,
+            Ok(Some(raw)) => raw,
+            Err(files::Unread::Gone(_)) => return Err(SandboxDoubt::Gone { file }),
+            Err(files::Unread::Failed(why)) => {
+                return Err(SandboxDoubt::NotLoaded {
+                    file,
+                    why: one_line(&why),
+                });
+            }
+        };
+        let table: toml::Table = toml::from_str(&raw).map_err(|err| SandboxDoubt::NotLoaded {
+            file,
+            why: one_line(&err.to_string()),
+        })?;
+        read.push((path, table));
     }
-    if std::fs::metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
-        return Err(SandboxDoubt::Gone { file });
+    if read.is_empty() {
+        return Ok(Config::default());
     }
-    let raw = std::fs::read_to_string(path).map_err(|err| not_loaded(err.to_string()))?;
-    let raw = normalize_utf8_bom(&raw);
-    let table: toml::Table = toml::from_str(&raw).map_err(|err| not_loaded(err.to_string()))?;
+    let merged = merged_of(&read);
     let mut dropped = Vec::new();
-    if let Some(sandbox) = table.get("sandbox") {
+    if let Some(sandbox) = merged.get("sandbox") {
         let only = toml::Table::from_iter([("sandbox".to_string(), sandbox.clone())]);
         walk_unknown_keys(&only, "", &mut dropped);
     }
-    let config = config_from(table).map_err(|why| not_loaded(why.join("; ")))?;
+    let config = config_of(&read, merged).map_err(|why| {
+        // The one file every error is in, or both when they are in both.
+        let mut blamed: Vec<&PathBuf> = why.iter().flat_map(|(from, _)| from).collect();
+        blamed.sort();
+        blamed.dedup();
+        let file = match blamed.as_slice() {
+            [one] => files::word(one),
+            _ => files::words(paths),
+        };
+        let lines: Vec<String> = why.into_iter().map(|(_, line)| line).collect();
+        SandboxDoubt::NotLoaded {
+            file,
+            why: one_line(&lines.join("; ")),
+        }
+    })?;
     let mut lines: Vec<String> = dropped.into_iter().map(|found| found.message).collect();
     lines.extend(crate::sandbox::profile::dropped_lines(&config.sandbox));
     match lines.into_iter().next() {
-        Some(line) => Err(SandboxDoubt::Dropped { file, line }),
+        Some(line) => Err(SandboxDoubt::Dropped {
+            file: files::words(paths),
+            line,
+        }),
         None => Ok(config),
     }
 }
@@ -1545,10 +1656,10 @@ fn check_keys_specs(keys: &Keys) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Validate `config.toml`: TOML syntax errors and invalid values (e.g. a bad
-/// enum string) are [`Level::Error`]; unrecognized keys are [`Level::Warning`].
+/// Validate `config.toml` and `config.local.toml`: TOML syntax errors and invalid values (e.g. a
+/// bad enum string) are [`Level::Error`]; unrecognized keys are [`Level::Warning`].
 /// A missing file has nothing of its own to check. Your sandbox profiles folder is
-/// read whatever the file says, and what is wrong there is a warning too
+/// read whatever the files say, and what is wrong there is a warning too
 /// ([`check_apart`]).
 pub fn check(paths: &Paths) -> Vec<Diagnostic> {
     let Checked { mut file, profiles } = check_apart(paths);
@@ -1559,8 +1670,8 @@ pub fn check(paths: &Paths) -> Vec<Diagnostic> {
 /// What [`check`] finds, by where it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checked {
-    /// About `config.toml`: its syntax, its values and keys, and the profiles and agents its
-    /// `[sandbox]` table names, which are checked only when the file loads.
+    /// About `config.toml` and `config.local.toml`: their syntax, their values and keys, and the
+    /// profiles and agents the `[sandbox]` table names, which are checked only when they load.
     pub file: Vec<Diagnostic>,
     /// About your sandbox profiles folder alone: a file there that no line of the config names,
     /// and that is not executable or whose name cannot be a profile's. Read with no config file,
@@ -1580,51 +1691,69 @@ pub fn check_apart(paths: &Paths) -> Checked {
     }
 }
 
-/// The diagnostics of `config.toml` itself, and its `[sandbox]` table when the file loads.
+/// The diagnostics of the config files themselves (`config.toml` and `config.local.toml`), and the
+/// `[sandbox]` table they make when they load. What keeps a file from being read is said of that
+/// file; the rest is said of the config the two make, the local file over `config.toml`, which is
+/// the one taw runs on.
 fn check_file(paths: &Paths) -> (Vec<Diagnostic>, Option<Sandbox>) {
-    let path = &paths.config_file;
     let mut diagnostics = Vec::new();
-    if std::fs::symlink_metadata(path).is_err() {
-        return (diagnostics, None);
-    }
-    // A link whose file is gone, as stow leaves one when the dotfiles move: no config is read.
-    if std::fs::metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
-        diagnostics.push(Diagnostic::warning(format!(
-            "{0} is a link to a file that is not there, so taw reads no config (ls -l {0})",
-            path.display()
-        )));
-        return (diagnostics, None);
-    }
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) => {
-            diagnostics.push(Diagnostic::error(format!(
-                "reading {}: {err}",
+    let there: Vec<PathBuf> = files::in_order(paths)
+        .into_iter()
+        .filter(|path| files::is_there(path))
+        .collect();
+    let mut read: Vec<(PathBuf, String, toml::Table)> = Vec::new();
+    let mut unread = false;
+    for path in &there {
+        // A link whose file is gone, as stow leaves one when the dotfiles move: nothing is read from it.
+        if std::fs::metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+            let reads = if there.len() > 1 {
+                "reads nothing from it"
+            } else {
+                "reads no config"
+            };
+            diagnostics.push(Diagnostic::warning(format!(
+                "{0} is a link to a file that is not there, so taw {reads} (ls -l {0})",
                 path.display()
             )));
-            return (diagnostics, None);
+            continue;
         }
-    };
-    let raw = normalize_utf8_bom(&raw);
-    let table: toml::Table = match toml::from_str(&raw) {
-        Ok(table) => table,
-        Err(err) => {
-            diagnostics.push(Diagnostic::error(format!("{}: {err}", path.display())));
-            return (diagnostics, None);
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => normalize_utf8_bom(&raw),
+            Err(err) => {
+                diagnostics.push(Diagnostic::error(format!(
+                    "reading {}: {err}",
+                    path.display()
+                )));
+                unread = true;
+                continue;
+            }
+        };
+        match toml::from_str::<toml::Table>(&raw) {
+            Ok(table) => read.push((path.clone(), raw, table)),
+            Err(err) => {
+                diagnostics.push(Diagnostic::error(format!("{}: {err}", path.display())));
+                unread = true;
+            }
         }
-    };
-    diagnostics.extend(check_unknown_keys(&table));
-    // Lines of `[machines]` that taw drops: the file still loads, as with a bad `[sandbox]` line.
-    diagnostics.extend(
-        crate::machine::config::parse(&raw)
-            .dropped
-            .into_iter()
-            .map(Diagnostic::warning),
-    );
-    diagnostics.extend(check_token_keys(&table));
-    diagnostics.extend(check_keys_bindings(&table));
-    diagnostics.extend(check_hook_keys(&table));
-    match config_from(table) {
+    }
+    // A file that does not load keeps the config from loading at all: there is nothing more to say.
+    if unread || read.is_empty() {
+        return (diagnostics, None);
+    }
+    let texts: Vec<&str> = read.iter().map(|(_, raw, _)| raw.as_str()).collect();
+    // Lines of `[machines]` that taw drops: the config still loads, as with a bad `[sandbox]` line.
+    let machines = crate::machine::config::parse_all(&texts).dropped;
+    let read: Vec<(PathBuf, toml::Table)> = read
+        .into_iter()
+        .map(|(path, _, table)| (path, table))
+        .collect();
+    let merged = merged_of(&read);
+    diagnostics.extend(check_unknown_keys(&merged));
+    diagnostics.extend(machines.into_iter().map(Diagnostic::warning));
+    diagnostics.extend(check_token_keys(&merged));
+    diagnostics.extend(check_keys_bindings(&merged));
+    diagnostics.extend(check_hook_keys(&merged));
+    match config_of(&read, merged) {
         Ok(config) => {
             diagnostics.extend(check_keys_specs(&config.keys));
             diagnostics.extend(check_theme(&config.theme));
@@ -1634,9 +1763,10 @@ fn check_file(paths: &Paths) -> (Vec<Diagnostic>, Option<Sandbox>) {
             (diagnostics, Some(config.sandbox))
         }
         Err(why) => {
-            // One error for each key that was given the wrong thing, or serde's single one.
-            for line in why {
-                diagnostics.push(Diagnostic::error(format!("{}: {line}", path.display())));
+            // One error for each key that was given the wrong thing, or serde's single one, each
+            // said of the file the value is in.
+            for (from, line) in why {
+                diagnostics.push(Diagnostic::error(format!("{}: {line}", shown(&from))));
             }
             (diagnostics, None)
         }
@@ -1873,6 +2003,179 @@ mod tests {
 
         assert_eq!(config, Config::default());
         assert!(check(&paths).is_empty());
+    }
+
+    /// The local file is read over `config.toml`: what it says wins, what it leaves out stays as
+    /// `config.toml` has it, and with no `config.toml` it is the whole config.
+    #[test]
+    fn the_local_file_is_read_over_config_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(
+            tmp.path(),
+            "[ui]\ndepth = \"sessions\"\nlayout = \"flat\"\n[theme]\nname = \"nord\"\n",
+        );
+        std::fs::write(paths.local_config_file(), "[ui]\ndepth = \"all\"\n").unwrap();
+        let cfg = load(&paths).unwrap();
+        assert_eq!(cfg.ui.depth, Depth::All);
+        assert_eq!(cfg.ui.layout, Layout::Flat);
+        assert_eq!(cfg.theme.name, "nord");
+        assert!(check(&paths).is_empty(), "{:?}", check(&paths));
+
+        std::fs::remove_file(&paths.config_file).unwrap();
+        let cfg = load(&paths).unwrap();
+        assert_eq!(cfg.ui.depth, Depth::All);
+        assert_eq!(cfg.ui.layout, Config::default().ui.layout);
+        assert_eq!(cfg.theme.name, "catppuccin");
+    }
+
+    /// A local file that does not parse keeps the config from loading, as a broken `config.toml`
+    /// does, and it is the file named, by the load and by `taw config check`.
+    #[test]
+    fn a_local_file_that_does_not_parse_is_the_file_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(tmp.path(), "[ui]\ndepth = \"all\"\n");
+        std::fs::write(paths.local_config_file(), "[ui\n").unwrap();
+        let local = paths.local_config_file().display().to_string();
+        let err = format!("{:#}", load(&paths).unwrap_err());
+        assert!(err.starts_with(&format!("parsing {local}: ")), "{err}");
+        let found = check(&paths);
+        let errors = error_messages(&found);
+        assert_eq!(errors.len(), 1, "{found:?}");
+        assert!(errors[0].starts_with(&format!("{local}: ")), "{found:?}");
+    }
+
+    /// A wrong value is said of the file it is in: the local file's own, or `config.toml`'s when the
+    /// local file does not give that key. A wrong value of `config.toml` that the local file gives
+    /// again rightly is not the one taw reads, and nothing is said of it.
+    #[test]
+    fn a_wrong_value_is_said_of_the_file_it_is_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(tmp.path(), "[ui]\nlayout = \"flat\"\n");
+        let shared = paths.config_file.display().to_string();
+        let local = paths.local_config_file().display().to_string();
+        let said = "[ui] depth: 3 is not one of sessions, agents, all";
+
+        std::fs::write(paths.local_config_file(), "[ui]\ndepth = 3\n").unwrap();
+        assert_eq!(
+            error_messages(&check(&paths)),
+            [format!("{local}: {said}").as_str()]
+        );
+        assert_eq!(
+            format!("{:#}", load(&paths).unwrap_err()),
+            format!("deserializing {local}: {said}")
+        );
+
+        std::fs::write(&paths.config_file, "[ui]\ndepth = 3\n").unwrap();
+        std::fs::write(paths.local_config_file(), "[ui]\nlayout = \"flat\"\n").unwrap();
+        assert_eq!(
+            error_messages(&check(&paths)),
+            [format!("{shared}: {said}").as_str()]
+        );
+
+        std::fs::write(paths.local_config_file(), "[ui]\ndepth = \"all\"\n").unwrap();
+        assert!(check(&paths).is_empty(), "{:?}", check(&paths));
+        assert_eq!(load(&paths).unwrap().ui.depth, Depth::All);
+    }
+
+    /// `taw config check` says what is wrong with the config the two files make: an unknown key of
+    /// either, and nothing of a machine of `config.toml` that the local file gives its `taw`, which is
+    /// one machine with both.
+    #[test]
+    fn config_check_reads_the_two_files_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(tmp.path(), "[ui]\nfoo = 1\n[machines.pi]\nssh = \"pi\"\n");
+        std::fs::write(
+            paths.local_config_file(),
+            "[theme]\nbar = 2\n[machines.pi]\ntaw = \"~/t\"\n",
+        )
+        .unwrap();
+        let found = check(&paths);
+        assert_eq!(
+            warnings(&found),
+            [
+                "unknown config key: theme.bar",
+                "unknown config key: ui.foo"
+            ]
+        );
+        assert!(error_messages(&found).is_empty(), "{found:?}");
+    }
+
+    /// A local file that is a link to a file that is gone is read as no local file by the popup and
+    /// the watchers, and config check says so; `taw sandbox` refuses it, as it does such a
+    /// `config.toml`.
+    #[test]
+    fn a_local_file_that_is_a_link_to_a_file_that_is_gone_is_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(tmp.path(), "[ui]\ndepth = \"all\"\n");
+        std::os::unix::fs::symlink(tmp.path().join("moved"), paths.local_config_file()).unwrap();
+        let local = paths.local_config_file().display().to_string();
+        assert_eq!(load(&paths).unwrap().ui.depth, Depth::All);
+        assert_eq!(
+            warnings(&check(&paths)),
+            [format!(
+                "{local} is a link to a file that is not there, so taw reads nothing from it \
+                 (ls -l {local})"
+            )
+            .as_str()]
+        );
+        assert_eq!(
+            load_for_sandbox(&paths),
+            Err(SandboxDoubt::Gone { file: local })
+        );
+    }
+
+    /// `taw sandbox` reads the two files as one: the local file's profile is the one it runs, beside
+    /// the agents of `config.toml`; a line the `[sandbox]` of the two drops refuses, naming both files;
+    /// and a local file that does not load is the file named.
+    #[test]
+    fn taw_sandbox_reads_the_local_file_over_config_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = write_config(
+            tmp.path(),
+            "[sandbox]\nprofile = \"team\"\n[sandbox.agents]\ncodex = \"max\"\n",
+        );
+        std::fs::write(paths.local_config_file(), "[sandbox]\nprofile = \"home\"\n").unwrap();
+        let cfg = load_for_sandbox(&paths).unwrap();
+        assert_eq!(cfg.sandbox.profile.as_deref(), Some("home"));
+        assert_eq!(
+            cfg.sandbox.agents.get("codex").map(String::as_str),
+            Some("max")
+        );
+
+        std::fs::write(paths.local_config_file(), "[sandbox]\nprofil = \"home\"\n").unwrap();
+        assert_eq!(
+            load_for_sandbox(&paths),
+            Err(SandboxDoubt::Dropped {
+                file: format!("{} and config.local.toml", paths.config_file.display()),
+                line: "unknown config key: sandbox.profil".to_string()
+            })
+        );
+
+        let local = paths.local_config_file().display().to_string();
+        for broken in ["[sandbox\n", "[sandbox]\nprofile = 5\n"] {
+            std::fs::write(paths.local_config_file(), broken).unwrap();
+            match load_for_sandbox(&paths) {
+                Err(SandboxDoubt::NotLoaded { file, why }) => {
+                    assert_eq!(file, local, "{broken:?}");
+                    assert!(!why.is_empty() && !why.contains('\n'), "{why:?}");
+                }
+                other => panic!("{broken:?}: {other:?}"),
+            }
+        }
+
+        // A wrong value in each file: both are named, whichever error comes first.
+        std::fs::write(&paths.config_file, "[sandbox]\nprofile = 5\n").unwrap();
+        std::fs::write(paths.local_config_file(), "[ui]\ndepth = 3\n").unwrap();
+        match load_for_sandbox(&paths) {
+            Err(SandboxDoubt::NotLoaded { file, why }) => {
+                assert_eq!(
+                    file,
+                    format!("{} and config.local.toml", paths.config_file.display())
+                );
+                assert!(why.contains("profile") && why.contains("depth"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

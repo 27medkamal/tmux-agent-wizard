@@ -68,6 +68,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "a profile its owner may not run, which the test expects refused, and a folder",
     ),
     ("tests/hooks_run.rs", 2, "a locked folder put back"),
+    ("tests/machine_add.rs", 2, "a locked folder put back"),
     (
         "tests/sandbox_profile.rs",
         4,

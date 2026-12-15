@@ -457,6 +457,11 @@ impl Server {
         std::fs::write(self.config_dir().join("config.toml"), toml).unwrap();
     }
 
+    /// Writes `config.local.toml`, the settings of this machine alone, read over `config.toml`.
+    pub fn write_local_config(&self, toml: &str) {
+        std::fs::write(self.config_dir().join("config.local.toml"), toml).unwrap();
+    }
+
     /// The env every child process of this fixture gets: the shell environment ([`shell_env`]), the
     /// socket and the two path roots, plus whatever [`ServerOptions::env`] added, which wins.
     ///

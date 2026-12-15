@@ -1,11 +1,14 @@
 //! `[machines]` of `config.toml`: the names taw calls other machines by, and the ssh destination of
-//! each, read in the order the file lists them.
+//! each, read in the order the file lists them. A `config.local.toml` beside it is read over it, as
+//! the rest of the config is ([`crate::config::files`]): its machines come after the ones of
+//! `config.toml`, and a name in both takes the local file's settings.
 //!
 //! The table is read on its own, in the way `taw sandbox` reads `[sandbox]`: whole. A line taw would
 //! drop (a bad name, a destination that cannot be one, a key it does not know) makes
 //! [`load_machines`] refuse the table, so that a machine is never run on half of what was written. The
 //! words of each dropped line are made here, once, for `taw config check` to say as well.
 
+use crate::config::files;
 use crate::paths::Paths;
 
 use super::Machine;
@@ -19,7 +22,7 @@ pub struct Parsed {
     pub dropped: Vec<String>,
 }
 
-/// Why the machines cannot be told from `config.toml`.
+/// Why the machines cannot be told from `config.toml` and `config.local.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MachinesDoubt {
     /// The file does not load: why, on one line.
@@ -122,23 +125,20 @@ pub(crate) fn destination_fault(name: &str, destination: &str) -> Option<String>
 }
 
 /// One entry of the table, read: the machine, when it can be used, and the lines dropped on the way.
-fn read_entry(
-    name: &str,
-    value: &toml::de::DeValue<'_>,
-) -> (Option<(String, Option<String>)>, Vec<String>) {
-    use toml::de::DeValue;
+fn read_entry(name: &str, value: &toml::Value) -> (Option<(String, Option<String>)>, Vec<String>) {
+    use toml::Value;
     match value {
-        DeValue::String(destination) => (Some((destination.to_string(), None)), Vec::new()),
-        DeValue::Table(table) => {
+        Value::String(destination) => (Some((destination.clone(), None)), Vec::new()),
+        Value::Table(table) => {
             let mut dropped = Vec::new();
             let mut ssh: Option<String> = None;
             let mut taw: Option<String> = None;
             let mut taw_bad = false;
-            for (key, value) in table.iter() {
-                match (key.get_ref().as_ref(), value.get_ref()) {
-                    ("ssh", DeValue::String(destination)) => ssh = Some(destination.to_string()),
-                    ("taw", DeValue::String(path)) if !path.is_empty() => {
-                        taw = Some(path.to_string());
+            for (key, value) in table {
+                match (key.as_str(), value) {
+                    ("ssh", Value::String(destination)) => ssh = Some(destination.clone()),
+                    ("taw", Value::String(path)) if !path.is_empty() => {
+                        taw = Some(path.clone());
                     }
                     ("taw", _) => taw_bad = true,
                     // An `ssh` that is not a string is no destination at all.
@@ -158,38 +158,91 @@ fn read_entry(
 
 /// Reads the `[machines]` table of a config file's text, and nothing else of it. A text that is not
 /// TOML has no machines and drops nothing here: [`load_machines`] is the one that says it is not read.
-///
-/// The order is the order of the file, which `toml::Table` (a sorted map) does not keep: the keys of
-/// the table are put in the order of where each is written, by the span the parser gives them.
 pub fn parse(text: &str) -> Parsed {
-    let text = crate::config::normalize_utf8_bom(text);
-    let Ok(document) = toml::de::DeTable::parse(&text) else {
-        return Parsed::default();
+    parse_all(&[text])
+}
+
+/// The names of the `[machines]` table of `text` in the order it writes them, which `toml::Table` (a
+/// sorted map) does not keep: by where each is written, the span the parser gives it.
+fn names_in_order(text: &str) -> Vec<String> {
+    let Ok(document) = toml::de::DeTable::parse(text) else {
+        return Vec::new();
     };
     let Some((_, table)) = document
         .get_ref()
         .iter()
         .find(|(key, _)| key.get_ref().as_ref() == "machines")
     else {
-        return Parsed::default();
+        return Vec::new();
     };
     let toml::de::DeValue::Table(entries) = table.get_ref() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by_key(|(key, _)| key.span().start);
+    entries
+        .into_iter()
+        .map(|(key, _)| key.get_ref().to_string())
+        .collect()
+}
+
+/// Reads the `[machines]` table that the texts of the config files make, given in the order they
+/// are read (`config.toml`'s, then `config.local.toml`'s), and nothing else of them. The table is
+/// merged as the rest of the config is ([`files::merge`]): a name in both files takes the later
+/// file's settings (key by key, when both give it a table). The order is the first file's, then the
+/// names only a later file has, in that file's order. A text that is not TOML adds nothing and drops
+/// nothing here: [`load_machines`] is the one that says it is not read.
+pub fn parse_all(texts: &[&str]) -> Parsed {
+    let mut machines: Option<toml::Value> = None;
+    let mut order: Vec<String> = Vec::new();
+    for text in texts {
+        let text = crate::config::normalize_utf8_bom(text);
+        let Ok(mut table) = toml::from_str::<toml::Table>(&text) else {
+            continue;
+        };
+        let Some(value) = table.remove("machines") else {
+            continue;
+        };
+        let names = names_in_order(&text);
+        match (machines.as_mut(), value) {
+            (Some(toml::Value::Table(merged)), toml::Value::Table(over)) => {
+                order.extend(names.into_iter().filter(|name| !merged.contains_key(name)));
+                files::merge(merged, over);
+            }
+            (_, value) => {
+                order = names;
+                machines = Some(value);
+            }
+        }
+    }
+    let Some(machines) = machines else {
+        return Parsed::default();
+    };
+    let toml::Value::Table(mut entries) = machines else {
         return Parsed {
             machines: Vec::new(),
             dropped: vec![NOT_A_TABLE.to_string()],
         };
     };
-    let mut entries: Vec<_> = entries.iter().collect();
-    entries.sort_by_key(|(key, _)| key.span().start);
+    // Every name is read once, whatever the order found: one the spans missed goes last.
+    order.retain(|name| entries.contains_key(name));
+    let missed: Vec<String> = entries
+        .keys()
+        .filter(|name| !order.contains(name))
+        .cloned()
+        .collect();
+    order.extend(missed);
 
     let mut parsed = Parsed::default();
-    for (key, value) in entries {
-        let name = key.get_ref().to_string();
+    for name in order {
+        let Some(value) = entries.remove(&name) else {
+            continue;
+        };
         if !valid_name(&name) {
             parsed.dropped.push(bad_name(&name));
             continue;
         }
-        let (found, dropped) = read_entry(&name, value.get_ref());
+        let (found, dropped) = read_entry(&name, &value);
         parsed.dropped.extend(dropped);
         let Some((ssh, taw)) = found else { continue };
         if let Some(fault) = destination_fault(&name, &ssh) {
@@ -207,49 +260,48 @@ pub fn parse(text: &str) -> Parsed {
     parsed
 }
 
-/// The config file as a person is told where it is: with `~` for their home folder.
-pub(crate) fn config_file_word(paths: &Paths) -> String {
-    match dirs::home_dir() {
-        Some(home) => crate::session::naming::tilde(&paths.config_file, &home),
-        None => paths.config_file.display().to_string(),
-    }
-}
-
-/// The machines of `config.toml`, in the order it lists them; none for a file that is not there or has
-/// no `[machines]` table. Refused ([`MachinesDoubt`]) when taw cannot tell which machines you listed:
-/// the file does not parse, or the table has a line taw drops.
+/// The machines of `config.toml` and `config.local.toml` ([`parse_all`]), in the order they list them;
+/// none when neither file is there or has a `[machines]` table. Refused ([`MachinesDoubt`]) when taw
+/// cannot tell which machines you listed: a file does not parse, or the table has a line taw drops.
 pub fn load_machines(paths: &Paths) -> Result<Vec<Machine>, MachinesDoubt> {
-    let path = &paths.config_file;
-    let file = config_file_word(paths);
-    let not_loaded = |why: String| MachinesDoubt::NotLoaded {
-        file: file.clone(),
-        why: crate::config::one_line(&why),
-    };
-    // Only a file that is not there at all is no config; a link whose file is gone is one taw
-    // cannot read.
-    match std::fs::symlink_metadata(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(not_loaded(err.to_string())),
-        Ok(_) => {}
+    let mut texts = Vec::new();
+    for path in files::in_order(paths) {
+        let not_loaded = |why: String| MachinesDoubt::NotLoaded {
+            file: files::word(&path),
+            why: crate::config::one_line(&why),
+        };
+        // Only a file that is not there at all is no config; a link whose file is gone is one taw
+        // cannot read.
+        let raw = match files::read_strict(&path) {
+            Ok(None) => continue,
+            Ok(Some(raw)) => raw,
+            Err(files::Unread::Gone(why) | files::Unread::Failed(why)) => {
+                return Err(not_loaded(why));
+            }
+        };
+        if let Err(err) = toml::from_str::<toml::Table>(&raw) {
+            return Err(not_loaded(err.to_string()));
+        }
+        texts.push(raw);
     }
-    let raw = std::fs::read_to_string(path).map_err(|err| not_loaded(err.to_string()))?;
-    let raw = crate::config::normalize_utf8_bom(&raw);
-    if let Err(err) = toml::from_str::<toml::Table>(&raw) {
-        return Err(not_loaded(err.to_string()));
-    }
-    let parsed = parse(&raw);
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let parsed = parse_all(&texts);
     match parsed.dropped.into_iter().next() {
-        Some(line) => Err(MachinesDoubt::Dropped { file, line }),
+        Some(line) => Err(MachinesDoubt::Dropped {
+            file: files::words(paths),
+            line,
+        }),
         None => Ok(parsed.machines),
     }
 }
 
-/// What one look at the config file saw: which file it is (its inode), when it was last changed, how long it is
-/// and when its status last changed, or `None` when it is not there (or cannot be looked at). The inode and the
-/// change time are there because a file renamed into place from a copy that kept its modified time and length
-/// (`cp -p`, `mv config.toml.bak config.toml`) is a change too, and no tool sets a change time.
+/// What one look at the config files saw, `config.toml`'s and then `config.local.toml`'s: for each, which file
+/// it is (its inode), when it was last changed, how long it is and when its status last changed, or `None`
+/// when it is not there (or cannot be looked at). The inode and the change time are there because a file
+/// renamed into place from a copy that kept its modified time and length (`cp -p`,
+/// `mv config.toml.bak config.toml`) is a change too, and no tool sets a change time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp(Option<Seen>);
+pub struct Stamp([Option<Seen>; 2]);
 
 /// The parts of a look at a file that are not nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,15 +312,17 @@ struct Seen {
     changed: (i64, i64),
 }
 
-/// One look at the config file: a single metadata call, which follows a link.
+/// One look at the config files: a single metadata call for each, which follows a link.
 pub fn stamp_of(paths: &Paths) -> Stamp {
     use std::os::unix::fs::MetadataExt;
-    Stamp(std::fs::metadata(&paths.config_file).ok().and_then(|meta| {
-        Some(Seen {
-            modified: meta.modified().ok()?,
-            len: meta.len(),
-            inode: meta.ino(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
+    Stamp(files::in_order(paths).map(|path| {
+        std::fs::metadata(path).ok().and_then(|meta| {
+            Some(Seen {
+                modified: meta.modified().ok()?,
+                len: meta.len(),
+                inode: meta.ino(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            })
         })
     }))
 }
@@ -670,15 +724,163 @@ mod tests {
         ));
     }
 
+    fn names(parsed: &Parsed) -> Vec<&str> {
+        parsed.machines.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    /// The local file's machines come after the ones of `config.toml`, in its own order, and a name in
+    /// both takes the local file's destination where `config.toml` had it.
+    #[test]
+    fn the_local_files_machines_come_after_and_a_name_in_both_is_the_local_files() {
+        let got = parse_all(&[
+            "[machines]\nzeta = \"z\"\npi = \"pi\"\nattic = \"attic\"\n",
+            "[machines]\nden = \"den\"\npi = \"pi.lan\"\nbox = \"box\"\n",
+        ]);
+        assert!(got.dropped.is_empty(), "{:?}", got.dropped);
+        assert_eq!(names(&got), ["zeta", "pi", "attic", "den", "box"]);
+        assert_eq!(got.machines[1], machine("pi", "pi.lan", None));
+    }
+
+    /// Only the local file has `[machines]`, as when `config.toml` is kept in git: its machines are all
+    /// there are, in its order.
+    #[test]
+    fn machines_in_the_local_file_alone_are_read_in_its_order() {
+        let got = parse_all(&[
+            "[ui]\ndepth = \"all\"\n",
+            "[machines]\nstudio = \"studio.local\"\n[machines.pi]\nssh = \"pi\"\ntaw = \"~/t\"\n",
+        ]);
+        assert_eq!(
+            got.machines,
+            vec![
+                machine("studio", "studio.local", None),
+                machine("pi", "pi", Some("~/t"))
+            ]
+        );
+    }
+
+    /// A machine's table is merged key by key, as every table is: the local file can give a machine of
+    /// `config.toml` the path of taw on it and nothing else.
+    #[test]
+    fn a_machines_table_in_both_files_is_merged_key_by_key() {
+        let got = parse_all(&[
+            "[machines.pi]\nssh = \"pi\"\n",
+            "[machines.pi]\ntaw = \"~/bin/taw\"\n",
+        ]);
+        assert_eq!(got.machines, vec![machine("pi", "pi", Some("~/bin/taw"))]);
+        assert!(got.dropped.is_empty());
+    }
+
+    /// Two machines of the two files with one destination are two machines of one table: the later is
+    /// dropped, named with the one that has it.
+    #[test]
+    fn a_destination_of_config_toml_given_again_in_the_local_file_is_dropped() {
+        let got = parse_all(&[
+            "[machines]\nstudio = \"box.local\"\n",
+            "[machines]\nattic = \"box.local\"\n",
+        ]);
+        assert_eq!(names(&got), ["studio"]);
+        assert_eq!(
+            got.dropped,
+            vec!["machines.attic: the same ssh destination as machines.studio (box.local)"]
+        );
+    }
+
+    /// A local file that is not TOML adds nothing here (the loader says it is not read), and one with no
+    /// `[machines]` leaves the table of `config.toml` as it is.
+    #[test]
+    fn a_local_file_without_machines_leaves_config_tomls() {
+        for local in ["[ui]\ndepth = \"all\"\n", "[machines\n", ""] {
+            let got = parse_all(&["[machines]\npi = \"pi\"\n", local]);
+            assert_eq!(got.machines, vec![machine("pi", "pi", None)], "{local}");
+            assert!(got.dropped.is_empty(), "{local}");
+        }
+    }
+
+    fn paths_with_both(shared: Option<&str>, local: &str) -> (tempfile::TempDir, Paths) {
+        let (dir, paths) = paths_with(shared);
+        std::fs::write(paths.local_config_file(), local).unwrap();
+        (dir, paths)
+    }
+
+    #[test]
+    fn the_machines_load_from_both_files() {
+        let (_dir, paths) = paths_with_both(
+            Some("[machines]\npi = \"pi\"\n"),
+            "[machines]\nstudio = \"studio.local\"\n",
+        );
+        assert_eq!(
+            load_machines(&paths),
+            Ok(vec![
+                machine("pi", "pi", None),
+                machine("studio", "studio.local", None)
+            ])
+        );
+        let (_dir, paths) = paths_with_both(None, "[machines]\nstudio = \"studio.local\"\n");
+        assert_eq!(
+            load_machines(&paths),
+            Ok(vec![machine("studio", "studio.local", None)])
+        );
+    }
+
+    /// A local file that does not parse is named as the file not read; a line dropped from the table the
+    /// two files make names both, since either may hold it.
+    #[test]
+    fn a_doubt_about_the_local_file_names_it() {
+        let (_dir, paths) = paths_with_both(Some("[machines]\npi = \"pi\"\n"), "[machines\n");
+        match load_machines(&paths) {
+            Err(MachinesDoubt::NotLoaded { file, .. }) => {
+                assert_eq!(file, files::word(&paths.local_config_file()));
+            }
+            other => panic!("{other:?}"),
+        }
+        let (_dir, paths) = paths_with_both(
+            Some("[machines]\npi = \"pi\"\n"),
+            "[machines]\nBad = \"x\"\n",
+        );
+        let shared = files::word(&paths.config_file);
+        let said = load_machines(&paths).unwrap_err().to_string();
+        assert!(
+            said.starts_with(&format!(
+                "config {shared} and config.local.toml has a line in [machines] taw drops (machines.Bad: "
+            )),
+            "{said}"
+        );
+        // A local file that is a link to a file that is gone is a config taw cannot read.
+        let (dir, paths) = paths_with(Some("[machines]\npi = \"pi\"\n"));
+        std::os::unix::fs::symlink(dir.path().join("gone"), paths.local_config_file()).unwrap();
+        assert!(matches!(
+            load_machines(&paths),
+            Err(MachinesDoubt::NotLoaded { .. })
+        ));
+    }
+
+    /// The running app looks at the local file as at `config.toml`: writing it, changing it and
+    /// removing it are each a change.
+    #[test]
+    fn the_look_at_the_files_sees_the_local_file_change() {
+        let (_dir, paths) = paths_with(Some("[machines]\npi = \"pi\"\n"));
+        let shared_only = stamp_of(&paths);
+        std::fs::write(paths.local_config_file(), "a").unwrap();
+        let with_local = stamp_of(&paths);
+        assert_ne!(with_local, shared_only);
+        std::fs::write(paths.local_config_file(), "ab").unwrap();
+        assert_ne!(stamp_of(&paths), with_local);
+        std::fs::remove_file(paths.local_config_file()).unwrap();
+        assert_eq!(stamp_of(&paths), shared_only);
+    }
+
     #[test]
     fn a_change_of_the_file_is_read_once_it_has_stayed_the_same_for_a_look() {
         let at = |secs: u64, len: u64| {
-            Stamp(Some(Seen {
-                modified: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
-                len,
-                inode: 7,
-                changed: (secs as i64, 0),
-            }))
+            Stamp([
+                Some(Seen {
+                    modified: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+                    len,
+                    inode: 7,
+                    changed: (secs as i64, 0),
+                }),
+                None,
+            ])
         };
         let mut watch = ConfigWatch::new(at(1, 10));
         assert!(!watch.settled(at(1, 10)), "nothing changed");
@@ -690,10 +892,13 @@ mod tests {
         assert!(watch.settled(at(3, 15)), "the same twice in a row is read");
         assert!(!watch.settled(at(3, 15)), "and only once");
         assert!(
-            !watch.settled(Stamp(None)),
+            !watch.settled(Stamp([None, None])),
             "a file that is gone waits one look"
         );
-        assert!(watch.settled(Stamp(None)), "and is read as no machines");
+        assert!(
+            watch.settled(Stamp([None, None])),
+            "and is read as no machines"
+        );
         assert!(
             !watch.settled(at(1, 10)),
             "a file back as it was first waits"
@@ -707,7 +912,7 @@ mod tests {
         let paths = Paths::rooted_at(tmp.path().join("config"), tmp.path().join("state"));
         std::fs::create_dir_all(paths.config_file.parent().unwrap()).unwrap();
         let none = stamp_of(&paths);
-        assert_eq!(none, Stamp(None));
+        assert_eq!(none, Stamp([None, None]));
         std::fs::write(&paths.config_file, "a").unwrap();
         let one = stamp_of(&paths);
         assert_ne!(one, none);
@@ -748,12 +953,15 @@ mod tests {
     #[test]
     fn a_read_made_while_the_file_was_changing_is_not_used_and_the_change_waits_to_settle_again() {
         let at = |secs: u64, len: u64| {
-            Stamp(Some(Seen {
-                modified: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
-                len,
-                inode: 7,
-                changed: (secs as i64, 0),
-            }))
+            Stamp([
+                Some(Seen {
+                    modified: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+                    len,
+                    inode: 7,
+                    changed: (secs as i64, 0),
+                }),
+                None,
+            ])
         };
         let mut watch = ConfigWatch::new(at(1, 10));
         assert!(!watch.settled(at(2, 12)));

@@ -523,9 +523,9 @@ pub(crate) fn init_logging() {
 
 /// Builds the context every verb runs against.
 ///
-/// A `config.toml` that fails to parse warns on stderr (when `warn` says to) and falls back to
-/// defaults rather than failing the command: a broken config must not make `taw` unusable, least
-/// of all `taw config check`, which exists to explain what is broken.
+/// A `config.toml` (or `config.local.toml`) that fails to parse warns on stderr (when `warn` says
+/// to) and falls back to defaults rather than failing the command: a broken config must not make
+/// `taw` unusable, least of all `taw config check`, which exists to explain what is broken.
 fn build_ctx(warn: bool) -> Ctx {
     let paths = Paths::from_env();
     let cfg = match crate::config::load(&paths) {
@@ -535,7 +535,7 @@ fn build_ctx(warn: bool) -> Ctx {
             eprintln!(
                 "taw: warning: using default settings, config {} could not be loaded: {err:#}\n\
                  taw: run `taw config check` for details",
-                paths.config_file.display()
+                crate::config::files::shown(&paths)
             );
             Config::default()
         }

@@ -209,7 +209,9 @@ pub(crate) fn popup_close(ctx: &Ctx) -> anyhow::Result<Value> {
 }
 
 /// `taw config reset-keys` — herdr's `config reset-keys`: drops the `[keys]` table from
-/// `config.toml`, leaving every other byte of the file exactly as it was.
+/// `config.toml`, and from `config.local.toml` when that file has one too (the popup reads the
+/// two as one config, so a table left in either would keep its keys), leaving every other byte of
+/// each file exactly as it was.
 ///
 /// Byte-preserving on purpose, which is why this edits *lines* rather than round-tripping
 /// the TOML. A `toml` parse and re-serialize would reformat the whole file and throw away
@@ -217,18 +219,36 @@ pub(crate) fn popup_close(ctx: &Ctx) -> anyhow::Result<Value> {
 /// so a user's config is mostly comments too.
 pub(crate) fn reset_keys(ctx: &Ctx) -> anyhow::Result<Value> {
     let path = &ctx.paths.config_file;
-    if !path.exists() {
-        return Ok(json!({
-            "config_file": path,
-            "removed": false,
-            "note": "no config.toml, so there is no [keys] table to remove",
-        }));
+    let local = ctx.paths.local_config_file();
+    if !path.exists() && !local.exists() {
+        return Ok(super::misc::with_local_file(
+            &ctx.paths,
+            json!({
+                "config_file": path,
+                "removed": false,
+                "note": "no config.toml, so there is no [keys] table to remove",
+            }),
+        ));
     }
+    let mut removed = false;
+    for file in [path, &local] {
+        if file.exists() {
+            removed |= strip_keys_from(file)?;
+        }
+    }
+    Ok(super::misc::with_local_file(
+        &ctx.paths,
+        json!({ "config_file": path, "removed": removed }),
+    ))
+}
+
+/// [`strip_keys_table`] on the file at `path`, written back only when a table was there: whether it was.
+fn strip_keys_from(path: &std::path::Path) -> anyhow::Result<bool> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
     let (stripped, removed) = strip_keys_table(&raw);
     if !removed {
-        return Ok(json!({ "config_file": path, "removed": false }));
+        return Ok(false);
     }
     // Written through a temp file and renamed, like every other file `taw` replaces: a
     // truncating write that failed halfway would leave the user with no config at all.
@@ -237,7 +257,7 @@ pub(crate) fn reset_keys(ctx: &Ctx) -> anyhow::Result<Value> {
         .map_err(|e| anyhow::anyhow!("writing {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path)
         .map_err(|e| anyhow::anyhow!("renaming {} to {}: {e}", tmp.display(), path.display()))?;
-    Ok(json!({ "config_file": path, "removed": true }))
+    Ok(true)
 }
 
 /// Removes the `[keys]` table and any `[keys.…]` subtable from a TOML document, keeping

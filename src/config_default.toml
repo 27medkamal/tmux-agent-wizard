@@ -1,6 +1,8 @@
 # tmux-agent-wizard configuration
 # Place this file at ~/.config/tmux-agent-wizard/config.toml
 # (or $TAW_CONFIG_DIR/config.toml; see `taw config path`)
+# A config.local.toml beside it is read over it: keep what belongs to one
+# machine alone there ([machines] above all), out of a dotfiles repository.
 #
 # This mirrors herdr's config.toml (https://herdr.dev) where the semantics carry
 # over to a tmux popup. Run `taw config check` to validate your file: unknown

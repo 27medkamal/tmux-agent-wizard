@@ -120,7 +120,7 @@ Creation responses expose the IDs to use next. `workspace create` returns `.resu
 
 `taw --machine NAME` refuses, on stderr with status 2 and no envelope, the verbs that belong to this machine: `ui`, `app`, `machine`, `agent attach` and `open` without `--json`. `taw app` is a screen for a person: never run it from an agent's pane.
 
-Run `taw machine add` and `taw machine remove` only when the user asks: they add a machine to the user's `[machines]` in `config.toml`, or take one out.
+Run `taw machine add` and `taw machine remove` only when the user asks: they add a machine to the user's `[machines]` in `config.toml` (in `config.local.toml` when that file is there), or take one out.
 
 A forwarded verb waits as long as the far command runs, as a local one does: there is no time limit and `Ctrl-C` ends it, so `agent wait` and `agent prompt --wait` can run long. When no answer came the code is `machine_unreachable`: ssh could not log in or run, no taw is there, or the far taw ended by a signal (ssh reports 255 for that). Nothing is retried: look again before you try once more. `taw machine check` says what each machine found. On a machine whose taw is older than this one, `agent prompt --force` is refused as an unknown argument (on stderr, status 2), and `agent prompt` without it types at a blocked agent as it always did, since only the far taw makes the check.
 

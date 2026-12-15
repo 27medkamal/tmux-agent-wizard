@@ -7,8 +7,13 @@
 //! new text must parse, every other table must be what it was, the machines that were there must be the
 //! same, and the loader that taw reads `[machines]` with must see the new machine (or no longer see the
 //! removed one). An edit that fails the check is an error and the caller writes nothing.
+//!
+//! The config can be two files, `config.toml` and `config.local.toml` read over it ([`add_to`],
+//! [`remove_from`]): a machine goes into one of them, and comes out of each that lists it.
 
-use super::config::{bad_name, bad_taw, destination_fault, parse, same_destination, valid_name};
+use super::config::{
+    bad_name, bad_taw, destination_fault, parse, parse_all, same_destination, valid_name,
+};
 
 /// Why a machine could not be added to the text or removed from it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +30,12 @@ pub enum EditError {
     /// The text is written in a way this does not edit, or does not parse.
     #[error("{0}")]
     NotEditable(String),
+    /// The name is already listed, in the config file `at` (its place among the texts given).
+    #[error("a machine named {name} is already listed")]
+    ListedIn { name: String, at: usize },
+    /// The config file `at` does not parse: the parser's words, on one line.
+    #[error("the config does not parse, so it is left as it is ({why})")]
+    Unparsed { at: usize, why: String },
 }
 
 /// What the scanner makes of one statement of the file: a table header, or a `key = value` line.
@@ -219,6 +230,7 @@ fn verify(
     after: &str,
     name: &str,
     added: Option<(&str, Option<&str>)>,
+    alone: bool,
 ) -> Result<(), EditError> {
     let mut old: toml::Table = toml::from_str(before).map_err(|e| not_toml(&e))?;
     let mut new: toml::Table = toml::from_str(after).map_err(|_| not_edited())?;
@@ -237,6 +249,11 @@ fn verify(
         Some((ssh, taw)) => {
             if had || !has {
                 return Err(not_edited());
+            }
+            // Read with another file, the file alone is not what the loader reads: the caller checks
+            // the machines the files make together.
+            if !alone {
+                return Ok(());
             }
             // The loader that reads the machines must find this one, and no line it would drop.
             let found = parse(after);
@@ -259,6 +276,18 @@ fn verify(
 /// the file has none, at its end); one with it is a `[machines.<name>]` table with `ssh` and `taw`, beside
 /// the other `[machines]` tables when there are some.
 pub fn add(text: &str, name: &str, ssh: &str, taw: Option<&str>) -> Result<String, EditError> {
+    add_in(text, name, ssh, taw, true)
+}
+
+/// [`add`], with `alone` false when `text` is one of several files the config is read from: the machines
+/// of `text` alone are then not checked, since a table there can be finished by another file.
+fn add_in(
+    text: &str,
+    name: &str,
+    ssh: &str,
+    taw: Option<&str>,
+    alone: bool,
+) -> Result<String, EditError> {
     if !valid_name(name) {
         return Err(EditError::Invalid(bad_name(name)));
     }
@@ -332,7 +361,7 @@ pub fn add(text: &str, name: &str, ssh: &str, taw: Option<&str>) -> Result<Strin
         }
     }
     let after = lines.concat();
-    verify(rest, &after, name, Some((ssh, taw)))?;
+    verify(rest, &after, name, Some((ssh, taw)), alone)?;
     Ok(format!("{bom}{after}"))
 }
 
@@ -379,8 +408,106 @@ pub fn remove(text: &str, name: &str) -> Result<String, EditError> {
         lines.drain(first..=last);
     }
     let after = lines.concat();
-    verify(rest, &after, name, None)?;
+    verify(rest, &after, name, None, true)?;
     Ok(format!("{bom}{after}"))
+}
+
+/// The tables of the config files, `texts` being their texts in the order they are read ("" for one
+/// that is not there): refused with the place of the first that does not parse.
+fn tables_of(texts: &[&str]) -> Result<Vec<toml::Table>, EditError> {
+    texts
+        .iter()
+        .enumerate()
+        .map(|(at, text)| {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            toml::from_str(text).map_err(|err| EditError::Unparsed {
+                at,
+                why: crate::config::one_line(&err.to_string()),
+            })
+        })
+        .collect()
+}
+
+/// Whether the `[machines]` of `table` has the name `name`.
+fn lists(table: &toml::Table, name: &str) -> bool {
+    matches!(table.get("machines"), Some(toml::Value::Table(machines)) if machines.contains_key(name))
+}
+
+/// [`add`], into one of the config files: `texts` are their texts in the order they are read
+/// (`config.toml`'s, then `config.local.toml`'s, "" for one that is not there), and `into` is the one
+/// that gets the machine. Returns that file's new text. Refused when a file does not parse, when the
+/// name is listed in any of them ([`EditError::Listed`] in the file it goes into, as with one file,
+/// [`EditError::ListedIn`] in another: a machine in two files is the later file's, and adding it would
+/// change it, not add it), when a machine of the table the files make has the destination, and when
+/// that table would not read the new machine with no line it drops.
+pub fn add_to(
+    texts: &[&str],
+    into: usize,
+    name: &str,
+    ssh: &str,
+    taw: Option<&str>,
+) -> Result<String, EditError> {
+    if !valid_name(name) {
+        return Err(EditError::Invalid(bad_name(name)));
+    }
+    if let Some(fault) = destination_fault(name, ssh) {
+        return Err(EditError::Invalid(fault));
+    }
+    if taw.is_some_and(|path| path.is_empty() || path.chars().any(char::is_control)) {
+        return Err(EditError::Invalid(bad_taw(name)));
+    }
+    let tables = tables_of(texts)?;
+    // Listed in the file it goes into: refused as one file refuses it; in another: that file is named.
+    if lists(&tables[into], name) {
+        return Err(EditError::Listed(name.to_string()));
+    }
+    if let Some(at) = tables.iter().position(|table| lists(table, name)) {
+        return Err(EditError::ListedIn {
+            name: name.to_string(),
+            at,
+        });
+    }
+    if let Some(other) = parse_all(texts).machines.iter().find(|m| m.ssh == ssh) {
+        return Err(EditError::Invalid(same_destination(name, &other.name, ssh)));
+    }
+    let after = add_in(texts[into], name, ssh, taw, false)?;
+    let mut now = texts.to_vec();
+    now[into] = &after;
+    let found = parse_all(&now);
+    if let Some(line) = found.dropped.first() {
+        return Err(EditError::Invalid(format!(
+            "the [machines] table has a line taw drops, so nothing is added ({line})"
+        )));
+    }
+    let listed = found
+        .machines
+        .iter()
+        .any(|m| m.name == name && m.ssh == ssh && m.taw.as_deref() == taw);
+    if listed { Ok(after) } else { Err(not_edited()) }
+}
+
+/// [`remove`], from each of the config files that lists the machine: `texts` as [`add_to`] takes them.
+/// Returns the new text of each file, `None` for one that does not list it. Refused when a file does not
+/// parse, and when none lists the name.
+pub fn remove_from(texts: &[&str], name: &str) -> Result<Vec<Option<String>>, EditError> {
+    let tables = tables_of(texts)?;
+    if !tables.iter().any(|table| lists(table, name)) {
+        return Err(EditError::Unknown(name.to_string()));
+    }
+    let after: Vec<Option<String>> = texts
+        .iter()
+        .zip(&tables)
+        .map(|(text, table)| lists(table, name).then(|| remove(text, name)).transpose())
+        .collect::<Result<_, _>>()?;
+    let now: Vec<&str> = texts
+        .iter()
+        .zip(&after)
+        .map(|(text, new)| new.as_deref().unwrap_or(text))
+        .collect();
+    if parse_all(&now).machines.iter().any(|m| m.name == name) {
+        return Err(not_edited());
+    }
+    Ok(after)
 }
 
 #[cfg(test)]
@@ -646,5 +773,153 @@ mod tests {
     #[test]
     fn the_valid_name_rule_is_the_one_the_config_check_applies() {
         assert!(valid_name("pi-2") && !valid_name("Pi"));
+    }
+
+    /// Into the local file, beside a `config.toml` that lists other machines: the local file gets the
+    /// machine (a new table in a file that has none), and `config.toml` is not touched.
+    #[test]
+    fn a_machine_goes_into_the_file_it_is_added_to() {
+        let shared = "[machines]\npi = \"pi\"\n";
+        let got = add_to(&[shared, ""], 1, "studio", "studio.local", None).unwrap();
+        assert_eq!(got, "[machines]\nstudio = \"studio.local\"\n");
+        let got = add_to(&[shared, "# this machine\n"], 1, "den", "den", Some("~/t")).unwrap();
+        assert_eq!(
+            got,
+            "# this machine\n\n[machines.den]\nssh = \"den\"\ntaw = \"~/t\"\n"
+        );
+        let got = add_to(&[shared, ""], 0, "studio", "studio.local", None).unwrap();
+        assert_eq!(got, "[machines]\npi = \"pi\"\nstudio = \"studio.local\"\n");
+    }
+
+    /// A local file that gives a machine of `config.toml` only its own `taw` is no line taw drops: the
+    /// two files make the machine whole, so a machine still goes into that file beside it.
+    #[test]
+    fn a_machine_goes_beside_a_local_table_that_only_finishes_one_of_config_tomls() {
+        let shared = "[machines.pi]\nssh = \"pi\"\n";
+        let local = "[machines.pi]\ntaw = \"~/bin/taw\"\n";
+        let got = add_to(&[shared, local], 1, "studio", "studio.local", None).unwrap();
+        assert_eq!(
+            got,
+            "[machines.pi]\ntaw = \"~/bin/taw\"\n\n[machines]\nstudio = \"studio.local\"\n"
+        );
+        let found = parse_all(&[shared, &got]);
+        assert_eq!(found.dropped, Vec::<String>::new());
+        assert_eq!(
+            found.machines,
+            vec![
+                crate::machine::Machine {
+                    name: "pi".to_string(),
+                    ssh: "pi".to_string(),
+                    taw: Some("~/bin/taw".to_string())
+                },
+                crate::machine::Machine {
+                    name: "studio".to_string(),
+                    ssh: "studio.local".to_string(),
+                    taw: None
+                },
+            ]
+        );
+        // The same table alone in config.toml, read with no other file, is still a line taw drops.
+        assert!(matches!(
+            add_to(&[local, ""], 0, "studio", "studio.local", None),
+            Err(EditError::Invalid(why)) if why.contains("a line taw drops")
+        ));
+    }
+
+    /// A name the other file lists is refused with the place of that file, and a destination a machine of
+    /// the other file has is refused in the words `taw config check` uses.
+    #[test]
+    fn a_name_or_destination_of_the_other_file_is_refused() {
+        let shared = "[machines]\npi = \"pi\"\n";
+        assert_eq!(
+            add_to(&[shared, ""], 1, "pi", "elsewhere", None),
+            Err(EditError::ListedIn {
+                name: "pi".to_string(),
+                at: 0
+            })
+        );
+        assert_eq!(
+            add_to(&["", "[machines.pi]\nssh = \"pi\"\n"], 0, "pi", "x", None),
+            Err(EditError::ListedIn {
+                name: "pi".to_string(),
+                at: 1
+            })
+        );
+        assert_eq!(
+            add_to(&[shared, ""], 1, "berry", "pi", None),
+            Err(EditError::Invalid(same_destination("berry", "pi", "pi")))
+        );
+        // Listed in the file it goes into: refused in the words one file has always had.
+        assert_eq!(
+            add_to(&[shared, ""], 0, "pi", "elsewhere", None),
+            Err(EditError::Listed("pi".to_string()))
+        );
+        // A bad name is said before anything about the files.
+        assert!(matches!(
+            add_to(&["[machines\n", ""], 1, "Bad", "h", None),
+            Err(EditError::Invalid(_))
+        ));
+    }
+
+    /// A line the table of the two files drops refuses the add, wherever it is, as it does in one file.
+    #[test]
+    fn a_dropped_line_of_the_other_file_refuses_the_add() {
+        let got = add_to(&["[machines]\nBad = \"x\"\n", ""], 1, "pi", "pi", None);
+        match got {
+            Err(EditError::Invalid(said)) => assert!(
+                said.starts_with(
+                    "the [machines] table has a line taw drops, so nothing is added (machines.Bad: "
+                ),
+                "{said}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A file that does not parse is named by its place, whichever file it is, and nothing is added.
+    #[test]
+    fn a_file_that_does_not_parse_is_named_by_its_place() {
+        for (texts, at) in [(["[machines\n", ""], 0), (["", "[x\n"], 1)] {
+            match add_to(&texts, 1, "pi", "pi", None) {
+                Err(EditError::Unparsed { at: got, why }) => {
+                    assert_eq!(got, at);
+                    assert!(!why.is_empty() && !why.contains('\n'), "{why:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                remove_from(&texts, "pi"),
+                Err(EditError::Unparsed { at: got, .. }) if got == at
+            ));
+        }
+    }
+
+    /// A machine comes out of each file that lists it, and the other is left alone.
+    #[test]
+    fn a_machine_is_removed_from_each_file_that_lists_it() {
+        let shared = "[machines]\npi = \"pi\"\nden = \"den\"\n";
+        let local = "[machines.pi]\ntaw = \"~/t\"\n[machines]\nstudio = \"s\"\n";
+        assert_eq!(
+            remove_from(&[shared, local], "den"),
+            Ok(vec![Some("[machines]\npi = \"pi\"\n".to_string()), None])
+        );
+        assert_eq!(
+            remove_from(&[shared, local], "studio"),
+            Ok(vec![
+                None,
+                Some("[machines.pi]\ntaw = \"~/t\"\n[machines]\n".to_string())
+            ])
+        );
+        assert_eq!(
+            remove_from(&[shared, local], "pi"),
+            Ok(vec![
+                Some("[machines]\nden = \"den\"\n".to_string()),
+                Some("[machines]\nstudio = \"s\"\n".to_string())
+            ])
+        );
+        assert_eq!(
+            remove_from(&[shared, local], "attic"),
+            Err(EditError::Unknown("attic".to_string()))
+        );
     }
 }

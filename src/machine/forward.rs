@@ -14,7 +14,7 @@ use crate::cli::envelope::{self, CODES};
 use crate::paths::Paths;
 
 use super::Machine;
-use super::config::{MachinesDoubt, config_file_word, load_machines};
+use super::config::{MachinesDoubt, load_machines};
 use super::ssh::{self, Mode, Ssh};
 
 /// The envelope id of what goes wrong on the way to a machine, before any verb has run there.
@@ -123,7 +123,7 @@ pub(crate) fn unknown_name(name: &str, machines: &[Machine], paths: &Paths) -> S
     if machines.is_empty() {
         format!(
             "taw: no machine called {name}: [machines] in {} lists none",
-            config_file_word(paths)
+            crate::config::files::words(paths)
         )
     } else {
         let yours: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();

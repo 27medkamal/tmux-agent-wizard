@@ -47,9 +47,16 @@ pub fn settings_text(
         ToastDelivery::Terminal => "terminal",
         ToastDelivery::System => "system",
     };
+    let local = paths.local_config_file();
     out.push_str(&format!("# config file: {}\n", paths.config_file.display()));
+    if local.exists() {
+        out.push_str(&format!(
+            "# local file:  {} (read over it)\n",
+            local.display()
+        ));
+    }
     out.push_str(&format!("# binary:      {}\n", taw_bin.display()));
-    if !paths.config_file.exists() {
+    if !paths.config_file.exists() && !local.exists() {
         out.push_str("# (no config file yet, so every value below is a default)\n");
     }
     out.push('\n');
@@ -223,6 +230,30 @@ mod tests {
         assert!(text.contains("[keys]"), "{text}");
         assert!(text.contains("[terminal]"), "{text}");
     }
+    /// The local file is named under the config file once it is there, and with either file there the
+    /// values are not said to be all defaults.
+    #[test]
+    fn the_settings_overlay_names_the_local_file_when_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::rooted_at(dir.path().to_path_buf(), dir.path().join("state"));
+        let cfg = Config::default();
+        let resolved = theme::resolve("catppuccin", &cfg.theme.custom);
+        let text = || settings_text(&cfg, &paths, &resolved, std::path::Path::new("taw"));
+        let none = text();
+        assert!(none.contains("(no config file yet"), "{none}");
+        assert!(!none.contains("# local file:"), "{none}");
+        std::fs::write(paths.local_config_file(), "[ui]\n").unwrap();
+        let local = text();
+        assert!(
+            local.contains(&format!(
+                "# local file:  {} (read over it)\n",
+                paths.local_config_file().display()
+            )),
+            "{local}"
+        );
+        assert!(!local.contains("(no config file yet"), "{local}");
+    }
+
     /// The dump no longer lists the theme keys among those with no effect, and says what `auto_switch` does when
     /// it is on, and nothing of the kind when it is off.
     #[test]

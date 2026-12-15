@@ -1903,8 +1903,8 @@ impl Watcher<'_> {
         })
     }
 
-    /// Re-reads `config.toml`, and drops the compiled manifest cache when the overrides or
-    /// the cached remote manifests changed.
+    /// Re-reads `config.toml` and `config.local.toml`, and drops the compiled manifest cache when
+    /// the overrides or the cached remote manifests changed.
     ///
     /// Called once per read, straight after the display read that carried `token`, so it
     /// costs a few `stat` calls and nothing more when nothing changed. A
@@ -1920,18 +1920,15 @@ impl Watcher<'_> {
             token,
         );
         if changed.config {
+            let files = crate::config::files::words(self.paths);
             match crate::config::load(self.paths) {
                 Ok(cfg) => {
-                    info!(
-                        "config changed; re-read {}",
-                        self.paths.config_file.display()
-                    );
+                    info!("config changed; re-read {files}");
                     self.cfg = cfg;
                 }
                 Err(err) => warn!(
-                    "config changed but {} could not be loaded, keeping the settings in \
-                     force: {err:#}",
-                    self.paths.config_file.display()
+                    "config changed but {files} could not be loaded, keeping the settings in \
+                     force: {err:#}"
                 ),
             }
             // A reload is also how a change to tmux's own environment reaches the hooks:

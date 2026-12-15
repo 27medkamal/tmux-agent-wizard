@@ -9,7 +9,8 @@
 //!
 //! Two triggers, checked together once per read:
 //!
-//! * **mtime.** `config.toml`'s own modification time, and a fingerprint of the manifest
+//! * **mtime.** `config.toml`'s own modification time and that of `config.local.toml` beside
+//!   it (the config is the two, [`crate::config::files`]), and a fingerprint of the manifest
 //!   override directory and of the remote manifest cache: the directory's own mtime and
 //!   each entry's name, mtime and length, so an added, removed or edited file counts
 //!   whatever its new mtime is (a `cp -p` or a restore from a backup puts back an older
@@ -40,7 +41,7 @@ pub const RELOAD_OPTION: &str = "@agent_wizard_reload";
 /// What changed since the watcher last looked.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changed {
-    /// `config.toml` should be re-read.
+    /// `config.toml` and `config.local.toml` should be re-read.
     pub config: bool,
     /// The compiled manifest cache should be dropped so the overrides and the cached
     /// remote manifests are read again.
@@ -56,7 +57,7 @@ impl Changed {
 /// What was on disk (and in `@agent_wizard_reload`) the last time the watcher looked.
 #[derive(Debug)]
 pub struct Tracker {
-    config_mtime: Option<SystemTime>,
+    config_mtime: [Option<SystemTime>; 2],
     overrides: Fingerprint,
     remote: Fingerprint,
     token: String,
@@ -68,14 +69,15 @@ impl Tracker {
     /// log a reload that changed nothing.
     pub fn new(config_file: &Path, override_dir: &Path, remote_dir: &Path, token: &str) -> Tracker {
         Tracker {
-            config_mtime: mtime(config_file),
+            config_mtime: config_mtimes(config_file),
             overrides: fingerprint(override_dir),
             remote: fingerprint(remote_dir),
             token: token.to_string(),
         }
     }
 
-    /// What changed, taking `token` as the current value of [`RELOAD_OPTION`].
+    /// What changed, taking `token` as the current value of [`RELOAD_OPTION`]. `config_file` is
+    /// `config.toml`; the local file beside it is looked at with it.
     ///
     /// A changed token reloads **both**: one option covers both verbs, and re-reading a
     /// config that did not change is a parse of a small file — far cheaper than a second
@@ -89,7 +91,7 @@ impl Tracker {
     ) -> Changed {
         let mut changed = Changed::default();
 
-        let config_mtime = mtime(config_file);
+        let config_mtime = config_mtimes(config_file);
         if config_mtime != self.config_mtime {
             self.config_mtime = config_mtime;
             changed.config = true;
@@ -113,6 +115,14 @@ impl Tracker {
         }
         changed
     }
+}
+
+/// The modification times of `config.toml` (`config_file`) and of `config.local.toml` beside it.
+fn config_mtimes(config_file: &Path) -> [Option<SystemTime>; 2] {
+    [
+        mtime(config_file),
+        mtime(&crate::paths::local_config_file_of(config_file)),
+    ]
 }
 
 /// One path's modification time, `None` when it does not exist or cannot be read.
@@ -232,6 +242,42 @@ mod tests {
 
         std::fs::remove_file(&config).unwrap();
         assert!(tracker.poll(&config, &overrides, &remote, "").config);
+    }
+
+    /// The local file beside `config.toml` is part of the config: making it, editing it and removing it
+    /// each reload the config, and leave the manifests alone.
+    #[test]
+    fn making_editing_or_removing_the_local_file_reloads_the_config_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let local = dir.path().join("config.local.toml");
+        let overrides = dir.path().join("agent-detection");
+        let remote = dir.path().join("remote");
+        std::fs::create_dir_all(&overrides).unwrap();
+
+        let mut tracker = Tracker::new(&config, &overrides, &remote, "");
+        assert!(!tracker.poll(&config, &overrides, &remote, "").any());
+
+        std::fs::write(&local, "[ui]\nconfirm_close = false\n").unwrap();
+        let changed = tracker.poll(&config, &overrides, &remote, "");
+        assert!(changed.config, "a local file made is a change");
+        assert!(!changed.manifests);
+        assert!(!tracker.poll(&config, &overrides, &remote, "").any());
+
+        set_mtime(&local, 5);
+        assert!(
+            tracker.poll(&config, &overrides, &remote, "").config,
+            "a local file edited is a change"
+        );
+        assert!(!tracker.poll(&config, &overrides, &remote, "").any());
+
+        std::fs::remove_file(&local).unwrap();
+        assert!(
+            tracker.poll(&config, &overrides, &remote, "").config,
+            "a local file removed is a change"
+        );
+        assert!(!tracker.poll(&config, &overrides, &remote, "").any());
     }
 
     #[test]

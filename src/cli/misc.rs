@@ -20,11 +20,11 @@ pub enum StatusCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
-    /// Validate config.toml and print diagnostics
+    /// Validate config.toml and config.local.toml, and print diagnostics
     Check,
-    /// Re-read config.toml in every live watcher
+    /// Re-read config.toml and config.local.toml in every live watcher
     Reload,
-    /// Remove the [keys] table from config.toml, leaving every other byte alone
+    /// Remove the [keys] table from config.toml and config.local.toml, leaving every other byte alone
     ResetKeys,
     /// Print the resolved config and state paths
     Path,
@@ -106,6 +106,27 @@ pub fn config_default() -> anyhow::Result<String> {
     Ok(config::DEFAULT_TOML.to_string())
 }
 
+/// `fields` with `local_config_file` after `config_file` when there is a `config.local.toml`: with none
+/// the answer is word for word what it was before the local file existed.
+pub(crate) fn with_local_file(paths: &crate::paths::Paths, fields: Value) -> Value {
+    let local = paths.local_config_file();
+    let Value::Object(map) = fields else {
+        return fields;
+    };
+    if !config::files::is_there(&local) {
+        return Value::Object(map);
+    }
+    let mut out = serde_json::Map::new();
+    for (key, value) in map {
+        let after = key == "config_file";
+        out.insert(key, value);
+        if after {
+            out.insert("local_config_file".to_string(), json!(local));
+        }
+    }
+    Value::Object(out)
+}
+
 fn level_name(level: Level) -> &'static str {
     match level {
         Level::Error => "error",
@@ -154,7 +175,10 @@ pub(crate) fn check_with_status(ctx: &Ctx) -> anyhow::Result<(Value, i32)> {
             .map(|d| json!({ "level": level_name(d.level), "message": d.message }))
             .collect::<Vec<_>>(),
     });
-    Ok((fields, if errors > 0 { CHECK_FAILED } else { 0 }))
+    Ok((
+        with_local_file(&ctx.paths, fields),
+        if errors > 0 { CHECK_FAILED } else { 0 },
+    ))
 }
 
 /// `config reload` — herdr's `server.reload_config`.
@@ -188,7 +212,7 @@ fn reload(ctx: &Ctx) -> anyhow::Result<Value> {
     } else {
         super::manifest::bump_reload(ctx)?
     };
-    Ok(json!({
+    let fields = json!({
         "status": status,
         "config_file": ctx.paths.config_file,
         "watchers_notified": notified,
@@ -196,14 +220,17 @@ fn reload(ctx: &Ctx) -> anyhow::Result<Value> {
             .iter()
             .map(|d| json!({ "level": level_name(d.level), "message": d.message }))
             .collect::<Vec<_>>(),
-    }))
+    });
+    Ok(with_local_file(&ctx.paths, fields))
 }
 
 fn path(ctx: &Ctx) -> anyhow::Result<Value> {
     let p = &ctx.paths;
+    let local = p.local_config_file();
     Ok(json!({
         "config_dir": p.config_dir,
         "config_file": p.config_file,
+        "local_config_file": local,
         "state_dir": p.state_dir,
         "override_dir": p.override_dir,
         "remote_manifest_dir": p.remote_manifest_dir,
@@ -211,6 +238,7 @@ fn path(ctx: &Ctx) -> anyhow::Result<Value> {
         "plugins_dir": p.plugins_dir,
         "logs_dir": p.logs_dir,
         "exists": p.config_file.exists(),
+        "local_exists": local.exists(),
     }))
 }
 

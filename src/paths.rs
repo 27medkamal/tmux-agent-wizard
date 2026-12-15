@@ -12,6 +12,15 @@
 
 use std::path::PathBuf;
 
+/// The name of the local config file, in the folder of `config.toml`: the settings of one machine,
+/// read over `config.toml` ([`crate::config::files`]).
+pub const LOCAL_CONFIG_NAME: &str = "config.local.toml";
+
+/// The local config file of the config file `config_file`: `config.local.toml` in its folder.
+pub fn local_config_file_of(config_file: &std::path::Path) -> PathBuf {
+    config_file.with_file_name(LOCAL_CONFIG_NAME)
+}
+
 /// Resolved filesystem locations tmux-agent-wizard reads and writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -57,6 +66,12 @@ impl Paths {
             config_dir,
             state_dir,
         }
+    }
+
+    /// `config.local.toml`, beside `config.toml` whatever folder that is in: the settings of this
+    /// machine alone, read over `config.toml`, so that a `config.toml` kept in git can leave them out.
+    pub fn local_config_file(&self) -> PathBuf {
+        local_config_file_of(&self.config_file)
     }
 
     /// Where ssh keeps its control sockets, one a machine (`<state>/m`). Made by the ssh runner
@@ -302,6 +317,10 @@ mod tests {
             PathBuf::from("/tmp/taw-test-config/config.toml")
         );
         assert_eq!(
+            paths.local_config_file(),
+            PathBuf::from("/tmp/taw-test-config/config.local.toml")
+        );
+        assert_eq!(
             paths.override_dir,
             PathBuf::from("/tmp/taw-test-config/agent-detection")
         );
@@ -342,6 +361,10 @@ mod tests {
             .join("tmux-agent-wizard");
         assert_eq!(paths.config_dir, expected_config);
         assert_eq!(paths.config_file, expected_config.join("config.toml"));
+        assert_eq!(
+            paths.local_config_file(),
+            expected_config.join("config.local.toml")
+        );
         assert_eq!(paths.state_dir, expected_state);
         assert_eq!(paths.sessions_dir, expected_state.join("sessions"));
     }

@@ -73,7 +73,8 @@ takes the whole client, with no bar.
 `$XDG_CONFIG_HOME/tmux-agent-wizard/config.toml`, falling back to
 `~/.config/tmux-agent-wizard/config.toml`. Run `taw config path` to see what's
 actually in effect. There's no first-run wizard: an absent file just means every
-default applies.
+default applies. A `config.local.toml` in the same folder is read over it, for what
+belongs to one machine alone; see "Settings for one machine" below.
 
 ```sh
 taw config default   # print the full default file, with comments, to stdout
@@ -254,6 +255,58 @@ A `dark_name` or `light_name` you leave out is `name`'s sibling for that mode
 `name = "tokyo-night"` stays tokyo-night. `taw app` outside tmux keeps `name`. With
 `auto_switch` on, `taw app` inside tmux asks tmux one more question each tick; the popup asks
 nothing extra.
+
+## Settings for one machine: `config.local.toml`
+
+A `config.toml` kept in a dotfiles repository is the same on every machine, but some settings
+belong to one machine alone: `[machines]` above all, since each machine lists the others. Git
+cannot leave part of a file out, so taw reads a second file, `config.local.toml`, from the folder
+`config.toml` is in. Keep what every machine shares in `config.toml`, keep what belongs to this
+machine in `config.local.toml`, and keep the local file out of git. Either file can be there
+without the other.
+
+taw reads `config.toml`, then `config.local.toml` over it:
+
+- A table in both files is merged key by key, at any depth: `[ui] preview = false` in the local
+  file leaves the rest of `config.toml`'s `[ui]` as it is.
+- Any other value in the local file, a word, a number or a list, replaces the one in
+  `config.toml`; a list is not added to.
+- `[machines]` lists both files' machines: those in `config.toml`, in its order, then those only
+  the local file names, in the order it gives them. A machine named in both keeps its place and
+  takes the local file's settings (two `[machines.<name>]` tables merge key by key, as any table
+  does).
+- The local file adds and changes; it cannot take a key out of `config.toml`. A machine that only
+  some of your machines should list goes in their local files, not in `config.toml`.
+
+```toml
+# config.toml, in git: what every machine shares
+[ui]
+depth = "all"
+layout = "flat"
+```
+
+```toml
+# config.local.toml, beside it and out of git: this machine's own
+[ui]
+preview = false
+
+[machines]
+studio = "studio.local"
+pi = "pi"
+```
+
+Each file has to parse on its own, and an error names the file it is in. `taw config check`
+checks the two as one config and names the file a wrong value is in; `taw config path` gives
+`local_config_file` and `local_exists` beside `config_file`, and `taw config check`, `reload` and
+`reset-keys` add `local_config_file` while the local file is there. A watcher re-reads the config when
+either file changes, `taw config reload` makes every live watcher re-read both, and the app picks
+up a change to `[machines]` in either file. `taw machine add` writes into `config.local.toml` when
+it is there and into `config.toml` when it is not, so make the local file (an empty one will do)
+before you add a machine you want kept out of git; `taw machine remove` takes the machine out of
+whichever file lists it. `taw config reset-keys` takes `[keys]` out of both files.
+
+If your dotfiles tool links the whole folder rather than the files in it, a `config.local.toml`
+made there lands in your dotfiles repository: add it to that repository's `.gitignore`.
 
 ## Status token (opt-in)
 

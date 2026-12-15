@@ -8455,6 +8455,108 @@ fn config_check_exits_1_on_an_error_and_0_on_a_warning_or_nothing() {
     }
 }
 
+/// `config.local.toml` beside `config.toml` is part of the config: `taw config path` names it and says
+/// whether it is there, `taw config check` reads it over `config.toml` and names it when it is the file
+/// that is wrong, and the commands that use the config run on the two as one.
+#[test]
+fn the_local_config_file_is_named_checked_and_read_over_config_toml() {
+    let f = Fixture::start();
+    let shared = f.config.path().join("config.toml");
+    let local = f.config.path().join("config.local.toml");
+
+    let paths = f.ok(&["config", "path"], "cli:config:path", "config_path");
+    assert_eq!(
+        paths["local_config_file"],
+        local.to_str().unwrap(),
+        "{paths}"
+    );
+    assert_eq!(paths["local_exists"], false, "{paths}");
+    let (checked, _) = f.config_check(0);
+    assert!(
+        checked.get("local_config_file").is_none(),
+        "with no local file the check answers as before: {checked}"
+    );
+
+    std::fs::write(&shared, "[ui]\ndepth = \"all\"\n").unwrap();
+    std::fs::write(&local, "[ui]\ndepth = \"sessions\"\n").unwrap();
+    let paths = f.ok(&["config", "path"], "cli:config:path", "config_path");
+    assert_eq!(paths["local_exists"], true, "{paths}");
+    let (checked, stderr) = f.config_check(0);
+    assert_eq!(checked["diagnostics"], serde_json::json!([]), "{checked}");
+    assert_eq!(
+        checked["local_config_file"],
+        local.to_str().unwrap(),
+        "{checked}"
+    );
+    assert_eq!(stderr, "", "a clean pair says nothing on stderr");
+
+    // A wrong word in the local file is said of the local file, and taw warns, naming both files,
+    // that it runs on the defaults.
+    std::fs::write(&local, "[ui]\ndepth = 3\n").unwrap();
+    let (checked, _) = f.config_check(1);
+    assert_eq!(
+        checked["diagnostics"][0]["message"],
+        format!(
+            "{}: [ui] depth: 3 is not one of sessions, agents, all",
+            local.display()
+        ),
+        "{checked}"
+    );
+    let (_, _, stderr) = f.run_raw(&["status"]);
+    assert!(
+        stderr.contains(&format!(
+            "taw: warning: using default settings, config {} and config.local.toml could not be \
+             loaded: deserializing {}: ",
+            shared.display(),
+            local.display()
+        )),
+        "{stderr}"
+    );
+
+    // A local file that does not parse is the file named.
+    std::fs::write(&local, "[ui\n").unwrap();
+    let (checked, _) = f.config_check(1);
+    let said = checked["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        said.starts_with(&format!("{}: ", local.display())),
+        "{checked}"
+    );
+}
+
+/// `taw config reset-keys` takes the `[keys]` table out of both files, since the popup reads the two as
+/// one, and leaves every other line of each as it was.
+#[test]
+fn config_reset_keys_takes_the_keys_out_of_both_files() {
+    let f = Fixture::start();
+    let shared = f.config.path().join("config.toml");
+    let local = f.config.path().join("config.local.toml");
+    std::fs::write(&shared, "[ui]\ndepth = \"all\"\n\n[keys]\nhelp = \"?\"\n").unwrap();
+    std::fs::write(&local, "# this machine\n\n[keys]\nnew_session = \"n\"\n").unwrap();
+    let reset = f.ok(&["config", "reset-keys"], "cli:config:reset-keys", "ok");
+    assert_eq!(reset["removed"], true, "{reset}");
+    assert_eq!(
+        reset["local_config_file"],
+        local.to_str().unwrap(),
+        "{reset}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&shared).unwrap(),
+        "[ui]\ndepth = \"all\"\n"
+    );
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "# this machine\n");
+
+    // With the table in the local file alone, it is still taken out.
+    std::fs::write(&local, "[keys]\nhelp = \"?\"\n[ui]\nlayout = \"flat\"\n").unwrap();
+    let reset = f.ok(&["config", "reset-keys"], "cli:config:reset-keys", "ok");
+    assert_eq!(reset["removed"], true, "{reset}");
+    assert_eq!(
+        std::fs::read_to_string(&local).unwrap(),
+        "[ui]\nlayout = \"flat\"\n"
+    );
+    let reset = f.ok(&["config", "reset-keys"], "cli:config:reset-keys", "ok");
+    assert_eq!(reset["removed"], false, "{reset}");
+}
+
 /// What `taw session candidates` is run against: a scratch `$HOME` with some folders, a fake
 /// `zoxide` that lists three of them, and the fixture's config with `project_dirs` set.
 struct Candidates {

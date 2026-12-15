@@ -457,6 +457,46 @@ fn a_machine_added_to_the_config_shows_while_the_app_runs_and_one_removed_goes()
     );
 }
 
+/// The machines of `config.local.toml` (kept out of a `config.toml` in git) are followed as those of
+/// `config.toml` are: a machine written there shows its rows without a restart, after studio's, and the
+/// local file removed takes them away and ends its ssh, with studio's connection kept throughout.
+#[test]
+fn a_machine_in_the_local_file_shows_while_the_app_runs_and_goes_with_the_file() {
+    let _own = Owned::new();
+    let pi = FarSide::with_session("pi", "orchard");
+    let rig = rig_with(&[&pi]);
+    start_app(&rig);
+    let studio = calls_for(&rig, "studio");
+    assert!(!studio.is_empty(), "studio is connected\n{}", seen(&rig));
+    assert!(calls_for(&rig, "pi").is_empty(), "pi is not listed yet");
+
+    rig.mac.write_local_config("[machines]\npi = \"pi\"\n");
+    expect_screen(&rig, "pi's session on the list", |screen| {
+        screen.contains("orchard")
+    });
+    let started = calls_for(&rig, "pi");
+    assert_eq!(started.len(), 1, "one connection to pi\n{}", seen(&rig));
+    assert!(alive(started[0]), "pi's ssh runs");
+    let screen = terminal_screen(&rig.term);
+    let (garden, orchard) = (screen.find("garden"), screen.find("orchard"));
+    assert!(
+        garden.is_some() && garden < orchard,
+        "studio's rows stay, before pi's:\n{screen}"
+    );
+
+    std::fs::remove_file(rig.mac.config_dir().join("config.local.toml")).unwrap();
+    expect_screen(&rig, "pi's rows gone", |screen| {
+        !screen.contains("orchard") && screen.contains("0:main")
+    });
+    expect(&rig, "pi's ssh ended", || !alive(started[0]));
+    assert_eq!(
+        calls_for(&rig, "studio"),
+        studio,
+        "studio's connection was kept\n{}",
+        seen(&rig)
+    );
+}
+
 /// A `[machines]` that cannot be told is said once, as at start, and studio goes on as it was; the file
 /// fixed is applied.
 #[test]

@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 
 use super::envelope::{CliError, UsageRefusal};
 use super::{Ctx, Output, Sub};
+use crate::config::files as config_files;
 use crate::machine::Machine;
-use crate::machine::config::{config_file_word, load_machines};
+use crate::machine::config::load_machines;
 use crate::machine::edit;
 use crate::machine::ssh::{self, Mode, Ssh};
 use crate::machine::wire::{self, Down, Hello};
@@ -30,7 +31,8 @@ pub enum Cmd {
     /// The machines in [machines], in the order the config lists them, with whether each is live
     List,
     /// Add a machine to [machines] in the config file, keeping every comment and line of it (a new file
-    /// when there is none). A running app picks it up within a couple of seconds
+    /// when there is none): config.local.toml when that file is there, else config.toml. A running app
+    /// picks it up within a couple of seconds
     Add {
         /// What the app, `--machine` and the headers call the machine: lowercase letters, digits, - and _,
         /// starting with a letter, at most 32 characters
@@ -42,7 +44,8 @@ pub enum Cmd {
         taw: Option<String>,
     },
     /// Remove a machine from [machines] in the config file: its line, or its [machines.<name>] table, and
-    /// nothing else. A running app stops showing it within a couple of seconds
+    /// nothing else, in config.toml and in config.local.toml, whichever lists it. A running app stops
+    /// showing it within a couple of seconds
     Remove {
         /// The machine to remove, as `taw machine list` names it
         name: String,
@@ -267,20 +270,35 @@ fn terminal_name() -> Option<String> {
 /// What `add` and `remove` say of the app: a running app looks at the config file and picks the edit up.
 const APP_NOTE: &str = "A running app picks this up within a couple of seconds.";
 
-/// The config file as it is now: the file that is written (the target of a link, so that a config kept
-/// elsewhere stays a link), its text ("" for a file that is not there), and its permissions.
-fn read_config(ctx: &Ctx) -> anyhow::Result<(PathBuf, String, Option<std::fs::Permissions>)> {
-    let path = &ctx.paths.config_file;
+/// A config file as it is now: what it is called (`~` for the home folder), the file that is written (the
+/// target of a link, so that a config kept elsewhere stays a link), its text ("" for a file that is not
+/// there), its permissions, and whether it is there at all.
+struct ConfigFile {
+    word: String,
+    target: PathBuf,
+    text: String,
+    permissions: Option<std::fs::Permissions>,
+    there: bool,
+}
+
+/// The config file at `path` as it is now ([`ConfigFile`]).
+fn read_config(path: &Path) -> anyhow::Result<ConfigFile> {
+    let word = config_files::word(path);
     let unread = |why: String| {
         CliError::invalid_argument(format!(
-            "config {} could not be read ({})",
-            config_file_word(&ctx.paths),
+            "config {word} could not be read ({})",
             crate::config::one_line(&why)
         ))
     };
     match std::fs::symlink_metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((path.clone(), String::new(), None));
+            return Ok(ConfigFile {
+                word: word.clone(),
+                target: path.to_path_buf(),
+                text: String::new(),
+                permissions: None,
+                there: false,
+            });
         }
         Err(err) => return Err(unread(err.to_string())),
         Ok(_) => {}
@@ -288,52 +306,89 @@ fn read_config(ctx: &Ctx) -> anyhow::Result<(PathBuf, String, Option<std::fs::Pe
     let target = std::fs::canonicalize(path).map_err(|err| unread(err.to_string()))?;
     let text = std::fs::read_to_string(&target).map_err(|err| unread(err.to_string()))?;
     let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
-    Ok((target, text, permissions))
+    Ok(ConfigFile {
+        word,
+        target,
+        text,
+        permissions,
+        there: true,
+    })
 }
 
-/// Writes the new text of the config whole, as the file had its permissions.
-fn write_config(
-    ctx: &Ctx,
-    target: &Path,
-    text: &str,
-    permissions: Option<std::fs::Permissions>,
-) -> anyhow::Result<()> {
-    crate::atomic_file::write_whole(target, text, "config.toml").map_err(|err| {
-        anyhow::anyhow!(
-            "config {} could not be written ({err})",
-            config_file_word(&ctx.paths)
-        )
-    })?;
-    if let Some(permissions) = permissions {
+/// Both config files as they are now: `config.toml`, then `config.local.toml`.
+fn read_configs(ctx: &Ctx) -> anyhow::Result<Vec<ConfigFile>> {
+    config_files::in_order(&ctx.paths)
+        .iter()
+        .map(|path| read_config(path))
+        .collect()
+}
+
+/// Writes the new text of a config file whole, as the file had its permissions.
+fn write_config(file: &ConfigFile, text: &str) -> anyhow::Result<()> {
+    crate::atomic_file::write_whole(&file.target, text, "config.toml")
+        .map_err(|err| anyhow::anyhow!("config {} could not be written ({err})", file.word))?;
+    if let Some(permissions) = &file.permissions {
         // The file keeps the permissions it had; a failure here leaves the ones the atomic write
         // gave it, readable by you alone.
-        let _ = std::fs::set_permissions(target, permissions);
+        let _ = std::fs::set_permissions(&file.target, permissions.clone());
     }
     Ok(())
 }
 
+/// An edit's refusal in the words a person reads, the file it is about named by its words.
+fn edit_refused(files: &[ConfigFile], err: edit::EditError) -> anyhow::Error {
+    match err {
+        edit::EditError::Unknown(_) => CliError::not_found(err.to_string()),
+        edit::EditError::ListedIn { ref name, at } => CliError::invalid_argument(format!(
+            "a machine named {name} is already listed in {}",
+            files[at].word
+        )),
+        edit::EditError::Unparsed { at, ref why } => CliError::invalid_argument(format!(
+            "config {} does not parse, so it is left as it is ({why})",
+            files[at].word
+        )),
+        err => CliError::invalid_argument(err.to_string()),
+    }
+}
+
+/// `taw machine add`: the machine goes into `config.local.toml` when that file is there, so that a
+/// `config.toml` kept in git is not touched, and into `config.toml` when it is not.
 fn add(ctx: &Ctx, name: &str, ssh_host: &str, taw: Option<&str>) -> anyhow::Result<Value> {
-    let (target, text, permissions) = read_config(ctx)?;
-    let text = edit::add(&text, name, ssh_host, taw)
-        .map_err(|err| CliError::invalid_argument(err.to_string()))?;
-    write_config(ctx, &target, &text, permissions)?;
+    let files = read_configs(ctx)?;
+    let into = files.iter().rposition(|file| file.there).unwrap_or(0);
+    let texts: Vec<&str> = files.iter().map(|file| file.text.as_str()).collect();
+    let text =
+        edit::add_to(&texts, into, name, ssh_host, taw).map_err(|err| edit_refused(&files, err))?;
+    write_config(&files[into], &text)?;
     Ok(json!({
         "machine": { "name": name, "destination": ssh_host, "taw": taw },
-        "config": config_file_word(&ctx.paths),
+        "config": files[into].word,
         "note": APP_NOTE,
     }))
 }
 
+/// `taw machine remove`: the machine comes out of each config file that lists it.
 fn remove(ctx: &Ctx, name: &str) -> anyhow::Result<Value> {
-    let (target, text, permissions) = read_config(ctx)?;
-    let text = edit::remove(&text, name).map_err(|err| match err {
-        edit::EditError::Unknown(_) => CliError::not_found(err.to_string()),
-        err => CliError::invalid_argument(err.to_string()),
-    })?;
-    write_config(ctx, &target, &text, permissions)?;
+    let files = read_configs(ctx)?;
+    let texts: Vec<&str> = files.iter().map(|file| file.text.as_str()).collect();
+    let after = edit::remove_from(&texts, name).map_err(|err| edit_refused(&files, err))?;
+    // The local file first: a write that fails after it leaves config.toml's machine as it was, and
+    // the error says which file has already lost it.
+    let mut written: Vec<&str> = Vec::new();
+    for (file, text) in files.iter().zip(&after).rev() {
+        if let Some(text) = text {
+            write_config(file, text).map_err(|err| match written.as_slice() {
+                [] => err,
+                done => anyhow::anyhow!("{err}; {name} is already out of {}", done.join(" and ")),
+            })?;
+            written.push(file.word.as_str());
+        }
+    }
+    written.reverse();
     Ok(json!({
         "removed": name,
-        "config": config_file_word(&ctx.paths),
+        "config": written.join(" and "),
+        "configs": written,
         "note": APP_NOTE,
     }))
 }
@@ -725,7 +780,7 @@ fn check(ctx: &Ctx, name: Option<&str>, json: bool, deadline: Duration) -> anyho
         }
         println!(
             "no machines in [machines] ({})",
-            config_file_word(&ctx.paths)
+            config_files::words(&ctx.paths)
         );
         return Ok(Output::Exit(0));
     }

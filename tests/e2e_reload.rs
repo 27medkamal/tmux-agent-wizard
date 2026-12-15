@@ -188,6 +188,48 @@ fn a_live_watcher_re_reads_its_config_its_manifest_overrides_and_the_remote_cach
     );
 }
 
+/// `config.local.toml` is part of the config a live watcher follows: written beside a `config.toml`
+/// that turns notifications off, it turns them on, the watcher notices it by itself (no
+/// `taw config reload`), and the next notification is delivered under the two files' settings.
+#[test]
+fn a_live_watcher_follows_the_local_file_and_its_settings_take_effect() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let recorder = NotifyRecorder::new(tmp.path());
+    let w = watched_agent(
+        CONFIG_OFF,
+        vec![(
+            "TAW_NOTIFY_CMD".to_string(),
+            recorder.script.display().to_string(),
+        )],
+    );
+    let (server, pane) = (&w.server, w.pane.as_str());
+    assert!(
+        !watcher_log(server, pane).contains("config changed"),
+        "the watcher reported a reload before anything changed:\n{}",
+        watcher_log(server, pane)
+    );
+
+    server.write_local_config("[ui.toast]\ndelivery = \"system\"\ndelay_seconds = 0\n");
+    assert!(
+        wait_for_log(server, pane, "config changed"),
+        "the watcher never read the new local file:\n{}",
+        watcher_log(server, pane)
+    );
+    assert!(
+        recorder.matching("blocked").is_empty(),
+        "nothing was delivered before the agent was blocked: {:?}",
+        recorder.lines()
+    );
+    w.fake.signal("-USR2");
+    assert!(
+        wait_for(|| !recorder.matching("blocked").is_empty(), AGENT),
+        "the local file's delivery = system never took effect; state {:?}, delivered {:?}",
+        server.pane_opt(pane, "@agent_state"),
+        recorder.lines()
+    );
+}
+
 #[test]
 fn config_reload_and_manifest_reload_force_a_re_read_and_count_live_watchers() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

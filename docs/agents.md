@@ -299,7 +299,7 @@ carry a `taw_` prefix and never touch the vendored manifests. Claude's eight:
 |---|---|---|
 | `taw_live_turn_working_dot` | working | the spinner line when Claude is showing `●` rather than one of the seven glyphs herdr's rule knows |
 | `taw_live_turn_working_vim_footer` | working | herdr's footer rule, tolerant of vim mode's `-- INSERT --` prefix |
-| `taw_background_shell_working` | working | a completion line that ends with what is still running (`· 1 shell still running`, `· 2 shells, 1 monitor still running`), or a footer that counts shells, monitors, agents or tasks, before the `← N agents` key or without it |
+| `taw_background_shell_working` | working | a completion line that ends with what is still running (`· 1 shell still running`, `· 2 shells, 1 monitor still running`), drawn in the first column after a spinner frame, or a footer that counts shells, monitors, agents, tasks, workflows or MCP tasks: after the permission mode (`⏵⏵`, plan mode's `⏸`, `? for shortcuts`), after vim's mode alone, or before the `← N agents` key. A footer with the count and nothing else is not read, because a reply's line can be the same words |
 | `taw_background_agents_working_asterisk` | working | `✳ Waiting for N background agents to finish`: herdr's own wait rule, in the one spinner frame it misses |
 | `taw_api_retry_working` | working | `✻ Waiting for API response · will retry in 2m 40s` (or `· next try in`, `· retrying`, `· attempt N`) right above the prompt box: a turn waiting to send its request again, which read as the prompt box alone, `done`, for as long as the wait lasted |
 | `taw_stop_hooks_working` | working | a turn running its Stop hooks after the reply: still working, not done |
@@ -331,7 +331,10 @@ ends such a turn with its summary (`✻ Churned for 9s · done 2:24 pm · 2 shel
 still running`), and the footer keeps counting them (`⏵⏵ auto mode on · 2 shells, 1 monitor
 · ← 2 agents`): the pane stays `working` through both, so `taw agent wait --state done`
 waits for the last of them. The `← N agents` key alone, which Claude shows whether or not
-an agent runs, is no work.
+an agent runs, is no work. The footer was captured in auto mode; in plan mode and default
+mode taw reads the same pieces with the mode part changed or gone, and a footer that shows
+the count with nothing else on its line is not read there, so a turn that ended with no
+summary line (a short reply to a monitor's event) can read `done` while the task runs.
 
 **The sub-agent list.** `taw_subagent_running` reads the list Claude draws under its
 prompt box, so a pane whose main agent is idle stays `working` until the last sub-agent

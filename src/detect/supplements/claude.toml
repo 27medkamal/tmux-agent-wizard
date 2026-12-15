@@ -133,6 +133,18 @@ line_regex = ['^\s*-- [A-Z]+ --\s+[⏸⏵].*esc to interrupt(?:\s|·|$)']
 # middle of the work, then `working` again at the monitor's next event. The `← N agents` part
 # counts nothing by itself (it is there with no sub-agent running), so only a count of tasks before
 # it is read.
+#
+# The summary counts only in the first column after a spinner frame, where Claude draws it: a
+# reply's lines start with its bullet or two blanks, so a reply that quotes the summary (a pasted
+# bug report) is no work. `●` is the reply bullet off macOS and reduced motion's still frame, so a
+# `●` line counts only in the summary's own shape, a verb and its time (`● Churned for 9s · ...`).
+#
+# The footer count counts after the mode Claude shows: `⏵⏵` (auto mode, accept edits), `⏸` (plan
+# mode) or `? for shortcuts`; after vim's mode alone, where no permission mode is shown; or before
+# a key hint (`· ← 2 agents`, an arrow and its words). Only the auto mode footer was captured
+# (2.1.258 and 2.1.340); the others are read as the same pieces with the mode part changed or gone.
+# A footer that holds the count and nothing else is not read: a reply's indented line can be the
+# same words, and there the summary is the sign that still counts.
 [[rules]]
 id = "taw_background_shell_working"
 state = "working"
@@ -140,8 +152,10 @@ priority = 965
 region = "bottom_non_empty_lines(12)"
 visible_working = true
 any = [
-  { line_regex = ['· [1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)* still running\s*$'] },
-  { line_regex = ['^\s*(?:-- [A-Z]+ --\s+)?⏵⏵ .*· [1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)*(?:\s+·\s+←[^·\n]*)?\s*$'] },
+  { line_regex = ['^(?:[*·✢✳✶✻✽] +\S|● +[A-Z][a-z]+ for \d)[^\n]*· [1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)* still running\s*$'] },
+  { line_regex = ['^\s*(?:-- [A-Z]+ --\s+)?(?:⏵⏵|⏸|\? for shortcuts).*·\s+[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)*(?:\s+·\s+[←↓][^·\n]*)?\s*$'] },
+  { line_regex = ['^\s*-- [A-Z]+ --\s+[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)*(?:\s+·\s+[←↓][^·\n]*)?\s*$'] },
+  { line_regex = ['^\s*[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?(?:,? (?:and )?[1-9]\d* (?:shell|monitor|agent|task|workflow|MCP task)s?)*\s+·\s+[←↓][^·\n]*\s*$'] },
 ]
 # The legacy blocker's own gates as well, as `taw_subagent_running` carries them below: a
 # plan approval, an edit approval without the Esc footer, the review page of a
@@ -181,14 +195,17 @@ line_regex = ['^\s*\x{2733}\s+Waiting for [1-9]\d* background agents? to finish\
 # frame read as the prompt box alone, `done`, in the middle of the turn, and `working` again once
 # the request went. Its other forms put `· next try in`, `· retrying, waiting up to` or
 # `· attempt N` after the same words. Only the line right above the prompt box counts, and only with
-# a spinner glyph in front: Claude starts no line of a reply with one.
+# a spinner frame in the first column, where Claude starts no line of a reply with one. `●` is the
+# reply bullet off macOS and reduced motion's still frame, so a `●` line counts only with one of the
+# retry's own parts after the words. A row Claude draws under the line (a `⎿ Tip:`) would hide it:
+# no capture has shown one under this line, and the turn then reads `done` as it did before.
 [[rules]]
 id = "taw_api_retry_working"
 state = "working"
 priority = 965
 region = "last_non_empty_above_prompt_box"
 visible_working = true
-line_regex = ['^\s*[*·✢✳✶✻✽●]\s+Waiting for API response(?:\s+·\s.*)?\s*$']
+line_regex = ['^(?:[*·✢✳✶✻✽] +Waiting for API response(?: +·\s.*)?|● +Waiting for API response +· (?:will retry in \d|next try in \d|retrying[ ,]|attempt \d)[^\n]*)\s*$']
 
 [[rules]]
 id = "taw_stop_hooks_working"

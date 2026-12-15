@@ -871,12 +871,20 @@ fn claude_2_1_340_turn_waiting_to_retry_the_api_is_working() {
         ),
         ("✽ Waiting for API response · attempt 3", true),
         ("✶ Waiting for API response", true),
+        // Reduced motion's still frame, with the retry's own words after it.
+        ("● Waiting for API response · will retry in 9s", true),
+        ("● Waiting for API response · attempt 3", true),
         (
             "⏺ Claude said: Waiting for API response · will retry in 9s",
             false,
         ),
         ("  Waiting for API response · will retry in 9s", false),
         ("✻ Worked for 38s · done 2:41 pm", false),
+        // `●` is the reply bullet off macOS: a reply that starts with the words is no wait.
+        ("● Waiting for API response is what the spinner says", false),
+        ("● Waiting for API response", false),
+        // A reply's indented line is never the spinner, whatever its first character.
+        ("  ✻ Waiting for API response · attempt 3", false),
     ] {
         let e = evaluate(
             &claude_with_supplement(),
@@ -976,15 +984,36 @@ fn claude_background_task_lists_read_working_in_each_shape() {
         "⏵⏵ auto mode on · 2 shells, 1 monitor · ← 2 agents",
         "⏵⏵ accept edits on · 1 monitor · ← for agents",
         "-- NORMAL -- ⏵⏵ auto mode on · 3 tasks",
+        // Plan mode, and default mode, which shows no permission mode: the same pieces with the
+        // mode part changed or gone.
+        "⏸ plan mode on (shift+tab to cycle) · 1 shell",
+        "-- INSERT -- ⏸ plan mode on · 1 shell · ← 2 agents",
+        "? for shortcuts · 2 shells, 1 monitor",
+        "-- INSERT -- 1 shell · ← 2 agents",
+        "-- NORMAL -- 2 tasks",
+        "1 shell · ← 2 agents",
     ] {
         assert_eq!(read("✻ Worked for 38s", footer), working, "{footer}");
     }
+    // Reduced motion's still frame on the summary, in the summary's own shape.
+    assert_eq!(
+        read(
+            "● Churned for 9s · done 2:24 pm · 2 shells, 1 monitor still running",
+            "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents"
+        ),
+        working
+    );
     // No count of tasks: the agents key, the mode's hint, or a reply that says "still running".
     let idle = (AgentState::Idle, Some("live_prompt_box".to_string()));
     for footer in [
         "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents",
         "⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
         "⏵⏵ auto mode on · ← 1 shell",
+        "⏸ plan mode on · ← 2 agents",
+        // A status line's own count, after its other parts, is not Claude's.
+        "ctx 237K · Opus 5.5 · 3 tasks",
+        // A count with nothing else on its line is not read: a reply's line can be the same.
+        "2 tasks",
     ] {
         assert_eq!(read("✻ Worked for 38s", footer), idle, "{footer}");
     }
@@ -995,6 +1024,20 @@ fn claude_background_task_lists_read_working_in_each_shape() {
         ),
         idle
     );
+    // A reply that quotes a summary (a pasted bug report) is no work: the summary is drawn in the
+    // first column after a spinner frame, and a reply's lines start with its bullet or two blanks.
+    for reply in [
+        "⏺ The footer said: ✻ Churned for 9s · 2 shells still running",
+        "  ✻ Churned for 9s · done 2:24 pm · 2 shells still running",
+        "  the pane read done · 2 shells still running",
+        "● The pane read done · 2 shells still running",
+    ] {
+        assert_eq!(
+            read(reply, "-- INSERT -- ⏵⏵ auto mode on · ← 2 agents"),
+            idle,
+            "{reply}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

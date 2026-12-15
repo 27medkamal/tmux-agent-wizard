@@ -202,9 +202,20 @@ fn default_data_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".gemini").join("antigravity-cli"))
 }
 
+/// How long `lsof` has to list a process's open files before it is ended: it runs on the watcher's
+/// thread for the pane, and one held up by a mount that does not answer would stop that pane's reads
+/// for good.
+const LSOF_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How often a running `lsof` is looked at.
+const LSOF_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Where macOS keeps `lsof`: the `PATH` of a tmux job, the watcher's, may hold no `/usr/sbin`.
+const SYSTEM_LSOF: &str = "/usr/sbin/lsof";
+
 /// The paths of the files and folders the process `pid` holds open: the targets of `/proc/<pid>/fd`
-/// where the system has it (Linux), and `lsof -p <pid>` elsewhere (macOS), its `n` (name) fields.
-/// `None` when neither can be read. Only paths come out; nothing is logged.
+/// where the system has it (Linux), and `lsof -p <pid>` elsewhere (macOS), its `n` (name) fields,
+/// within [`LSOF_WITHIN`]. `None` when neither can be read. Only paths come out; nothing is logged.
 pub fn open_files(pid: u32) -> Option<Vec<String>> {
     let fd = PathBuf::from(format!("/proc/{pid}/fd"));
     if let Ok(entries) = std::fs::read_dir(&fd) {
@@ -216,14 +227,26 @@ pub fn open_files(pid: u32) -> Option<Vec<String>> {
                 .collect(),
         );
     }
-    let out = std::process::Command::new("lsof")
-        .args(["-n", "-P", "-w", "-b", "-Fn", "-p", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let program = if Path::new(SYSTEM_LSOF).is_file() {
+        SYSTEM_LSOF
+    } else {
+        "lsof"
+    };
+    let mut lsof = std::process::Command::new(program);
+    lsof.args(["-n", "-P", "-w", "-b", "-Fn", "-p", &pid.to_string()]);
     // lsof exits 1 when some of what it was asked for was not found, with the rest printed.
-    Some(names_of_lsof(&String::from_utf8_lossy(&out.stdout)))
+    let out = output_within(lsof, LSOF_WITHIN)?;
+    Some(names_of_lsof(&String::from_utf8_lossy(&out)))
+}
+
+/// What `command` wrote to its standard output, once it has ended by itself within `bound`, however
+/// it ended; `None` when it could not be started or the bound passed first, and then it is ended
+/// and reaped ([`crate::machine::bounded::run`]).
+fn output_within(command: std::process::Command, bound: std::time::Duration) -> Option<Vec<u8>> {
+    match crate::machine::bounded::run(&mut (), command, bound, LSOF_LOOK, |_| false, |_| {}) {
+        crate::machine::bounded::Ran::Done { stdout, .. } => Some(stdout),
+        _ => None,
+    }
 }
 
 /// The `n` fields `lsof -Fn` printed: one per line, after the `n`.
@@ -238,6 +261,30 @@ fn names_of_lsof(out: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that does not end in time gives nothing, and is not waited for past its bound; one
+    /// that ends gives what it wrote, whatever its exit status.
+    #[test]
+    fn a_listing_that_does_not_end_in_time_gives_nothing() {
+        let began = std::time::Instant::now();
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30");
+        assert_eq!(
+            output_within(sleep, std::time::Duration::from_millis(200)),
+            None
+        );
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        let mut printed = std::process::Command::new("sh");
+        printed.args(["-c", "printf 'n/tmp/a\\n'; exit 1"]);
+        assert_eq!(
+            output_within(printed, std::time::Duration::from_secs(10)).as_deref(),
+            Some(b"n/tmp/a\n".as_slice())
+        );
+    }
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()

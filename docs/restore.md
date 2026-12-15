@@ -119,13 +119,15 @@ its conversation only when a prompt starts, so a pane saved before that, or one 
 installed, had nothing to resume. The watcher finds the conversation itself: each running agy holds
 one lock file open, `presence/<conversation>.lock` under `~/.gemini/antigravity-cli`, and the
 watcher of a pane whose agy has no conversation recorded looks at the files the agy process has open
-(`/proc/<pid>/fd` on Linux, `lsof` on macOS) at most every 10 seconds until it finds one, and writes
-it with the transcript's path when that file is there. An agy started with `--conversation <id>`
-(or `-r`, `--resume`), by hand or by `taw agent start --kind agy -- --conversation <id>`, is read off
-its arguments first. An agy that has had no prompt yet has no conversation, and is saved as a plain
-agy. The flags kept are agy's own: `--model`, `--effort`, `--mode` and `--agent` with their values,
-and `--dangerously-skip-permissions` and `--sandbox`, read and kept as Claude's are, so the line is
-`agy --model <model> --mode plan --conversation <id>`.
+(`/proc/<pid>/fd` on Linux, `lsof` on macOS, given 2 seconds) at most every 10 seconds until it
+finds one, and writes it with the transcript's path when that file is there. An agy started with
+`--conversation <id>` (or `-r`, `--resume`), by hand or by `taw agent start --kind agy --
+--conversation <id>`, is read off its arguments first. An agy that has had no prompt yet has no
+conversation, and is saved as a plain agy. Once a conversation is recorded the watcher stops
+looking, so one that an agy with no hook switches to later is not seen, and a restore resumes the
+one found first. The flags kept are agy's own: `--model`, `--effort`, `--mode` and `--agent` with
+their values, and `--dangerously-skip-permissions` and `--sandbox`, read and kept as Claude's are,
+so the line is `agy --model <model> --mode plan --conversation <id>`.
 
 An agent can also report, itself, the command that resumes its session: `taw pane report-agent
 ... -- <command...>`, from its own code or its own hook (see "Report an agent of your own"). A

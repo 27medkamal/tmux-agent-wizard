@@ -15,8 +15,9 @@
 //! ([`kept_for`], [`AGY_WITH_VALUE`], [`AGY_ALONE`]): `agy --model claude-opus-5-5-high` comes back as
 //! `agy --model claude-opus-5-5-high --conversation <id>`. They are read from the agy process when its
 //! hook reports the conversation, or when the watcher finds the conversation itself
-//! (`crate::agy_session`). Not the flags that choose a conversation (`--conversation`, `-r`,
-//! `--resume`, `--continue`, `-c`), print mode or a prompt.
+//! (`crate::agy_session`), and from the arguments `taw agent start` was given with a conversation's
+//! id. Not the flags that choose a conversation (`--conversation`, `-r`, `--resume`, `--continue`,
+//! `-c`), print mode or a prompt.
 
 /// The pane option that holds the kept flags, as a JSON list of words ([`encode`]). It is part of an
 /// agent's record: it goes when the agent leaves the pane or another takes it.

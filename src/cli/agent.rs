@@ -1489,6 +1489,21 @@ fn start(
         } else {
             store::set_text_option(&ctx.tmux, &pane_id, "@agent_session_id", id)
                 .map_err(|e| CliError::tmux(format!("setting @agent_session_id: {e:#}")))?;
+            // The flags that set how its session runs go with the id, as the watcher writes them
+            // with a conversation it finds: an agy with no hook reports none, and the watcher does
+            // not look for a session the pane already holds, so a restore would type the id alone.
+            let flags = start_flags(&identified_kind, agent_args);
+            if !flags.is_empty() {
+                store::set_text_option(
+                    &ctx.tmux,
+                    &pane_id,
+                    crate::claude_flags::OPTION,
+                    &crate::claude_flags::encode(&flags),
+                )
+                .map_err(|e| {
+                    CliError::tmux(format!("setting {}: {e:#}", crate::claude_flags::OPTION))
+                })?;
+            }
         }
     }
 
@@ -1565,6 +1580,15 @@ fn start(
         pane_info.agent.state = Some(ready);
     }
     Ok(json!({ "agent": context::agent_json(&pane_info) }))
+}
+
+/// The flags of `agent_args` that set how an agent of `kind` runs its session, as a restore types them
+/// again ([`crate::claude_flags::kept_for`]): Claude's and agy's, none for another kind.
+fn start_flags(kind: &str, agent_args: &[String]) -> Vec<String> {
+    let argv: Vec<String> = std::iter::once(kind.to_string())
+        .chain(agent_args.iter().cloned())
+        .collect();
+    crate::claude_flags::kept_for(kind, Some(&argv))
 }
 
 /// The line `agent start` types for the agent `kind` with `agent_args`: the kind's command and each
@@ -2599,6 +2623,23 @@ mod tests {
             || {},
         );
         assert_eq!(pid.recorded, Some(702));
+    }
+
+    /// The flags an agent is started with that set how its session runs are kept with the id its
+    /// arguments name, for a restore to type again; the id itself and every other argument are not.
+    #[test]
+    fn agent_start_keeps_the_flags_that_set_how_the_session_runs() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let id = "5b14c069-6c88-472d-aefc-85fac5fc0f60";
+        assert_eq!(
+            start_flags(
+                "agy",
+                &args(&["--model", "m", "--conversation", id, "--mode", "plan"])
+            ),
+            ["--model", "m", "--mode", "plan"]
+        );
+        assert!(start_flags("agy", &args(&["--conversation", id])).is_empty());
+        assert!(start_flags("codex", &args(&["resume", id, "--model", "m"])).is_empty());
     }
 
     /// agy is waited for only while taw's rules are on: with them off nothing reads agy at its

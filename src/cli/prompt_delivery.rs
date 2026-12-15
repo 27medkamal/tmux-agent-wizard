@@ -102,6 +102,9 @@ impl Pane for LivePane<'_> {
 /// 5. the screen is read until the box no longer holds the text, for up to [`SUBMIT_SETTLE`]; a
 ///    prompt still there then has step 3 and its Enter once more.
 ///
+/// Before step 1 the text's escape characters are taken off. Text then empty is not pasted (steps 3
+/// and 4 only), and white space alone is pasted with no look at the box (steps 1, 3 and 4).
+///
 /// What it answers is what the paste and the first Enter did (a send held back, a pane that stopped
 /// taking input): the second Enter is a repair, and what it does is not the verb's answer. A screen
 /// that cannot be read is taken as the prompt gone in.

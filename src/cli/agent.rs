@@ -1512,7 +1512,7 @@ fn start(
     if sandbox.is_some() {
         return Ok(json!({ "agent": context::agent_json(&pane_info) }));
     }
-    let ready = if waits_for_ready(&identified_kind) {
+    let ready = if waits_for_ready(&identified_kind, ctx.cfg.detection.supplements) {
         let budget = remaining_budget(timeout, began.elapsed());
         let ready = await_ready(ctx, &pane_id, &identified_kind, &mut launching, budget).map_err(
             |err| match err.downcast_ref::<CliError>() {
@@ -1532,26 +1532,30 @@ fn start(
     // not know) was named by the process in front for a moment, and its shell is back at its prompt
     // soon after: the verb says so, as it does for a shell that came back before the agent was seen,
     // and takes off what it recorded for an agent that is not there. One that drew its prompt or a
-    // dialog was past that.
+    // dialog was past that. One that exits later in the wait for its prompt (a login that failed,
+    // `No, exit` at agy's trust question) is said to have exited before it drew it.
     let back = match ready {
-        Ready::ShellBack => true,
-        Ready::State(_) => false,
+        Ready::ShellBack => Some(seen.elapsed() <= SAID_AT_ONCE_WITHIN),
+        Ready::State(_) => None,
         Ready::Unread => exited_at_once(
             &ctx.tmux,
             &pane_id,
             &mut launching,
             seen,
             remaining_budget(timeout, began.elapsed()),
-        ),
+        )
+        .then_some(true),
     };
-    if back {
+    if let Some(at_once) = back {
         if let Err(err) = store::forget_agent_and(&ctx.tmux, &pane_id, &forgotten()) {
-            log::debug!("taking off the record of an agent that exited at once: {err:#}");
+            log::debug!("taking off the record of an agent that exited: {err:#}");
         }
         found.put_back(&ctx.tmux, &pane_id);
-        return Err(CliError::agent_not_started(launch::exited_at_once_message(
-            kind, pane,
-        )));
+        return Err(CliError::agent_not_started(if at_once {
+            launch::exited_at_once_message(kind, pane)
+        } else {
+            launch::exited_before_its_prompt_message(kind, pane)
+        }));
     }
     // The watcher writes the state once its start-up grace is over; a start that saw the agent
     // ready on its screen first answers with what it saw, which is what the watcher will write.
@@ -1583,6 +1587,14 @@ fn typed_command(kind: &str, agent_args: &[String]) -> String {
 /// ms), and its shell is then believed back at its prompt once the screen has held still for
 /// [`launch::BACK_FOR`] more.
 const EXITS_AT_ONCE_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long after it was first seen an agent whose shell the wait for its prompt finds back
+/// ([`Ready::ShellBack`]) is still said to have exited at once: the wait believes the shell back
+/// only once its screen has held still for [`launch::BACK_FOR`], and looks at it every so often.
+/// Later than that it is said to have exited before it drew its prompt.
+const SAID_AT_ONCE_WITHIN: std::time::Duration = std::time::Duration::from_millis(
+    EXITS_AT_ONCE_WITHIN.as_millis() as u64 + launch::BACK_FOR.as_millis() as u64 + 500,
+);
 
 /// Whether the agent first seen in front of `pane_id` at `seen` exited at once: its shell back at its
 /// prompt as `launching` tells it ([`launch::Launch::gone`]), looking until [`EXITS_AT_ONCE_WITHIN`]
@@ -1630,8 +1642,13 @@ enum Ready {
 /// something it can be talked to through: its prompt (`idle`), a dialog (`blocked`, such as agy's
 /// workspace trust question), or a turn (`working`). Antigravity CLI takes seconds to draw after its
 /// process starts, and a prompt typed in that time, or at its trust question, is lost or answers it.
-fn waits_for_ready(kind: &str) -> bool {
-    kind == "agy"
+///
+/// Only with taw's rules on (`[detection] supplements`): agy at its prompt is read by taw's
+/// `taw_prompt_box_idle` alone, as herdr's manifest has no idle rule, so with them off nothing could
+/// tell agy at rest from a start that has drawn half its screen, and the wait would run out its
+/// whole budget at an agy that was ready. The start then answers as every other kind's does.
+fn waits_for_ready(kind: &str, supplements: bool) -> bool {
+    kind == "agy" && supplements
 }
 
 /// How long after the screen shows the agent ready a start still waits for the watcher to write the
@@ -2582,6 +2599,18 @@ mod tests {
             || {},
         );
         assert_eq!(pid.recorded, Some(702));
+    }
+
+    /// agy is waited for only while taw's rules are on: with them off nothing reads agy at its
+    /// prompt, and the wait would run out its whole budget at an agy that was ready.
+    #[test]
+    fn agent_start_waits_for_agy_only_with_taws_rules_on() {
+        assert!(waits_for_ready("agy", true));
+        assert!(!waits_for_ready("agy", false));
+        for kind in ["claude", "codex", "opencode"] {
+            assert!(!waits_for_ready(kind, true), "{kind}");
+            assert!(!waits_for_ready(kind, false), "{kind}");
+        }
     }
 
     #[test]

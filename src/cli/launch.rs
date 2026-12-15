@@ -522,6 +522,15 @@ pub(crate) fn exited_at_once_message(kind: &str, asked_for: &str) -> String {
     )
 }
 
+/// What `agent start` says when an agent it waits on to draw its prompt exits before it does, later
+/// than at once: a login that failed, or `No, exit` at Antigravity CLI's trust question.
+pub(crate) fn exited_before_its_prompt_message(kind: &str, asked_for: &str) -> String {
+    format!(
+        "{kind} started in pane {asked_for} and exited before it drew its prompt: its shell is back \
+         at its prompt and nothing is running in it. `taw pane read {asked_for}` shows what it said."
+    )
+}
+
 /// What `agent start --sandbox` says when its wait runs out with no agent in a container in front.
 pub(crate) fn no_agent_seen_message(asked_for: &str) -> String {
     format!(
@@ -1121,6 +1130,19 @@ mod tests {
         );
     }
 
+    /// An agent that exits while `agent start` waits for its prompt, later than at once, is said to
+    /// have done that, not to have refused an argument.
+    #[test]
+    fn what_agent_start_says_of_an_agent_that_exited_before_its_prompt() {
+        let message = exited_before_its_prompt_message("agy", "w0:p1");
+        assert!(
+            message.starts_with("agy started in pane w0:p1 and exited before it drew its prompt"),
+            "{message}"
+        );
+        assert!(message.contains("taw pane read w0:p1"), "{message}");
+        assert!(!message.contains("argument"), "{message}");
+    }
+
     #[test]
     fn what_agent_start_says_when_the_agent_did_not_start_names_the_agent_and_the_pane() {
         let message = not_started_message("claude", "w0:p1");
@@ -1138,6 +1160,7 @@ mod tests {
         for message in [
             not_started_message("claude", "%3"),
             exited_at_once_message("claude", "%3"),
+            exited_before_its_prompt_message("claude", "%3"),
         ] {
             for banned in [
                 '\u{2014}', '\u{2013}', '\u{2192}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',

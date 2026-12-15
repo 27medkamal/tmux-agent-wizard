@@ -244,19 +244,30 @@ pub(crate) fn reset_keys(ctx: &Ctx) -> anyhow::Result<Value> {
 
 /// [`strip_keys_table`] on the file at `path`, written back only when a table was there: whether it was.
 fn strip_keys_from(path: &std::path::Path) -> anyhow::Result<bool> {
-    let raw = std::fs::read_to_string(path)
+    // A link, as a dotfiles repository keeps the file, is written through: the file it points at
+    // gets the new text and the link stays.
+    let target = std::fs::canonicalize(path)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+    let raw = std::fs::read_to_string(&target)
         .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
     let (stripped, removed) = strip_keys_table(&raw);
     if !removed {
         return Ok(false);
     }
+    let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
     // Written through a temp file and renamed, like every other file `taw` replaces: a
     // truncating write that failed halfway would leave the user with no config at all.
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, &stripped)
-        .map_err(|e| anyhow::anyhow!("writing {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|e| anyhow::anyhow!("renaming {} to {}: {e}", tmp.display(), path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    crate::atomic_file::write_whole(&target, &stripped, name)
+        .map_err(|e| anyhow::anyhow!("writing {}: {e}", target.display()))?;
+    if let Some(permissions) = permissions {
+        // The file keeps the mode it had; a failure here leaves the one the write gave it,
+        // readable by you alone.
+        let _ = std::fs::set_permissions(&target, permissions);
+    }
     Ok(true)
 }
 

@@ -258,7 +258,7 @@ popup on the caller's client); `taw session snapshot` (the live workspaces/tabs/
 snapshot); `taw config reload` and `taw manifest reload` (force every live watcher to re-read
 `config.toml` and `config.local.toml`, and the local manifest overrides; both are also picked up
 automatically when their files change); `taw config reset-keys` (drops the `[keys]` table from
-both config files, other bytes untouched);
+both config files, other bytes untouched, writing through a file that is a link);
 `taw agent view set --source <id> [--label <l>] --filter <json> [--sort <json>]` / `clear`
 (a declarative projection of the popup's agent rows, stored in `@agent_wizard_view`).
 

@@ -8557,6 +8557,45 @@ fn config_reset_keys_takes_the_keys_out_of_both_files() {
     assert_eq!(reset["removed"], false, "{reset}");
 }
 
+/// A `config.toml` that is a link, as a dotfiles repository keeps it, stays that link through
+/// `taw config reset-keys`: the file it points at loses its `[keys]` table and keeps its mode, and no
+/// temporary file is left in either folder.
+#[test]
+fn config_reset_keys_writes_through_a_linked_config_toml_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::start();
+    let dotfiles = tempfile::tempdir().unwrap();
+    let target = dotfiles.path().join("config.toml");
+    std::fs::write(&target, "[ui]\ndepth = \"all\"\n\n[keys]\nhelp = \"?\"\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = f.config.path().join("config.toml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let reset = f.ok(&["config", "reset-keys"], "cli:config:reset-keys", "ok");
+    assert_eq!(reset["removed"], true, "{reset}");
+    assert_eq!(
+        std::fs::read_link(&link).ok(),
+        Some(target.clone()),
+        "config.toml is still the link"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "[ui]\ndepth = \"all\"\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    for dir in [f.config.path(), dotfiles.path()] {
+        let left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("tmp"))
+            .collect();
+        assert!(left.is_empty(), "{}: {left:?}", dir.display());
+    }
+}
+
 /// What `taw session candidates` is run against: a scratch `$HOME` with some folders, a fake
 /// `zoxide` that lists three of them, and the fixture's config with `project_dirs` set.
 struct Candidates {

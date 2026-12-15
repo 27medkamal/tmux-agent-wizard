@@ -205,7 +205,7 @@ state = "working"
 priority = 965
 region = "last_non_empty_above_prompt_box"
 visible_working = true
-line_regex = ['^(?:[*·✢✳✶✻✽] +Waiting for API response(?: +·\s.*)?|● +Waiting for API response +· (?:will retry in \d|next try in \d|retrying[ ,]|attempt \d)[^\n]*)\s*$']
+line_regex = ['^(?:[*·✢✳✶✻✽] +Waiting for API response(?: +·\s.*)?|● +Waiting for API response +· (?:will retry in \d|next try in \d|retrying\b|attempt \d)[^\n]*)\s*$']
 
 [[rules]]
 id = "taw_stop_hooks_working"

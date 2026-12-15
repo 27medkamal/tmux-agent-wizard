@@ -186,11 +186,13 @@ the verb waits on until agy has drawn its prompt (`idle`), a dialog (`blocked`, 
 among them) or a turn (`working`), and answers that state, the watcher's when one runs on the pane
 (given the 3 seconds a new agent reads `unknown`, and 2 more), else the one read off the screen
 with agy's rules. That wait comes out of `--timeout` too, and ends in `timeout` when agy draws
-none of them; an agy that exits in it (a login that failed, `No, exit` at the trust question) is
-`agent_not_started`, said to have exited before it drew its prompt. With `[detection] supplements = false` there is no such wait: agy at its prompt is
-read only by one of taw's own rules, so the verb answers for agy as it does for every other kind.
-A shell whose prompt
-starts at the left edge of the screen is taken for one that is still working, and ends in
+none of them. An agy that exits in that wait is `agent_not_started` too: within about two seconds
+of its start it is said to have exited at once, as above, and later (a login that failed, `No, exit`
+at the trust question) to have exited before it drew its prompt. With
+`[detection] supplements = false` there is no such wait, as agy at its prompt is read only by one
+of taw's own rules: the verb answers for agy as it does for every other kind, and a prompt sent
+right after it can again be lost or answer the trust question. A shell whose prompt starts at the
+left edge of the screen is taken for one that is still working, and ends in
 `timeout`; a question the shell asks of its own after the command was typed (a `read`) cannot be
 told from its prompt, and is taken for it. A name that another pane's live agent already has
 fails the verb with `invalid_argument`, as `agent rename` does, before the wait for the shell and

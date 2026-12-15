@@ -874,6 +874,7 @@ fn claude_2_1_340_turn_waiting_to_retry_the_api_is_working() {
         // Reduced motion's still frame, with the retry's own words after it.
         ("● Waiting for API response · will retry in 9s", true),
         ("● Waiting for API response · attempt 3", true),
+        ("● Waiting for API response · retrying", true),
         (
             "⏺ Claude said: Waiting for API response · will retry in 9s",
             false,

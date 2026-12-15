@@ -107,6 +107,12 @@ impl Pane for LivePane<'_> {
 /// that cannot be read is taken as the prompt gone in.
 pub(crate) fn paste_and_submit(pane: &mut impl Pane, text: &str) -> anyhow::Result<Sent> {
     let text = &without_escapes(text);
+    if text.is_empty() {
+        // Nothing to paste (a paste of nothing has no buffer to paste from): the Enter alone, as
+        // typing sends for every other agent.
+        let screen = pane.screen();
+        return enter(pane, screen.as_deref());
+    }
     match pane.paste(text)? {
         Sent::Typed => {}
         sent => return Ok(sent),
@@ -520,6 +526,17 @@ mod tests {
             acts(&pane),
             vec![&format!("paste {pasted}") as &str, "Enter"]
         );
+    }
+
+    /// A prompt that is empty, or only escape characters, has nothing to paste: the Enter alone
+    /// goes, from NORMAL mode, as for white space.
+    #[test]
+    fn an_empty_prompt_is_not_pasted() {
+        for text in ["", "\u{1b}", "\u{1b}\u{1b}"] {
+            let mut pane = Fake::new(vec![agy(&[">"], "-- INSERT --")]);
+            assert_eq!(paste_and_submit(&mut pane, text).unwrap(), Sent::Typed);
+            assert_eq!(acts(&pane), vec!["Escape", "Enter"], "{text:?}");
+        }
     }
 
     #[test]

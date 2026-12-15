@@ -204,7 +204,8 @@ fn default_data_dir() -> Option<PathBuf> {
 
 /// How long `lsof` has to list a process's open files before it is ended: it runs on the watcher's
 /// thread for the pane, and one held up by a mount that does not answer would stop that pane's reads
-/// for good.
+/// for good. `-b` keeps it from the calls that block on such a mount; one the system cannot end at
+/// once (inside such a call all the same) is still reaped when it does end.
 const LSOF_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How often a running `lsof` is looked at.

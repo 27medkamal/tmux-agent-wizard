@@ -1614,10 +1614,11 @@ const EXITS_AT_ONCE_WITHIN: std::time::Duration = std::time::Duration::from_mill
 
 /// How long after it was first seen an agent whose shell the wait for its prompt finds back
 /// ([`Ready::ShellBack`]) is still said to have exited at once: the wait believes the shell back
-/// only once its screen has held still for [`launch::BACK_FOR`], and looks at it every so often.
-/// Later than that it is said to have exited before it drew its prompt.
+/// only once its screen has held still for [`launch::BACK_FOR`], and looks at it every so often, the
+/// later on a loaded machine. Later than that it is said to have exited before it drew its prompt:
+/// agy draws its trust question seconds after it starts, and a person takes longer to answer it.
 const SAID_AT_ONCE_WITHIN: std::time::Duration = std::time::Duration::from_millis(
-    EXITS_AT_ONCE_WITHIN.as_millis() as u64 + launch::BACK_FOR.as_millis() as u64 + 500,
+    EXITS_AT_ONCE_WITHIN.as_millis() as u64 + launch::BACK_FOR.as_millis() as u64 + 1_500,
 );
 
 /// Whether the agent first seen in front of `pane_id` at `seen` exited at once: its shell back at its

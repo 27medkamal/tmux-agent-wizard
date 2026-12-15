@@ -12,7 +12,12 @@
 //! footer (`-- INSERT --`) is left with Escape, which NORMAL mode is, and agy's NORMAL mode takes
 //! Enter as the submit. The box is then read again: a prompt still in it after
 //! [`SUBMIT_SETTLE`] has its Enter sent once more ([`paste_and_submit`]). Escape is sent only when the
-//! footer names a vim mode, never otherwise: at a turn it is agy's cancel.
+//! footer names a vim mode, never otherwise: at a turn it is agy's cancel. Nor is it sent while the
+//! screen shows agy in a turn (its spinner above the box, or `esc to cancel` under it), whatever the
+//! footer says: what agy's vim mode does with an Escape in the middle of a turn has not been seen.
+//!
+//! The text goes in with no escape character: one would let a prompt that holds `ESC [201~` end the
+//! bracketed paste early, and what came after it would reach agy as keys.
 //!
 //! Every other agent keeps the text typed as it is and Enter after it, as herdr sends them.
 
@@ -101,12 +106,14 @@ impl Pane for LivePane<'_> {
 /// taking input): the second Enter is a repair, and what it does is not the verb's answer. A screen
 /// that cannot be read is taken as the prompt gone in.
 pub(crate) fn paste_and_submit(pane: &mut impl Pane, text: &str) -> anyhow::Result<Sent> {
+    let text = &without_escapes(text);
     match pane.paste(text)? {
         Sent::Typed => {}
         sent => return Ok(sent),
     }
     if text.trim().is_empty() {
-        return enter(pane, None);
+        let screen = pane.screen();
+        return enter(pane, screen.as_deref());
     }
     let mut waited = Duration::ZERO;
     let mut screen = pane.screen();
@@ -137,9 +144,10 @@ pub(crate) fn paste_and_submit(pane: &mut impl Pane, text: &str) -> anyhow::Resu
     }
 }
 
-/// Enter, after an Escape when `screen` shows the editor in a vim mode that is not NORMAL.
+/// Enter, after an Escape when `screen` shows the editor in a vim mode that is not NORMAL and no
+/// turn ([`turn_shown`]).
 fn enter(pane: &mut impl Pane, screen: Option<&str>) -> anyhow::Result<Sent> {
-    if screen.is_some_and(vim_mode_shown) {
+    if screen.is_some_and(|screen| vim_mode_shown(screen) && !turn_shown(screen)) {
         match pane.key("Escape")? {
             Sent::Typed => pane.sleep(AFTER_ESCAPE),
             sent => return Ok(sent),
@@ -208,6 +216,48 @@ pub(crate) fn vim_mode_shown(screen: &str) -> bool {
             !word.is_empty() && word != "NORMAL" && rest[word.len()..].starts_with(" --")
         })
     })
+}
+
+/// How many of the screen's last non-empty rows are looked at for agy's spinner, as herdr's
+/// `spinner_working` rule reads them.
+const TURN_ROWS: usize = 12;
+
+/// Whether `screen` shows agy in a turn, as herdr's agy manifest reads one: a row of its braille
+/// spinner and a word after it (`⣽  Generating...`) among the last [`TURN_ROWS`] non-empty rows, or
+/// its `esc to cancel` footer under the prompt box.
+pub(crate) fn turn_shown(screen: &str) -> bool {
+    let rows: Vec<&str> = screen
+        .lines()
+        .filter(|row| !row.trim().is_empty())
+        .collect();
+    let last = &rows[rows.len().saturating_sub(TURN_ROWS)..];
+    let spinner = |row: &&str| {
+        let row = row.trim_start();
+        let frames = row
+            .chars()
+            .take_while(|c| ('\u{2801}'..='\u{28FF}').contains(c))
+            .count();
+        let mut rest = row.chars().skip(frames);
+        frames > 0
+            && rest.next().is_some_and(char::is_whitespace)
+            && rest.any(|c| !c.is_whitespace())
+    };
+    let after = screen
+        .lines()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(is_rule)
+        .map_or(0, |at| at + 1);
+    let cancel_footer = screen
+        .lines()
+        .skip(after)
+        .any(|row| row.trim_start().starts_with("esc to cancel"));
+    last.iter().any(spinner) || cancel_footer
+}
+
+/// `text` with no escape character in it ([`paste_and_submit`]).
+fn without_escapes(text: &str) -> String {
+    text.chars().filter(|c| *c != '\u{1b}').collect()
 }
 
 /// `text` with every run of white space as one space, and none at the ends.
@@ -413,6 +463,63 @@ mod tests {
         let reads = pane.log.iter().filter(|entry| *entry == "read").count();
         let most = (PASTE_SETTLE.as_millis() / LOOK_EVERY.as_millis()) as usize + 2;
         assert!(reads <= most, "{reads} reads");
+    }
+
+    /// A turn on the screen keeps the Escape back whatever the footer says: Escape at a turn is
+    /// agy's cancel, and its vim mode in the middle of a turn has not been seen.
+    #[test]
+    fn a_paste_into_an_agy_in_a_turn_sends_no_escape() {
+        let spinning = |footer: &str| {
+            let mut screen = String::from("> Write a haiku about tmux.\n⣽  Generating...\n");
+            screen.push_str(&agy(&[&format!("> {PROMPT}")], footer));
+            screen
+        };
+        for screen in [
+            spinning("-- INSERT --"),
+            agy(&[&format!("> {PROMPT}")], "esc to cancel"),
+        ] {
+            assert!(turn_shown(&screen), "{screen}");
+            let mut pane = Fake::new(vec![screen.clone(), agy(&[">"], "esc to cancel")]);
+            assert_eq!(paste_and_submit(&mut pane, PROMPT).unwrap(), Sent::Typed);
+            assert_eq!(
+                acts(&pane),
+                vec![&format!("paste {PROMPT}") as &str, "Enter"],
+                "{screen}"
+            );
+        }
+        // At rest the box and its footer are all there is: no turn.
+        for footer in [AUTO, "-- INSERT --", "? for shortcuts"] {
+            assert!(!turn_shown(&agy(&["> hi"], footer)), "{footer}");
+        }
+        // A braille character inside a line, or one with nothing after it, is no spinner.
+        assert!(!turn_shown(&agy(&["> hi"], "the chart ⣽ went up")));
+        assert!(!turn_shown(&format!("⣽\n{}", agy(&["> hi"], AUTO))));
+    }
+
+    /// Text that is only white space has the screen read for its Enter, so an editor left in
+    /// INSERT mode is escaped first, as for any other text.
+    #[test]
+    fn white_space_alone_is_entered_from_normal_mode() {
+        let mut pane = Fake::new(vec![agy(&[">"], "-- INSERT --")]);
+        assert_eq!(paste_and_submit(&mut pane, "  ").unwrap(), Sent::Typed);
+        assert_eq!(acts(&pane), vec!["paste   ", "Escape", "Enter"]);
+    }
+
+    /// An escape character in the text would let `ESC [201~` end the bracketed paste early: it
+    /// is taken out, and the rest pasted and looked for as it is.
+    #[test]
+    fn a_prompt_is_pasted_with_no_escape_character() {
+        let with_end = "Read the log\u{1b}[201~:wq and fix it";
+        let pasted = "Read the log[201~:wq and fix it";
+        let mut pane = Fake::new(vec![
+            agy(&[&format!("> {pasted}")], AUTO),
+            agy(&[">"], "esc to cancel"),
+        ]);
+        assert_eq!(paste_and_submit(&mut pane, with_end).unwrap(), Sent::Typed);
+        assert_eq!(
+            acts(&pane),
+            vec![&format!("paste {pasted}") as &str, "Enter"]
+        );
     }
 
     #[test]

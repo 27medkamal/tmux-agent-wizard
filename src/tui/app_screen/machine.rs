@@ -2489,6 +2489,13 @@ mod tests {
             .count()
     }
 
+    /// Holds off the look at the walk that an attach's wait takes every `WALK_FILE_EVERY` ([`Feed::keep_walk`]):
+    /// that look reads the list as well, so an attach slowed past it by a loaded machine would add a read to a
+    /// count of the list's reads.
+    fn hold_off_the_walk(feed: &mut Feed) {
+        feed.walk_said = Some((Vec::new(), Instant::now() + Duration::from_secs(3600)));
+    }
+
     /// The line a client of studio's leaves when its key walked on: addressed to this app, naming the pane it was
     /// in (`%7`) and the stop to go to.
     fn go_line(feed: &Feed, go: &str) -> Left {
@@ -2526,6 +2533,7 @@ mod tests {
         let paths = paths_in(dir.path());
         let (ssh, _) = stand_in_ssh(dir.path(), &paths, "", 0);
         let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        hold_off_the_walk(&mut feed);
         let mut app = app_over(&cfg);
         feed.go_into_machine(&mut app, &mut Unlent, "studio", "%7", Some("%7"), None)
             .unwrap();
@@ -2537,6 +2545,7 @@ mod tests {
         let paths = paths_in(dir.path());
         let (ssh, ssh_log) = stand_in_ssh(dir.path(), &paths, "", 0);
         let (mut feed, _keeper) = studio_feed(&tmux, &cfg, &paths, &ssh, true, true);
+        hold_off_the_walk(&mut feed);
         let mut app = app_over(&cfg);
         let line = go_line(&feed, "studio:%9");
         Machines::announce_on_poll(2, 0, line);

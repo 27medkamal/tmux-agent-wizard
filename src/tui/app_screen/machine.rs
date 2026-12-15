@@ -2489,9 +2489,9 @@ mod tests {
             .count()
     }
 
-    /// Holds off the look at the walk that an attach's wait takes every `WALK_FILE_EVERY` ([`Feed::keep_walk`]):
-    /// that look reads the list as well, so an attach slowed past it by a loaded machine would add a read to a
-    /// count of the list's reads.
+    /// Holds off the look at the walk ([`Feed::keep_walk`]) that an attach's wait takes at once, when no walk was said
+    /// yet, and then every `WALK_FILE_EVERY`. That look reads the list as well: held off, it leaves a count of the
+    /// list's reads to the attaches' own, which an attach slowed by a loaded machine does not change.
     fn hold_off_the_walk(feed: &mut Feed) {
         feed.walk_said = Some((Vec::new(), Instant::now() + Duration::from_secs(3600)));
     }

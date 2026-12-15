@@ -884,7 +884,7 @@ fn claude_2_1_340_turn_waiting_to_retry_the_api_is_working() {
         // `●` is the reply bullet off macOS: a reply that starts with the words is no wait.
         ("● Waiting for API response is what the spinner says", false),
         ("● Waiting for API response", false),
-        // `· retrying` counts only as a whole word.
+        // In the `●` frame, `· retrying` counts only as a whole word.
         ("● Waiting for API response · retryingfoo", false),
         // A reply's indented line is never the spinner, whatever its first character.
         ("  ✻ Waiting for API response · attempt 3", false),
